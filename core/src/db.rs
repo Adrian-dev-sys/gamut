@@ -583,6 +583,11 @@ impl Library {
         Ok(())
     }
 
+    /// Playtime from a store that counted more than Gamut has.
+    pub fn raise_playtime(&self, id: i64, minutes: i64) -> Result<bool> {
+        Ok(self.conn.execute("UPDATE games SET playtime_min = ?2 WHERE id = ?1 AND playtime_min < ?2", params![id, minutes])? > 0)
+    }
+
     /// Forgets skipped games of a store, so the next review offers them again.
     pub fn unskip_store(&self, store: &str) -> Result<usize> {
         Ok(self.conn.execute("DELETE FROM store_skipped WHERE store = ?1", [store])?)

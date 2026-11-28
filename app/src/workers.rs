@@ -370,9 +370,26 @@ impl Workers {
         }
         let (paths, tx, ctx, busy) = (self.paths.clone(), self.tx.clone(), self.ctx.clone(), self.store_busy.clone());
         std::thread::spawn(move || {
-            let r = store.scan().and_then(|games| gamut_core::stores::sync::plan(&Library::open(&paths.db)?, store, &games));
+            let r = store.scan(&paths.root).and_then(|games| gamut_core::stores::sync::plan(&Library::open(&paths.db)?, store, &games));
             busy.store(false, Ordering::SeqCst);
             let _ = tx.send(Event::StoreReview(store, r.map_err(|e| format!("{e:#}"))));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Signs in to Epic with a pasted authorization code.
+    pub fn epic_login(&self, code: String) {
+        if self.store_busy.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (root, tx, ctx, busy) = (self.paths.root.clone(), self.tx.clone(), self.ctx.clone(), self.store_busy.clone());
+        std::thread::spawn(move || {
+            let r = gamut_core::stores::epic::login(&root, &code);
+            busy.store(false, Ordering::SeqCst);
+            let _ = tx.send(match r {
+                Ok(name) => Event::Info(format!("Signed in to Epic as {name}. Import games… now lists what you own.")),
+                Err(e) => Event::Error(format!("Epic sign-in failed: {e:#}")),
+            });
             ctx.request_repaint();
         });
     }
@@ -387,8 +404,7 @@ impl Workers {
                 let Ok(lib) = Library::open(&paths.db) else { continue };
                 let Ok(links) = lib.store_links(store.name()) else { continue };
                 let Some(sid) = links.iter().find(|(_, g)| **g == id).map(|(s, _)| s.clone()) else { return };
-                let Ok(games) = store.scan() else { continue };
-                if games.iter().any(|g| g.id == sid && g.installed) {
+                if store.installed().iter().any(|g| g.id == sid && g.installed) {
                     drop(lib);
                     sync_store(&paths, store, &tx, false);
                     ctx.request_repaint();
@@ -1175,10 +1191,12 @@ fn run_backup(paths: &Paths, s: &gamut_core::backup::Settings, tx: &Sender<Event
 /// Syncs a reviewed store: links follow it, new games are imported, doubts wait for the user.
 fn sync_store(paths: &Paths, store: Store, tx: &Sender<Event>, quiet: bool) {
     use gamut_core::stores::sync::{self, Decision, Match};
-    let r = store.scan().and_then(|games| {
+    let r = store.scan(&paths.root).and_then(|games| {
         let mut lib = Library::open(&paths.db)?;
         let plan = sync::plan(&lib, store, &games)?;
-        sync::apply(&mut lib, store, &plan, |p| (p.m == Match::New).then_some(Decision::Import))
+        let mut a = sync::apply(&mut lib, store, &plan, |p| (p.m == Match::New).then_some(Decision::Import))?;
+        a.updated += sync::missing(&lib, store, &games)?;
+        Ok(a)
     });
     match r {
         Ok(a) => {

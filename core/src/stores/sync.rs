@@ -125,13 +125,34 @@ pub fn apply(lib: &mut Library, store: Store, plan: &[Planned], decide: impl Fn(
 fn follow(lib: &Library, store: Store, g: &Game, sg: &StoreGame) -> Result<bool> {
     let cur = g.exe.as_deref().unwrap_or("").trim();
     let replaceable = cur.is_empty() || cur.contains("://") || !Path::new(cur).is_file();
-    let uri = store.open_uri(&sg.id);
+    let uri = sg.open.clone().unwrap_or_else(|| store.open_uri(&sg.id));
     let launch = match (&sg.exe, replaceable) {
         (_, false) => None,
         (Some(exe), true) if sg.installed => Some((exe.as_str(), sg.args.as_deref(), sg.work_dir.as_deref())),
         (_, true) => Some((uri.as_str(), None, None)),
     };
-    lib.set_store_state(g.id, store.name(), sg.installed, sg.install_dir.as_deref().filter(|_| sg.installed), launch)
+    let mut changed = lib.set_store_state(g.id, store.name(), sg.installed, sg.install_dir.as_deref().filter(|_| sg.installed), launch)?;
+    if let Some(m) = sg.playtime_min.filter(|m| *m > g.playtime_min) {
+        changed |= lib.raise_playtime(g.id, m)?;
+    }
+    Ok(changed)
+}
+
+/// Linked rows the scan no longer has (uninstalled while signed out, say) go back to Install,
+/// unless they start with a working exe. Returns how many changed.
+pub fn missing(lib: &Library, store: Store, games: &[StoreGame]) -> Result<usize> {
+    let mut n = 0;
+    for (sid, id) in lib.store_links(store.name())? {
+        if games.iter().any(|g| g.id == sid) {
+            continue;
+        }
+        let Some(g) = lib.get(id)?.filter(|g| g.installed) else { continue };
+        if g.exe.as_deref().is_some_and(|e| Path::new(e.trim()).is_file()) {
+            continue;
+        }
+        n += follow(lib, store, &g, &StoreGame { id: sid, ..Default::default() })? as usize;
+    }
+    Ok(n)
 }
 
 /// Decisions given in the review dialog, by store game id.
@@ -197,6 +218,12 @@ mod tests {
         assert_eq!(apply(&mut lib, Store::Gog, &p, |_| None).unwrap().updated, 1);
         let row = lib.get(id).unwrap().unwrap();
         assert_eq!((row.installed, row.exe), (true, Some(exe.display().to_string())));
+        // Gone from the scan: kept while its exe works, else back to Install.
+        assert_eq!(missing(&lib, Store::Gog, &[]).unwrap(), 0);
+        std::fs::remove_file(&exe).unwrap();
+        assert_eq!(missing(&lib, Store::Gog, &[]).unwrap(), 1);
+        let row = lib.get(id).unwrap().unwrap();
+        assert!(row.needs_install() && row.install_dir.is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -205,7 +232,7 @@ mod tests {
     #[ignore]
     fn gog_dry_run() {
         let lib = Library::open(Path::new(&std::env::var("GAMUT_TEST_DB").unwrap())).unwrap();
-        let games = Store::Gog.scan().unwrap();
+        let games = Store::Gog.scan(Path::new(".")).unwrap();
         let p = plan(&lib, Store::Gog, &games).unwrap();
         let count = |f: fn(&Match) -> bool| p.iter().filter(|p| f(&p.m)).count();
         println!("{} GOG games: linked {}, exact {}, doubts {}, new {}", p.len(), count(|m| matches!(m, Match::Linked(_))),

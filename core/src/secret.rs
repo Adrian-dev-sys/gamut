@@ -25,6 +25,15 @@ pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> 
     }))
 }
 
+/// `dpapi:<hex>` for a secret kept outside config.toml.
+pub fn seal(v: &str) -> Option<String> {
+    Some(format!("{PREFIX}{}", hex(&protect(v.as_bytes())?)))
+}
+
+pub fn open(v: &str) -> Option<String> {
+    String::from_utf8(unprotect(&unhex(v.strip_prefix(PREFIX)?)?)?).ok()
+}
+
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }

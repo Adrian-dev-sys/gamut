@@ -26,7 +26,8 @@ impl Review {
 }
 
 /// The Stores tab; returns a store whose review was asked for.
-pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Library, busy: bool) -> Option<Store> {
+pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Library, workers: &crate::workers::Workers, root: &std::path::Path, code: &mut String) -> Option<Store> {
+    let busy = workers.store_busy.load(Ordering::Relaxed);
     let mut review = None;
     for store in Store::ALL {
         theme::section(ui, store.name());
@@ -36,7 +37,12 @@ pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Lib
         ui.label(theme::hint(&match store {
             Store::Gog => "Owned games come from GOG Galaxy; without it, only games installed with GOG's installers are found. \
                            Games that aren't installed get Install, which opens them in GOG Galaxy.",
+            Store::Epic => "Installed games are always found. Signing in adds the games you own and Epic's playtime. \
+                            Games start and install through the Epic Games Launcher.",
         }));
+        if store == Store::Epic {
+            epic_sign_in(ui, root, code, workers);
+        }
         ui.horizontal(|ui| {
             let label = if on { "Review…" } else { "Import games…" };
             if ui.add_enabled(!busy, egui::Button::new(label)).on_hover_text("Shows what's new and what may already be in your library before anything changes").clicked() {
@@ -65,6 +71,31 @@ pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Lib
         ui.add_space(10.0);
     }
     review
+}
+
+/// Signed in: who, and sign out. Else: open Epic's page, paste the code it shows.
+fn epic_sign_in(ui: &mut Ui, root: &std::path::Path, code: &mut String, workers: &crate::workers::Workers) {
+    use gamut_core::stores::epic;
+    if let Some(name) = epic::account(root) {
+        ui.horizontal(|ui| {
+            ui.label(format!("Signed in as {name}"));
+            if ui.small_button("Sign out").clicked() {
+                epic::logout(root);
+            }
+        });
+        return;
+    }
+    ui.horizontal(|ui| {
+        if ui.button("1. Open Epic sign-in").on_hover_text("Sign in on Epic's site; it then shows a page with an authorizationCode").clicked() {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(epic::login_url()));
+        }
+        ui.add(egui::TextEdit::singleline(code).hint_text("2. Paste the authorizationCode (or the whole page)").desired_width(300.0));
+        let busy = workers.store_busy.load(Ordering::Relaxed);
+        if ui.add_enabled(!code.trim().is_empty() && !busy, egui::Button::new("3. Sign in")).clicked() {
+            workers.epic_login(std::mem::take(code));
+        }
+    });
+    ui.label(theme::hint("The code works once, for a few minutes. Gamut keeps a sign-in token, encrypted for your Windows account."));
 }
 
 impl GamutApp {

@@ -265,6 +265,8 @@ pub struct GamutApp {
     /// Backup the user asked to restore (confirming).
     confirm_restore: Option<std::path::PathBuf>,
     store_review: Option<stores::Review>,
+    /// Epic authorization code being pasted.
+    epic_code: String,
     picker: Option<Picker>,
     ctx_handle: egui::Context,
     toasts: Toasts,
@@ -408,6 +410,7 @@ impl GamutApp {
             storage: Default::default(),
             confirm_restore: None,
             store_review: None,
+            epic_code: String::new(),
             picker: None,
             ctx_handle: cc.egui_ctx.clone(),
             toasts: Toasts::with(repair_notice.or(theme_err)),
@@ -2259,7 +2262,7 @@ impl GamutApp {
                         });
                         }
                         1 => {
-                            if let Some(st) = stores::tab(ui, s, &self.lib, self.workers.store_busy.load(Ordering::Relaxed)) {
+                            if let Some(st) = stores::tab(ui, s, &self.lib, &self.workers, &self.paths.root, &mut self.epic_code) {
                                 review_req = Some(st);
                             }
                         }

@@ -66,7 +66,7 @@ fn owned() -> Result<Vec<(String, String)>> {
 
 /// Installed games GOG's installers registered (Galaxy or offline installers); DLCs skipped.
 #[cfg(windows)]
-fn installed() -> Vec<StoreGame> {
+pub fn installed() -> Vec<StoreGame> {
     use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY};
     let Ok(root) = winreg::RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(r"SOFTWARE\GOG.com\Games", KEY_READ | KEY_WOW64_32KEY) else {
         return Vec::new();
@@ -88,13 +88,13 @@ fn installed() -> Vec<StoreGame> {
             None => (get("exe").filter(|e| Path::new(e).is_file()), get("launchParam"), get("workingDir")),
         };
         let name = get("gameName").unwrap_or_else(|| id.clone());
-        v.push(StoreGame { id, name, installed: exe.is_some(), install_dir: Some(dir.display().to_string()), exe, args, work_dir: wd });
+        v.push(StoreGame { id, name, installed: exe.is_some(), install_dir: Some(dir.display().to_string()), exe, args, work_dir: wd, ..Default::default() });
     }
     v
 }
 
 #[cfg(not(windows))]
-fn installed() -> Vec<StoreGame> {
+pub fn installed() -> Vec<StoreGame> {
     Vec::new()
 }
 

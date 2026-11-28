@@ -1,11 +1,13 @@
-# Stores (GOG, …)
+# Stores (GOG, Epic, …)
 
 `core/src/stores/` (one file per store + `sync.rs`), `app/src/ui/stores.rs` (Settings → Stores, review dialog), `workers.rs` (`store_review`, `sync_store`, `watch_install`).
 
 ## Model
 - Store games are custom rows with `store` = the store's name (Playnite's source name, e.g. "GOG"). The link lives in `store_links (store, store_id, game_id)`; `store_skipped` remembers games the user chose not to import. Both survive `salvage`; `delete` drops a game's links.
-- Installed: `exe`/`args`/`work_dir` from the store, `install_dir` its folder. Not installed: `exe` = the store link (e.g. `goggalaxy://openGameView/<id>`), `installed = 0`; `Game::needs_install` makes Play read "Install". Install opens the link (a missing protocol handler gives "needs GOG Galaxy"), and `watch_install` syncs the store every minute for up to 3 h until the game is installed.
+- Installed: `exe`/`args`/`work_dir` from the store, `install_dir` its folder. Not installed: `exe` = the store link (e.g. `goggalaxy://openGameView/<id>`), `installed = 0`; `Game::needs_install` makes Play read "Install". Install opens the link (a missing protocol handler gives "needs GOG Galaxy"), and `watch_install` checks `Store::installed` (local only) every minute for up to 3 h, then syncs the store once the game is there.
 - A linked row's launch only changes while it isn't a working exe of the user's (empty, a link, or a missing file), so custom launch setups survive.
+- Linked rows missing from a sync's scan go back to Install unless their exe still works (`sync::missing`).
+- `StoreGame.open` overrides the store link per game; `playtime_min` only ever raises a row's playtime.
 
 ## Matching (`sync::plan`)
 1. Linked before → follows the store.
@@ -20,3 +22,11 @@ First import goes through the review dialog (Settings → Stores → Import game
 - Installed: `HKLM\SOFTWARE\WOW6432Node\GOG.com\Games\<id>` (`gameID`, `gameName`, `path`; `dependsOn` set = DLC, skipped). Launch: the primary `FileTask` in `<path>\goggame-<id>.info` (path, arguments, workingDir relative to the folder), else the registry `exe`.
 - Launchers: a tracked exe that exits within 90 s (e.g. Cyberpunk's REDprelauncher) is followed by watching processes in the game's folder (up to 3 min to appear).
 - Without Galaxy only registry-installed games are found. Uninstall uses the Windows uninstaller for the folder (GOG installers register one).
+
+## Epic (`stores/epic.rs`)
+- Follows Playnite's Epic plugin (same public launcher client). No local list of owned games exists, so owned games need a sign-in: the user opens `login_url()`, signs in and pastes the `authorizationCode` (or the whole JSON page). Without it only installed games are found.
+- `<data>\epic.json`: account, name and the DPAPI-encrypted refresh token. Each refresh rotates it, so `session` runs one at a time. Not in backups. Sign out deletes the file.
+- Owned: library service pages (`nextCursor`), each item's catalog entry (cached for good in `epic-catalog.json`), playtime in seconds by `artifactId` = app name. `is_game` uses Playnite's rules: `applications` only; no DLC (except `addons/launchable`), extras, plugins, Unreal assets (`ue`), or games the EA app / Ubisoft Connect manage.
+- Installed: `%ProgramData%\Epic\EpicGamesLauncher\Data\Manifests\*.item`; incomplete installs, add-ons and plugins skipped. The store id is the `AppName`.
+- Play: `com.epicgames.launcher://apps/<ns>%3A<item>%3A<app>?action=launch&silent=true`, timed by watching the install folder. Install: same link with `?action=install` (undocumented; Playnite opens `com.epicgames.launcher://store/library`, the fallback in `Store::open_uri`).
+- A failed sync (offline, expired sign-in) changes nothing; only manual actions show the error, the rest log it.
