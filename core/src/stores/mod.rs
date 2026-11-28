@@ -4,6 +4,7 @@ pub mod epic;
 pub mod gog;
 pub mod sync;
 pub mod xbox;
+pub mod xbox_account;
 
 /// A game as its store sees it.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -59,17 +60,22 @@ impl Store {
         match self {
             Store::Gog => gog::scan(),
             Store::Epic => epic::scan(data),
-            Store::Xbox => Ok(xbox::installed()),
+            Store::Xbox => xbox::scan(data),
         }
     }
 
     /// Installed games only: local and cheap, for polling.
-    pub fn installed(self) -> Vec<StoreGame> {
+    pub fn installed(self, data: &std::path::Path) -> Vec<StoreGame> {
         match self {
             Store::Gog => gog::installed(),
             Store::Epic => epic::installed(),
-            Store::Xbox => xbox::installed(),
+            Store::Xbox => xbox::installed(&xbox_account::cached(data)),
         }
+    }
+
+    /// Whether two store ids are the same game (Windows package names ignore case).
+    pub fn same_id(self, a: &str, b: &str) -> bool {
+        a == b || (self == Store::Xbox && a.eq_ignore_ascii_case(b))
     }
 
     /// The link that opens the game in its launcher (where Install is).

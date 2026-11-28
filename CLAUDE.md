@@ -3,7 +3,7 @@
 Native Windows game library (Playnite alternative). Rust workspace: `core/` (lib + `gamut-cli`), `app/` (egui UI).
 
 ## Rules
-- No Electron/web UI. eframe uses the `glow` backend (smaller/lighter than wgpu); keep it unless there's a reason.
+- No Electron/web UI. Only exception: store sign-in windows (WebView2, `app/src/signin.rs`), in their own process and only while signing in. eframe uses the `glow` backend (smaller/lighter than wgpu); keep it unless there's a reason.
 - UI thread never blocks: network, disk scans and image decoding run on worker threads (`app/src/workers.rs`, `thumbs.rs`).
 - Grid must stay virtualized (`ScrollArea::show_rows`) and use pre-scaled thumbnails only.
 - One SQLite handle per thread (`Library::open`), rollback journal (WAL got corrupted twice by a second process). Never open the live `library.db` from another process (Python, sqlite3, a second Gamut) while Gamut runs; the CLI refuses to. Scraped metadata never overwrites user edits (`COALESCE`).

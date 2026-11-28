@@ -71,6 +71,9 @@ pub fn plan(lib: &Library, store: Store, games: &[StoreGame]) -> Result<Vec<Plan
     let exists = |id: &i64| all.iter().any(|g| g.id == *id);
     let mut out = Vec::new();
     for sg in games {
+        // Same game, other spelling of its id: keep the one it's saved under.
+        let saved = links.keys().chain(&skipped).find(|id| store.same_id(id, &sg.id));
+        let sg = &StoreGame { id: saved.unwrap_or(&sg.id).clone(), ..sg.clone() };
         if skipped.contains(&sg.id) {
             continue;
         }
@@ -201,7 +204,7 @@ fn follow(lib: &Library, store: Store, g: &Game, sg: &StoreGame) -> Result<bool>
 pub fn missing(lib: &Library, store: Store, games: &[StoreGame]) -> Result<usize> {
     let mut n = 0;
     for (sid, id) in lib.store_links(store.name())? {
-        if games.iter().any(|g| g.id == sid) {
+        if games.iter().any(|g| store.same_id(&g.id, &sid)) {
             continue;
         }
         let Some(g) = lib.get(id)?.filter(|g| g.installed) else { continue };
@@ -342,6 +345,11 @@ mod tests {
         let row = lib.get(scanned).unwrap().unwrap();
         assert_eq!((row.installed, row.exe.as_deref()), (true, Some(exe)));
         g.id = scanned;
+        // Another spelling of the id is still the same game.
+        let odd = StoreGame { id: id.to_uppercase(), ..mc.clone() };
+        let p = plan(&lib, Store::Xbox, std::slice::from_ref(&odd)).unwrap();
+        assert_eq!((&p[0].m, p[0].game.id.as_str()), (&Match::Linked(scanned), id));
+        assert_eq!(missing(&lib, Store::Xbox, &[odd]).unwrap(), 0);
         // Uninstalled: back to Install, through the Store.
         assert_eq!(missing(&lib, Store::Xbox, &[]).unwrap(), 1);
         let row = lib.get(g.id).unwrap().unwrap();
@@ -354,7 +362,7 @@ mod tests {
     #[ignore]
     fn xbox_dry_run() {
         let lib = Library::open(Path::new(&std::env::var("GAMUT_TEST_DB").unwrap())).unwrap();
-        for p in plan(&lib, Store::Xbox, &Store::Xbox.installed()).unwrap() {
+        for p in plan(&lib, Store::Xbox, &Store::Xbox.installed(Path::new("."))).unwrap() {
             let names: Vec<_> = match &p.m {
                 Match::Linked(id) | Match::Exact(id) => vec![*id],
                 Match::Doubt(v) => v.clone(),

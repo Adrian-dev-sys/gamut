@@ -1,0 +1,357 @@
+//! Xbox account: PC games it has played (Xbox has no list of owned ones) and their playtime, like Playnite's plugin.
+//! The sign-in window (app/src/signin.rs) gets the code; `<data>\xbox.json` keeps the refresh token, DPAPI-encrypted.
+use crate::http::{agent, encode, throttle};
+use anyhow::{bail, Context, Result};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// Playnite's app registration.
+const CLIENT_ID: &str = "38cd2fa8-66fd-4760-afb2-405eb65d5b0c";
+const SCOPE: &str = "Xboxlive.signin Xboxlive.offline_access";
+const REDIRECT: &str = "https://login.live.com/oauth20_desktop.srf";
+
+/// Refresh tokens rotate: one refresh (or sign-in) at a time.
+static LOCK: Mutex<()> = Mutex::new(());
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Account {
+    pub name: String,
+    /// Microsoft refused the saved sign-in; the last known games are used until the next one.
+    pub expired: bool,
+}
+
+/// A PC game of the account, as cached in `<data>\xbox-games.json`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Title {
+    /// Package family name.
+    pub id: String,
+    pub name: String,
+    pub minutes: Option<i64>,
+}
+
+pub fn login_url() -> String {
+    format!(
+        "https://login.live.com/oauth20_authorize.srf?client_id={CLIENT_ID}&response_type=code&approval_prompt=auto&scope={}&redirect_uri={}",
+        encode(SCOPE),
+        encode(REDIRECT)
+    )
+}
+
+/// The sign-in's result when `url` is its final page: the code, or Microsoft's error ("access_denied" = cancelled).
+pub fn redirect_result(url: &str) -> Option<Result<String, String>> {
+    let query = url.strip_prefix(REDIRECT)?.strip_prefix('?')?;
+    let query = query.split('#').next().unwrap_or(query);
+    let get = |k: &str| query.split('&').find_map(|p| p.strip_prefix(k)?.strip_prefix('=')).map(decode).filter(|v| !v.is_empty());
+    if let Some(e) = get("error") {
+        return Some(Err(e));
+    }
+    get("code").map(Ok)
+}
+
+fn decode(s: &str) -> String {
+    let (b, mut out, mut i) = (s.as_bytes(), Vec::new(), 0);
+    while i < b.len() {
+        let hex = (b[i] == b'%').then(|| s.get(i + 1..i + 3)).flatten().and_then(|h| u8::from_str_radix(h, 16).ok());
+        match hex {
+            Some(c) => {
+                out.push(c);
+                i += 3;
+            }
+            None => {
+                out.push(if b[i] == b'+' { b' ' } else { b[i] });
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn token_file(data: &Path) -> PathBuf {
+    data.join("xbox.json")
+}
+
+fn cache_file(data: &Path) -> PathBuf {
+    data.join("xbox-games.json")
+}
+
+fn load(path: &Path) -> Option<Value> {
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
+fn write(path: &Path, v: &Value) -> Result<()> {
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, v.to_string())?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+pub fn account(data: &Path) -> Option<Account> {
+    let v = load(&token_file(data))?;
+    Some(Account { name: v["name"].as_str().unwrap_or("Xbox account").into(), expired: v["refresh"].is_null() })
+}
+
+/// Forgets the sign-in and the account's games.
+pub fn logout(data: &Path) {
+    let _ = std::fs::remove_file(token_file(data));
+    let _ = std::fs::remove_file(cache_file(data));
+}
+
+/// Finishes the sign-in with the window's code; returns the gamertag.
+pub fn login(data: &Path, code: &str) -> Result<String> {
+    let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let t = token(&[("grant_type", "authorization_code"), ("code", code)])?;
+    let Some(t) = t else { bail!("Microsoft didn't accept the sign-in, try again") };
+    let x = xsts(&t.0)?;
+    // Another account's games must not stay.
+    let _ = std::fs::remove_file(cache_file(data));
+    save(data, &x.name, &t.1)?;
+    Ok(x.name)
+}
+
+fn save(data: &Path, name: &str, refresh: &str) -> Result<()> {
+    let sealed = crate::secret::seal(refresh).context("encrypting the Xbox sign-in")?;
+    write(&token_file(data), &json!({ "name": name, "refresh": sealed }))
+}
+
+/// (access, refresh) tokens; None when Microsoft says the code or refresh token is no longer valid.
+fn token(form: &[(&str, &str)]) -> Result<Option<(String, String)>> {
+    let url = "https://login.live.com/oauth20_token.srf";
+    let form = form.iter().copied().chain([("client_id", CLIENT_ID), ("scope", SCOPE), ("redirect_uri", REDIRECT)]);
+    throttle(url);
+    let mut r = agent().post(url).config().http_status_as_error(false).build().send_form(form).context("couldn't reach Microsoft")?;
+    let status = r.status().as_u16();
+    let v: Value = r.body_mut().read_json().with_context(|| format!("Microsoft's sign-in answered HTTP {status}"))?;
+    match (v["access_token"].as_str(), v["refresh_token"].as_str()) {
+        (Some(a), Some(r)) => Ok(Some((a.into(), r.into()))),
+        _ if v["error"] == "invalid_grant" => Ok(None),
+        _ => bail!("Microsoft's sign-in failed: {} (HTTP {status})", v["error"].as_str().unwrap_or("no token")),
+    }
+}
+
+/// An Xbox session: Authorization header, account id and gamertag.
+struct Xsts {
+    auth: String,
+    xuid: String,
+    name: String,
+}
+
+fn post(url: &str, contract: &str, auth: Option<&str>, body: &Value) -> Result<(u16, Value)> {
+    throttle(url);
+    let mut req = agent().post(url).config().http_status_as_error(false).build();
+    req = req.header("x-xbl-contract-version", contract).header("Accept-Language", "en-US");
+    if let Some(a) = auth {
+        req = req.header("Authorization", a);
+    }
+    let mut r = req.send_json(body).context("couldn't reach Xbox")?;
+    let status = r.status().as_u16();
+    // Errors can come without a body.
+    let text = r.body_mut().read_to_string().unwrap_or_default();
+    Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
+}
+
+/// Microsoft access token → Xbox user token → Xbox session.
+fn xsts(access: &str) -> Result<Xsts> {
+    let body = json!({
+        "RelyingParty": "http://auth.xboxlive.com", "TokenType": "JWT",
+        "Properties": { "AuthMethod": "RPS", "SiteName": "user.auth.xboxlive.com", "RpsTicket": format!("d={access}") },
+    });
+    let (status, user) = post("https://user.auth.xboxlive.com/user/authenticate", "1", None, &body)?;
+    let Some(user) = user["Token"].as_str() else { bail!("Xbox refused the sign-in (HTTP {status})") };
+    let body = json!({
+        "RelyingParty": "http://xboxlive.com", "TokenType": "JWT",
+        "Properties": { "SandboxId": "RETAIL", "UserTokens": [user] },
+    });
+    let (status, v) = post("https://xsts.auth.xboxlive.com/xsts/authorize", "1", None, &body)?;
+    parse_xsts(status, &v)
+}
+
+fn parse_xsts(status: u16, v: &Value) -> Result<Xsts> {
+    let x = &v["DisplayClaims"]["xui"][0];
+    if let (Some(t), Some(uhs), Some(xuid)) = (v["Token"].as_str(), x["uhs"].as_str(), x["xid"].as_str()) {
+        let name = x["gtg"].as_str().unwrap_or("Xbox account").into();
+        return Ok(Xsts { auth: format!("XBL3.0 x={uhs};{t}"), xuid: xuid.into(), name });
+    }
+    match v["XErr"].as_u64() {
+        Some(2148916233) => bail!("this Microsoft account has no Xbox profile; create one on xbox.com first"),
+        Some(2148916235) => bail!("Xbox isn't available in this account's country"),
+        Some(2148916236..=2148916238) => bail!("this account needs an adult's approval on xbox.com first"),
+        Some(e) => bail!("Xbox refused the sign-in (error {e})"),
+        None => bail!("Xbox refused the sign-in (HTTP {status})"),
+    }
+}
+
+fn session(data: &Path) -> Result<Xsts> {
+    let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let file = token_file(data);
+    let v = load(&file).context("not signed in to Xbox")?;
+    let name = v["name"].as_str().unwrap_or("Xbox account");
+    let Some(sealed) = v["refresh"].as_str() else { bail!("the Xbox sign-in expired") };
+    // Sealed for another Windows user or PC: as good as expired.
+    let t = match crate::secret::open(sealed) {
+        Some(refresh) => token(&[("grant_type", "refresh_token"), ("refresh_token", &refresh)])?,
+        None => None,
+    };
+    if !file.exists() {
+        bail!("signed out of Xbox");
+    }
+    let Some((access, refresh)) = t else {
+        write(&file, &json!({ "name": name }))?;
+        bail!("the Xbox sign-in expired; sign in again in Settings → Stores");
+    };
+    save(data, name, &refresh)?;
+    xsts(&access)
+}
+
+/// The account's PC games. Offline or with an expired sign-in: the last known ones, so installed games still sync.
+pub fn titles(data: &Path) -> Result<Vec<Title>> {
+    if account(data).is_none() {
+        return Ok(Vec::new());
+    }
+    match fetch(data) {
+        Ok(v) => {
+            // Signed out meanwhile: keep nothing.
+            if account(data).is_none() {
+                return Ok(Vec::new());
+            }
+            write(&cache_file(data), &serde_json::to_value(&v)?)?;
+            Ok(v)
+        }
+        Err(e) if cache_file(data).exists() => {
+            log::warn!("Xbox account not read, using its last known games: {e:#}");
+            Ok(cached(data))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// The games from the last successful read.
+pub fn cached(data: &Path) -> Vec<Title> {
+    load(&cache_file(data)).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
+}
+
+fn fetch(data: &Path) -> Result<Vec<Title>> {
+    let x = session(data)?;
+    let url = format!("https://titlehub.xboxlive.com/users/xuid({})/titles/titlehistory/decoration/detail", x.xuid);
+    throttle(&url);
+    let v: Value = agent()
+        .get(&url)
+        .header("x-xbl-contract-version", "2")
+        .header("Authorization", &x.auth)
+        .header("Accept-Language", "en-US")
+        .call()
+        .context("reading the Xbox games")?
+        .body_mut()
+        .read_json()?;
+    let list = v["titles"].as_array().context("Xbox sent no game list")?;
+    let mut games = pc_games(list);
+    let ids: Vec<&str> = games.iter().map(|(t, _)| t.as_str()).collect();
+    match minutes(&x, &ids) {
+        Ok(m) => games.iter_mut().for_each(|(t, g)| g.minutes = m.get(t).copied()),
+        Err(e) => log::warn!("Xbox playtime not read: {e:#}"),
+    }
+    Ok(games.into_iter().map(|(_, g)| g).collect())
+}
+
+/// (title id, game) of the history's PC games; console-only games and apps are left out.
+fn pc_games(list: &[Value]) -> Vec<(String, Title)> {
+    list.iter()
+        .filter(|t| t["type"] == "Game" && t["devices"].as_array().is_some_and(|d| d.iter().any(|d| d == "PC")))
+        .filter_map(|t| {
+            let id = t["pfn"].as_str().filter(|p| !p.is_empty())?;
+            let mut name = t["name"].as_str()?.replace(['™', '®'], "");
+            for s in ["(PC)", "(Windows)", "for Windows 10", "- Windows 10"] {
+                name = name.replace(s, "");
+            }
+            let name = name.trim().to_string();
+            let title = t["titleId"].as_str()?.to_string();
+            (!name.is_empty()).then(|| (title, Title { id: id.into(), name, minutes: None }))
+        })
+        .collect()
+}
+
+/// Minutes played by title id (missing for some games and accounts).
+fn minutes(x: &Xsts, ids: &[&str]) -> Result<HashMap<String, i64>> {
+    let mut out = HashMap::new();
+    for part in ids.chunks(100) {
+        let stats: Vec<Value> = part.iter().map(|id| json!({ "name": "MinutesPlayed", "titleid": id })).collect();
+        let body = json!({ "arrangebyfield": "xuid", "stats": stats, "xuids": [x.xuid] });
+        let (status, v) = post("https://userstats.xboxlive.com/batch", "2", Some(&x.auth), &body)?;
+        if status != 200 {
+            bail!("HTTP {status}");
+        }
+        out.extend(parse_minutes(&v));
+    }
+    Ok(out)
+}
+
+fn parse_minutes(v: &Value) -> HashMap<String, i64> {
+    let stats = v["statlistscollection"][0]["stats"].as_array();
+    stats
+        .into_iter()
+        .flatten()
+        .filter_map(|s| {
+            let n = s["value"].as_i64().or_else(|| s["value"].as_str()?.parse().ok())?;
+            Some((s["titleid"].as_str()?.to_string(), n))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_final_page_only() {
+        let at = |q: &str| redirect_result(&format!("{REDIRECT}{q}"));
+        assert_eq!(at("?code=M.C5%21a%2Ab&lc=1033"), Some(Ok("M.C5!a*b".into())));
+        assert_eq!(at("?lc=1033&code=abc#x"), Some(Ok("abc".into())));
+        assert_eq!(at("?error=access_denied&code=x"), Some(Err("access_denied".into())));
+        assert_eq!(at("?removed=true"), None);
+        assert_eq!(at("x?code=abc"), None);
+        assert_eq!(redirect_result("https://evil.example/oauth20_desktop.srf?code=abc"), None);
+        assert_eq!(redirect_result(&login_url()), None);
+        // Odd escapes don't panic.
+        assert_eq!(decode("a%é%4"), "a%é%4");
+    }
+
+    #[test]
+    fn parses_xbox_answers() {
+        let ok = json!({"Token": "T", "DisplayClaims": {"xui": [{"uhs": "U", "xid": "1", "gtg": "Tag"}]}});
+        let x = parse_xsts(200, &ok).unwrap();
+        assert_eq!((x.auth.as_str(), x.xuid.as_str(), x.name.as_str()), ("XBL3.0 x=U;T", "1", "Tag"));
+        let no_profile = parse_xsts(401, &json!({"XErr": 2148916233u64})).err().unwrap().to_string();
+        assert!(no_profile.contains("no Xbox profile"));
+
+        let list = [
+            json!({"titleId": "1", "pfn": "A_x", "type": "Game", "name": "Forza™ (PC)", "devices": ["PC", "XboxOne"]}),
+            json!({"titleId": "2", "pfn": "B_x", "type": "Game", "name": "Console", "devices": ["Xbox360"]}),
+            json!({"titleId": "3", "pfn": "C_x", "type": "App", "name": "Movies", "devices": ["PC"]}),
+            json!({"titleId": "4", "pfn": null, "type": "Game", "name": "Win32", "devices": ["PC"]}),
+        ];
+        assert_eq!(pc_games(&list), [("1".to_string(), Title { id: "A_x".into(), name: "Forza".into(), minutes: None })]);
+        let m = parse_minutes(&json!({"statlistscollection": [{"stats": [{"titleid": "1", "value": "90"}, {"titleid": "2"}]}]}));
+        assert_eq!((m.len(), m.get("1")), (1, Some(&90)));
+        assert!(parse_minutes(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn sign_in_files() {
+        let dir = std::env::temp_dir().join(format!("gamut-xbox-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(account(&dir).is_none() && titles(&dir).unwrap().is_empty());
+        save(&dir, "Tag", "secret-token").unwrap();
+        assert!(!std::fs::read_to_string(token_file(&dir)).unwrap().contains("secret-token"));
+        assert_eq!(account(&dir), Some(Account { name: "Tag".into(), expired: false }));
+        // Expired: no request is made, and the last known games still count.
+        write(&token_file(&dir), &json!({ "name": "Tag" })).unwrap();
+        assert!(account(&dir).unwrap().expired && titles(&dir).is_err());
+        let t = Title { id: "A_x".into(), name: "Forza".into(), minutes: Some(5) };
+        write(&cache_file(&dir), &json!([t])).unwrap();
+        assert_eq!(titles(&dir).unwrap(), [t]);
+        logout(&dir);
+        assert!(account(&dir).is_none() && cached(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

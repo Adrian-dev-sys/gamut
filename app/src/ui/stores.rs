@@ -1,7 +1,7 @@
 //! Settings → Stores, and the review dialog that matches a store's games to the library before importing.
 use super::*;
 use gamut_core::stores::sync::{self, Decision, Match, Planned};
-use gamut_core::stores::Store;
+use gamut_core::stores::{xbox_account, Store};
 use gamut_core::health;
 use std::collections::HashMap;
 
@@ -48,7 +48,7 @@ impl Several {
 }
 
 /// The Stores tab.
-pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Library, workers: &crate::workers::Workers, root: &std::path::Path, epic: &mut EpicUi) -> Option<Ask> {
+pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Library, workers: &crate::workers::Workers, root: &std::path::Path, sign_in: &mut SignInUi) -> Option<Ask> {
     let busy = workers.store_busy.load(Ordering::Relaxed);
     let mut review = None;
     for store in Store::ALL {
@@ -61,11 +61,15 @@ pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Lib
                            Games that aren't installed get Install, which opens them in GOG Galaxy.",
             Store::Epic => "Installed games are always found. Signing in adds the games you own and Epic's playtime. \
                             Games start and install through the Epic Games Launcher.",
-            Store::Xbox => "Games installed with the Xbox app or the Microsoft Store (Game Pass included). \
-                            If you uninstall one, Install opens its Microsoft Store page.",
+            Store::Xbox => "Games installed with the Xbox app or the Microsoft Store are always found. Signing in adds the PC games \
+                            you've played and Xbox's playtime; Xbox doesn't list owned games you never started. \
+                            Install opens a game's Microsoft Store page; Game Pass games need an active subscription.",
         }));
         if store == Store::Epic {
-            epic_sign_in(ui, root, epic, workers);
+            epic_sign_in(ui, root, sign_in, workers);
+        }
+        if store == Store::Xbox {
+            xbox_sign_in(ui, root, sign_in, workers);
         }
         ui.horizontal(|ui| {
             let label = if on { "Review…" } else { "Import games…" };
@@ -103,15 +107,44 @@ pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Lib
 }
 
 #[derive(Default)]
-pub(super) struct EpicUi {
-    /// Authorization code being pasted.
+pub(super) struct SignInUi {
+    /// Epic authorization code being pasted.
     code: String,
-    /// Signed-in name, read once (None = read it again).
+    /// Epic's signed-in name, read once (None = read it again).
     account: Option<Option<String>>,
+    /// The Xbox account and when it was read (a sync can find it expired).
+    xbox: Option<(std::time::Instant, Option<xbox_account::Account>)>,
+}
+
+/// Who's signed in to Xbox and Sign out, or the button that opens Microsoft's sign-in window.
+fn xbox_sign_in(ui: &mut Ui, root: &std::path::Path, st: &mut SignInUi, workers: &crate::workers::Workers) {
+    if st.xbox.as_ref().is_none_or(|(at, _)| at.elapsed().as_secs() >= 5) {
+        st.xbox = Some((std::time::Instant::now(), xbox_account::account(root)));
+    }
+    let account = st.xbox.as_ref().and_then(|(_, a)| a.clone());
+    let busy = workers.store_busy.load(Ordering::Relaxed);
+    ui.horizontal(|ui| {
+        if let Some(a) = &account {
+            ui.label(if a.expired { format!("Sign-in expired for {}", a.name) } else { format!("Signed in as {}", a.name) });
+        }
+        if account.as_ref().is_none_or(|a| a.expired) && ui.add_enabled(!busy, egui::Button::new("Sign in with Microsoft…")).clicked() {
+            workers.xbox_login();
+        }
+        if account.is_some() && ui.small_button("Sign out").clicked() {
+            xbox_account::logout(root);
+            st.xbox = None;
+        }
+    });
+    if account.is_none() {
+        ui.label(theme::hint(
+            "Opens Microsoft's own sign-in page in a separate private window; Gamut never sees your password. It uses Playnite's \
+             app registration, so Microsoft may show that name. Gamut keeps a sign-in token, encrypted for your Windows account.",
+        ));
+    }
 }
 
 /// Signed in: who, and sign out. Else: open Epic's page, paste the code it shows.
-fn epic_sign_in(ui: &mut Ui, root: &std::path::Path, st: &mut EpicUi, workers: &crate::workers::Workers) {
+fn epic_sign_in(ui: &mut Ui, root: &std::path::Path, st: &mut SignInUi, workers: &crate::workers::Workers) {
     use gamut_core::stores::epic;
     let account = st.account.get_or_insert_with(|| epic::account(root)).clone();
     if let Some(name) = account {
@@ -224,10 +257,10 @@ impl GamutApp {
     }
 
     /// Shows what the account owns; syncing stays off until that review is applied, so nothing imports unasked.
-    pub(super) fn epic_signed_in(&mut self, name: String) {
-        self.epic.account = None;
-        self.toasts.success(format!("Signed in to Epic as {name}. Reading your games…"));
-        let key = Store::Epic.key();
+    pub(super) fn store_signed_in(&mut self, store: Store, name: String) {
+        (self.sign_in.account, self.sign_in.xbox) = (None, None);
+        self.toasts.success(format!("Signed in to {} as {name}. Reading your games…", store.name()));
+        let key = store.key();
         let mut cfg = self.cfg.write().unwrap();
         if cfg.stores.iter().any(|k| k == key) {
             cfg.stores.retain(|k| k != key);
@@ -239,7 +272,7 @@ impl GamutApp {
         if let Some(s) = self.settings.as_mut() {
             s.stores.retain(|k| k != key);
         }
-        self.workers.store_review(Store::Epic);
+        self.workers.store_review(store);
     }
 
     pub(super) fn review_window(&mut self, ctx: &egui::Context) {

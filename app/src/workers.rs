@@ -25,7 +25,7 @@ pub enum Event {
     ShotTaken,
     /// A store's games matched to the library, for the review dialog.
     StoreReview(Store, Result<Vec<Planned>, String>),
-    EpicSignedIn(String),
+    SignedIn(Store, String),
 }
 
 pub struct Workers {
@@ -388,9 +388,27 @@ impl Workers {
             let r = gamut_core::stores::epic::login(&root, &code);
             busy.store(false, Ordering::SeqCst);
             let _ = tx.send(match r {
-                Ok(name) => Event::EpicSignedIn(name),
+                Ok(name) => Event::SignedIn(Store::Epic, name),
                 Err(e) => Event::Error(format!("Epic sign-in failed: {e:#}")),
             });
+            ctx.request_repaint();
+        });
+    }
+
+    /// Opens Microsoft's sign-in window and finishes the sign-in; closing the window does nothing.
+    pub fn xbox_login(&self) {
+        if self.store_busy.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (root, tx, ctx, busy) = (self.paths.root.clone(), self.tx.clone(), self.ctx.clone(), self.store_busy.clone());
+        std::thread::spawn(move || {
+            let r = crate::signin::ask(Store::Xbox).and_then(|code| code.map(|c| gamut_core::stores::xbox_account::login(&root, &c)).transpose());
+            busy.store(false, Ordering::SeqCst);
+            match r {
+                Ok(Some(name)) => _ = tx.send(Event::SignedIn(Store::Xbox, name)),
+                Ok(None) => {}
+                Err(e) => _ = tx.send(Event::Error(format!("Xbox sign-in failed: {e:#}"))),
+            }
             ctx.request_repaint();
         });
     }
@@ -405,7 +423,7 @@ impl Workers {
                 let Ok(lib) = Library::open(&paths.db) else { continue };
                 let Ok(links) = lib.store_links(store.name()) else { continue };
                 let Some(sid) = links.iter().find(|(_, g)| **g == id).map(|(s, _)| s.clone()) else { return };
-                if store.installed().iter().any(|g| g.id == sid && g.installed) {
+                if store.installed(&paths.root).iter().any(|g| store.same_id(&g.id, &sid) && g.installed) {
                     drop(lib);
                     sync_store(&paths, store, &tx, false, &cfg);
                     ctx.request_repaint();

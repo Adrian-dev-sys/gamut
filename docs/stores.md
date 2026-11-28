@@ -36,10 +36,18 @@ First import goes through the review dialog (Settings → Stores → Import game
 - A failed sync (offline, expired sign-in) changes nothing; only manual actions show the error, the rest log it.
 
 ## Xbox / Microsoft Store (`stores/xbox.rs`)
-- Installed games only (no account): packages under `HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages` (`PackageRootFolder`) that have a `MicrosoftGame.config`. Old UWP games without that file aren't found. The highest version of a package wins.
+- Installed games (found without an account): packages under `HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages` (`PackageRootFolder`) that have a `MicrosoftGame.config`. Older UWP games without that file are found only if the account's cached list has them. The highest version of a package wins.
 - Store id: the package family name (`Name_publisherid`), the same across updates. Name: config `DefaultDisplayName`, else the manifest's; `ms-resource:` names are skipped. Comments are stripped before reading the XML.
 - `install_dir` is the real folder behind the WindowsApps junction (`D:\Games\<game>\Content`), where the processes run, so playtime is timed there.
 - Play: `shell:AppsFolder\<family>!<app id>` through explorer.exe (app id: the manifest's first `Application` not hidden by `AppListEntry="none"`), after checking the package is installed. A linked row's exe inside the package folder is replaced by this.
 - Install: `ms-windows-store://pdp/?productid=<StoreId>`, or `?PFN=<family>` once the game is gone (`Store::open_uri`).
 - Exact match: an AppsFolder launch, or a package folder of any version in `install_dir` (old Playnite rows); if a scanned copy matches too, it's a doubt.
-- Account games: not done. Playnite signs in with its own embedded browser and lists *played* titles (titlehub), not owned ones. Device-code sign-in is refused for its client id, and the final sign-in page removes the code from the address (`removed=true`), so pasting it isn't reliable.
+- Ids ignore case (`Store::same_id`); the id already saved, or else the installed package's spelling, is kept.
+
+### Xbox account (`stores/xbox_account.rs`, window in `app/src/signin.rs`)
+- Same calls and client id as Playnite's plugin: Microsoft code → access/refresh tokens → Xbox user token → XSTS session → titlehub `titlehistory` (PC games with a package name) + userstats `MinutesPlayed` (missing for some accounts).
+- The list is *played* titles: not owned-but-never-started games, the Game Pass catalog or console-only games. Some may no longer be in the Store or the subscription, so Install only opens their page.
+- Why a window: device-code sign-in is refused for this client id, and the final page removes the code from the address (`removed=true`), so pasting isn't reliable. The code is taken from the navigation itself, which is cancelled.
+- Window: `gamut.exe --signin xbox`, its own process (one winit event loop per process), started before the lock and the log. It prints `code:…`, `error:…` or an empty line (closed). It closes when its stdin closes, so it never outlives Gamut. Gamut exchanges the code.
+- `<data>\xbox.json`: gamertag and the DPAPI-encrypted refresh token, which rotates (one refresh at a time); no token = expired. `<data>\xbox-games.json`: the last list read, used when the account can't be read so installed games still sync. Neither is in backups; sign out deletes both.
+- `XErr` codes (no Xbox profile, country, child account) get their own messages; the code meanings aren't from Microsoft's docs.

@@ -290,7 +290,7 @@ pub struct GamutApp {
     confirm_restore: Option<std::path::PathBuf>,
     store_review: Option<stores::Review>,
     several: Option<stores::Several>,
-    epic: stores::EpicUi,
+    sign_in: stores::SignInUi,
     picker: Option<Picker>,
     ctx_handle: egui::Context,
     toasts: Toasts,
@@ -439,7 +439,7 @@ impl GamutApp {
             confirm_restore: None,
             store_review: None,
             several: None,
-            epic: Default::default(),
+            sign_in: Default::default(),
             picker: None,
             ctx_handle: cc.egui_ctx.clone(),
             toasts: Toasts::with(repair_notice.or(theme_err)),
@@ -559,7 +559,7 @@ impl GamutApp {
             match ev {
                 Event::Shots(v) => self.shots.set_all(v),
                 Event::ShotTaken => self.workers.index_shots(),
-                Event::EpicSignedIn(name) => self.epic_signed_in(name),
+                Event::SignedIn(store, name) => self.store_signed_in(store, name),
                 Event::StoreReview(store, r) => match r {
                     Ok(plan) => self.store_review = Some(stores::Review::new(store, plan)),
                     Err(e) => self.toasts.error(format!("Reading {} failed: {e}", store.name())),
@@ -2297,7 +2297,7 @@ impl GamutApp {
                         });
                         }
                         1 => {
-                            if let Some(st) = stores::tab(ui, s, &self.lib, &self.workers, &self.paths.root, &mut self.epic) {
+                            if let Some(st) = stores::tab(ui, s, &self.lib, &self.workers, &self.paths.root, &mut self.sign_in) {
                                 review_req = Some(st);
                             }
                         }

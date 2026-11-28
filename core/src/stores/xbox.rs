@@ -1,17 +1,42 @@
-//! Xbox / Microsoft Store: installed games, from Windows' package list and each package's MicrosoftGame.config.
-//! The store id is the package family name, which survives updates.
+//! Xbox / Microsoft Store: installed games, from Windows' package list and each package's MicrosoftGame.config,
+//! plus the signed-in account's games. The store id is the package family name, which survives updates.
+use super::xbox_account::{self, Title};
 use super::StoreGame;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-pub fn installed() -> Vec<StoreGame> {
+pub fn scan(data: &Path) -> anyhow::Result<Vec<StoreGame>> {
+    let titles = xbox_account::titles(data)?;
+    Ok(merge(&titles, installed(&titles)))
+}
+
+/// The account's games plus the installed ones, which keep their own id's spelling and launch.
+fn merge(titles: &[Title], installed: Vec<StoreGame>) -> Vec<StoreGame> {
+    let mut games: HashMap<String, StoreGame> = installed.into_iter().map(|g| (g.id.to_lowercase(), g)).collect();
+    for t in titles {
+        let g = games.entry(t.id.to_lowercase()).or_insert_with(|| StoreGame { id: t.id.clone(), name: t.name.clone(), ..Default::default() });
+        g.playtime_min = g.playtime_min.max(t.minutes);
+    }
+    let mut v: Vec<StoreGame> = games.into_values().collect();
+    v.sort_by_key(|g| g.name.to_lowercase());
+    v
+}
+
+/// `titles`: the account's games; older ones have no MicrosoftGame.config to tell them from apps.
+pub fn installed(titles: &[Title]) -> Vec<StoreGame> {
     let mut games: HashMap<String, (Vec<u32>, StoreGame)> = HashMap::new();
     for (full, root) in packages() {
         let Some(id) = family(&full) else { continue };
         let read = |f: &str| std::fs::read_to_string(root.join(f)).ok();
-        // Only games ship this file; read it first, most packages are ordinary apps.
-        let Some(config) = read("MicrosoftGame.config") else { continue };
-        let Some(mut g) = read("AppxManifest.xml").and_then(|m| parse(&id, &config, &m)) else { continue };
+        let title = titles.iter().find(|t| t.id.eq_ignore_ascii_case(&id));
+        // Most packages are ordinary apps: only games have this file or are in the account's list.
+        let config = match (read("MicrosoftGame.config"), title) {
+            (Some(c), _) => c,
+            (None, Some(_)) => String::new(),
+            (None, None) => continue,
+        };
+        let name = title.map(|t| t.name.as_str());
+        let Some(mut g) = read("AppxManifest.xml").and_then(|m| parse(&id, &config, &m, name)) else { continue };
         // WindowsApps holds junctions; the game's processes run from the real folder.
         g.install_dir = Some(real_dir(&root));
         let ver = version(&full);
@@ -78,7 +103,8 @@ fn packages() -> Vec<(String, PathBuf)> {
 }
 
 /// A game from its MicrosoftGame.config and AppxManifest.xml; None when nothing in it can be started.
-fn parse(id: &str, config: &str, manifest: &str) -> Option<StoreGame> {
+/// `known`: the account's name for it, when the files have none.
+fn parse(id: &str, config: &str, manifest: &str, known: Option<&str>) -> Option<StoreGame> {
     let (config, manifest) = (strip_comments(config), strip_comments(manifest));
     let app = manifest
         .split("<Application ")
@@ -92,6 +118,7 @@ fn parse(id: &str, config: &str, manifest: &str) -> Option<StoreGame> {
         .split_once("<ShellVisuals")
         .and_then(|(_, r)| attr(r.split('>').next()?, "DefaultDisplayName"))
         .and_then(text)
+        .or_else(|| known.map(String::from))
         .or_else(|| element(&manifest, "DisplayName").and_then(text))?;
     let product = element(&config, "StoreId").filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric()));
     Some(StoreGame {
@@ -157,7 +184,7 @@ mod tests {
             <Application Id="Helper" Executable="h.exe"><uap:VisualElements AppListEntry="none" /></Application>
             <Application Executable="GameLaunchHelper.exe" Id="Launch.GOWDE"><uap:VisualElements DisplayName="x" /></Application>
             </Applications></Package>"#;
-        let g = parse(&id, config, manifest).unwrap();
+        let g = parse(&id, config, manifest, Some("Account name")).unwrap();
         assert_eq!(g.name, "Gears & War: Reloaded");
         assert_eq!(g.exe.as_deref(), Some(r"shell:AppsFolder\Microsoft.Pender_8wekyb3d8bbwe!Launch.GOWDE"));
         assert_eq!(g.open.as_deref(), Some("ms-windows-store://pdp/?productid=9P8PS6993LSL"));
@@ -165,16 +192,24 @@ mod tests {
         assert_eq!(launch_family(r"C:\x.exe"), None);
 
         let resource = config.replace("Gears &amp; War™: Reloaded", "ms-resource:Name");
-        assert_eq!(parse(&id, &resource, manifest).unwrap().name, "Manifest name");
+        assert_eq!(parse(&id, &resource, manifest, None).unwrap().name, "Manifest name");
         // DLC packages have nothing to start.
-        assert!(parse(&id, config, "<Package></Package>").is_none());
+        assert!(parse(&id, config, "<Package></Package>", None).is_none());
+        // An older game, known only through the account.
+        assert_eq!(parse(&id, "", manifest, Some("Account name")).unwrap().name, "Account name");
+
+        // The installed copy wins, whatever the account's spelling of its id.
+        let title = |id: &str, name: &str, minutes| Title { id: id.into(), name: name.into(), minutes };
+        let titles = [title("microsoft.pender_8wekyb3d8bbwe", "Gears", Some(30)), title("Other_x", "Other", None)];
+        let all = merge(&titles, vec![g.clone()]);
+        assert_eq!(all.iter().map(|g| (g.id.as_str(), g.installed, g.playtime_min)).collect::<Vec<_>>(), [(id.as_str(), true, Some(30)), ("Other_x", false, None)]);
     }
 
     /// Prints this PC's Xbox games: `cargo test -p gamut-core -- --ignored xbox_local --nocapture`
     #[test]
     #[ignore]
     fn xbox_local() {
-        for g in installed() {
+        for g in installed(&[]) {
             println!("{g:?}");
         }
     }

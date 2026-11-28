@@ -16,6 +16,7 @@ mod scan_ui;
 mod search_pop;
 mod shots;
 mod shots_view;
+mod signin;
 mod lookup;
 mod notify;
 mod picker;
@@ -35,6 +36,12 @@ pub static RESTORED: std::sync::Mutex<Option<Result<String, String>>> = std::syn
 fn main() -> eframe::Result {
     if std::env::args().any(|a| a == "--quit") {
         tray::signal_quit();
+        return Ok(());
+    }
+    // A store's sign-in window: its own process, before the lock and the log.
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("--signin") {
+        signin::run(&args.next().unwrap_or_default());
         return Ok(());
     }
     let paths = gamut_core::Paths::resolve().expect("cannot create data folder");
