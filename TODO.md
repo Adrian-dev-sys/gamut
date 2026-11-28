@@ -11,7 +11,8 @@
 - [ ] Emulator scanners
 - [x] GOG (GOG Galaxy / installed games)
 - [x] Epic Games Store (sign-in for owned games, installed games from the launcher)
-- [ ] Xbox / Microsoft Store (PC Game Pass)
+- [x] Xbox / Microsoft Store: installed games (Game Pass included)
+- [ ] Xbox: account games (needs a Microsoft sign-in, see docs/stores.md)
 - [ ] **Emulator auto-scanners** – point at ROM folders, detect the system (RetroArch, Dolphin, PCSX2, RPCS3, Ryujinx/yuzu forks, Cemu, DuckStation, PPSSPP…), create entries with the right launch command, then fetch metadata and covers per platform
 - [ ] Battle.net, EA app, Ubisoft Connect
 

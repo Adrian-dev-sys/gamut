@@ -61,6 +61,8 @@ pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Lib
                            Games that aren't installed get Install, which opens them in GOG Galaxy.",
             Store::Epic => "Installed games are always found. Signing in adds the games you own and Epic's playtime. \
                             Games start and install through the Epic Games Launcher.",
+            Store::Xbox => "Games installed with the Xbox app or the Microsoft Store (Game Pass included). \
+                            If you uninstall one, Install opens its Microsoft Store page.",
         }));
         if store == Store::Epic {
             epic_sign_in(ui, root, epic, workers);

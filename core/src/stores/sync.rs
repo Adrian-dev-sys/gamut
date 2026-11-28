@@ -74,22 +74,31 @@ pub fn plan(lib: &Library, store: Store, games: &[StoreGame]) -> Result<Vec<Plan
         if skipped.contains(&sg.id) {
             continue;
         }
+        let n = health::numeral_key(&sg.name);
+        let dir = sg.install_dir.as_deref().unwrap_or("");
+        let mut hits: Vec<i64> = free
+            .iter()
+            .filter(|(g, k)| (!n.is_empty() && *k == n) || g.folder().is_some_and(|f| same_dir(&f.to_string_lossy(), dir)))
+            .map(|(g, _)| g.id)
+            .collect();
+        let launches = |g: &&&Game| store.launches(&sg.id, &format!("{} {}", g.exe.as_deref().unwrap_or(""), g.args.as_deref().unwrap_or("")));
         let m = if let Some(id) = links.get(&sg.id).filter(|id| exists(id)) {
             Match::Linked(*id)
-        } else if let Some(g) = unlinked.iter().find(|g| {
-            let launch = format!("{} {}", g.exe.as_deref().unwrap_or(""), g.args.as_deref().unwrap_or(""));
-            store.launches(&sg.id, &launch)
-        }) {
+        } else if let Some(g) = unlinked.iter().find(launches) {
             Match::Exact(g.id)
+        } else if let Some(g) = unlinked.iter().find(|g| store.owns_dir(&sg.id, g.install_dir.as_deref().unwrap_or(""))) {
+            // An old import of it, maybe next to a scanned copy: then the user picks.
+            hits.retain(|id| *id != g.id);
+            if hits.is_empty() {
+                Match::Exact(g.id)
+            } else {
+                hits.insert(0, g.id);
+                Match::Doubt(hits)
+            }
+        } else if hits.is_empty() {
+            Match::New
         } else {
-            let n = health::numeral_key(&sg.name);
-            let dir = sg.install_dir.as_deref().unwrap_or("");
-            let hits: Vec<i64> = free
-                .iter()
-                .filter(|(g, k)| (!n.is_empty() && *k == n) || g.folder().is_some_and(|f| same_dir(&f.to_string_lossy(), dir)))
-                .map(|(g, _)| g.id)
-                .collect();
-            if hits.is_empty() { Match::New } else { Match::Doubt(hits) }
+            Match::Doubt(hits)
         };
         let mut also = Vec::new();
         if m == Match::New {
@@ -170,7 +179,9 @@ pub fn take_over(lib: &Library, keep: i64, gone: i64) -> Result<()> {
 /// or a missing file) keeps its launch and stays installed, so custom setups survive.
 fn follow(lib: &Library, store: Store, g: &Game, sg: &StoreGame) -> Result<bool> {
     let cur = g.exe.as_deref().unwrap_or("").trim();
-    let replaceable = cur.is_empty() || cur.contains("://") || !Path::new(cur).is_file();
+    // Xbox games only start reliably through Windows, so a scanner's exe inside the package goes too.
+    let packaged = store == Store::Xbox && sg.install_dir.as_deref().is_some_and(|d| health::is_inside(cur, d));
+    let replaceable = cur.is_empty() || cur.contains("://") || packaged || !Path::new(cur).is_file();
     let uri = sg.open.clone().unwrap_or_else(|| store.open_uri(&sg.id));
     let launch = match (&sg.exe, replaceable) {
         (_, false) => None,
@@ -296,6 +307,62 @@ mod tests {
         let got: Vec<_> = p.iter().map(|p| (p.m.clone(), p.also.clone())).collect();
         assert_eq!(got, [(Match::Doubt(vec![plain]), vec![]), (Match::New, vec![gog]), (Match::New, vec![])]);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn xbox_rows_match_by_package() {
+        let (mut lib, dir) = tmp_lib("xbox");
+        let mut g = Game::new_custom("Minecraft".into(), None);
+        g.id = lib.add_custom(&g).unwrap();
+        // A Playnite import: "Microsoft Store", no launch, an old version's folder.
+        let old = r"C:\Program Files\WindowsApps\Microsoft.MinecraftUWP_1.21.0.0_x64__8wekyb3d8bbwe";
+        lib.set_store_state(g.id, "Microsoft Store", false, Some(old), Some(("", None, None))).unwrap();
+        let (id, exe) = ("Microsoft.MinecraftUWP_8wekyb3d8bbwe", r"shell:AppsFolder\Microsoft.MinecraftUWP_8wekyb3d8bbwe!Game");
+        let content = dir.join("Minecraft for Windows").join("Content");
+        std::fs::create_dir_all(&content).unwrap();
+        let real = content.join("Minecraft.Windows.exe");
+        std::fs::write(&real, b"").unwrap();
+        let mc = StoreGame { installed: true, exe: Some(exe.into()), install_dir: Some(content.display().to_string()), ..sg(id, "Minecraft for Windows") };
+        let p = plan(&lib, Store::Xbox, std::slice::from_ref(&mc)).unwrap();
+        assert_eq!(p[0].m, Match::Exact(g.id));
+        assert!(Store::Xbox.launches(id, exe) && !Store::Xbox.launches("Microsoft.Minecraft_8wekyb3d8bbwe", exe));
+        apply(&mut lib, Store::Xbox, &p, |_| None).unwrap();
+        let row = lib.get(g.id).unwrap().unwrap();
+        assert_eq!((row.installed, row.exe.as_deref(), row.store.as_deref()), (true, Some(exe), Some("Xbox")));
+        lib.delete(g.id).unwrap();
+        lib.unskip_store("Xbox").unwrap();
+
+        // With a scanned copy too, the user picks; its exe inside the package gives way to the app launch.
+        g.id = lib.add_custom(&g).unwrap();
+        lib.set_store_state(g.id, "Microsoft Store", false, Some(old), Some(("", None, None))).unwrap();
+        let scanned = lib.add_custom(&Game::new_custom("Minecraft for Windows".into(), Some(real.display().to_string()))).unwrap();
+        let p = plan(&lib, Store::Xbox, std::slice::from_ref(&mc)).unwrap();
+        assert_eq!(p[0].m, Match::Doubt(vec![g.id, scanned]));
+        apply(&mut lib, Store::Xbox, &p, |_| Some(Decision::Link(scanned))).unwrap();
+        let row = lib.get(scanned).unwrap().unwrap();
+        assert_eq!((row.installed, row.exe.as_deref()), (true, Some(exe)));
+        g.id = scanned;
+        // Uninstalled: back to Install, through the Store.
+        assert_eq!(missing(&lib, Store::Xbox, &[]).unwrap(), 1);
+        let row = lib.get(g.id).unwrap().unwrap();
+        assert!(row.needs_install() && row.exe.is_some_and(|e| e.starts_with("ms-windows-store://")));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Dry run of the Xbox import: `GAMUT_TEST_DB=<copy of library.db> cargo test -p gamut-core -- --ignored xbox_dry_run --nocapture`
+    #[test]
+    #[ignore]
+    fn xbox_dry_run() {
+        let lib = Library::open(Path::new(&std::env::var("GAMUT_TEST_DB").unwrap())).unwrap();
+        for p in plan(&lib, Store::Xbox, &Store::Xbox.installed()).unwrap() {
+            let names: Vec<_> = match &p.m {
+                Match::Linked(id) | Match::Exact(id) => vec![*id],
+                Match::Doubt(v) => v.clone(),
+                Match::New => p.also.clone(),
+            };
+            let names: Vec<_> = names.iter().filter_map(|id| lib.get(*id).unwrap()).map(|g| format!("{} {} [{}]", g.id, g.name, health::store(&g))).collect();
+            println!("{:?} {} {names:?}", p.m, p.game.name);
+        }
     }
 
     #[test]

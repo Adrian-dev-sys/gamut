@@ -3,6 +3,7 @@
 pub mod epic;
 pub mod gog;
 pub mod sync;
+pub mod xbox;
 
 /// A game as its store sees it.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -26,16 +27,18 @@ pub struct StoreGame {
 pub enum Store {
     Gog,
     Epic,
+    Xbox,
 }
 
 impl Store {
-    pub const ALL: [Store; 2] = [Store::Gog, Store::Epic];
+    pub const ALL: [Store; 3] = [Store::Gog, Store::Epic, Store::Xbox];
 
     /// Also Playnite's source name, so imported rows already carry it.
     pub fn name(self) -> &'static str {
         match self {
             Store::Gog => "GOG",
             Store::Epic => "Epic",
+            Store::Xbox => "Xbox",
         }
     }
 
@@ -43,6 +46,7 @@ impl Store {
         match self {
             Store::Gog => "gog",
             Store::Epic => "epic",
+            Store::Xbox => "xbox",
         }
     }
 
@@ -55,6 +59,7 @@ impl Store {
         match self {
             Store::Gog => gog::scan(),
             Store::Epic => epic::scan(data),
+            Store::Xbox => Ok(xbox::installed()),
         }
     }
 
@@ -63,6 +68,7 @@ impl Store {
         match self {
             Store::Gog => gog::installed(),
             Store::Epic => epic::installed(),
+            Store::Xbox => xbox::installed(),
         }
     }
 
@@ -71,7 +77,13 @@ impl Store {
         match self {
             Store::Gog => format!("goggalaxy://openGameView/{id}"),
             Store::Epic => "com.epicgames.launcher://store/library".into(),
+            Store::Xbox => format!("ms-windows-store://pdp/?PFN={id}"),
         }
+    }
+
+    /// Whether a library row's install folder names this store game.
+    pub fn owns_dir(self, id: &str, dir: &str) -> bool {
+        self == Store::Xbox && xbox::in_package(id, dir)
     }
 
     /// Whether a library row's launch (exe + args) points at this store game (e.g. from a Playnite import).
@@ -82,7 +94,11 @@ impl Store {
             // Playnite: com.epicgames.launcher://apps/<ns>%3A<item>%3A<AppName>?action=launch
             Store::Epic if l.contains("com.epicgames.launcher://apps/") => format!("%3a{}?", id.to_lowercase()),
             Store::Epic => return false,
+            Store::Xbox => format!("appsfolder\\{}!", id.to_lowercase()),
         };
+        if self == Store::Xbox {
+            return l.contains(&marker);
+        }
         l.match_indices(&marker).any(|(i, m)| !l[i + m.len()..].starts_with(|c: char| c.is_ascii_alphanumeric()))
     }
 }

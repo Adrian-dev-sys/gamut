@@ -137,6 +137,25 @@ pub fn check_with(games: &[Game], s: &Settings, exists: impl Fn(&Path) -> bool) 
             }
         }
     }
+    // A store-less entry whose exe is inside a store game's folder (added by a folder scan) joins that game.
+    let owned: Vec<(&str, (String, String))> = groups
+        .iter()
+        .flat_map(|(k, gs)| gs.iter().map(move |g| (k, *g)))
+        .filter(|(_, g)| g.source == Source::Custom && g.installed && !store(g).is_empty())
+        .filter_map(|(k, g)| Some((g.install_dir.as_deref()?, k.clone())))
+        .collect();
+    let mut inside = Vec::new();
+    for (k, gs) in groups.iter().filter(|(_, gs)| gs.iter().all(|g| g.source == Source::Custom && store(g).is_empty())) {
+        let holds = |dir: &str| gs.iter().any(|g| is_inside(g.exe.as_deref().unwrap_or(""), dir));
+        if let Some((_, to)) = owned.iter().find(|(dir, to)| to.0 == k.0 && holds(dir)) {
+            inside.push((k.clone(), to.clone()));
+        }
+    }
+    for (from, to) in inside {
+        if let Some(gs) = groups.remove(&from) {
+            groups.entry(to).or_default().extend(gs);
+        }
+    }
     for ((plat, name), gs) in groups.into_iter().filter(|(_, gs)| gs.len() > 1) {
         // Bought on several stores (Steam + GOG) isn't a problem (see `several_stores`); a store copy plus a scanned exe isn't.
         // Each Steam appid is its own product (GTA III 12100 and 12230); Steam re-adds removed ones every scan.
@@ -251,15 +270,23 @@ fn folder_key(g: &Game) -> Option<String> {
     (k.len() >= 8).then_some(k)
 }
 
+/// Whether a file is somewhere in `dir` (never for a drive root).
+pub fn is_inside(file: &str, dir: &str) -> bool {
+    let n = |p: &str| p.trim().replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    let (f, d) = (n(file), n(dir));
+    d.len() > 3 && f.strip_prefix(&d).is_some_and(|r| r.starts_with('\\'))
+}
+
 /// The store a game is owned on ("" = none).
 pub fn store(g: &Game) -> &str {
     if g.source == Source::Steam { "Steam" } else { store_name(g.store.as_deref().unwrap_or("")) }
 }
 
-/// One name per store: the EA app replaced Origin.
+/// One name per store: the EA app replaced Origin, and Microsoft Store games are Xbox ones.
 pub fn store_name(s: &str) -> &str {
     match s.trim() {
         s if ["origin", "ea app", "ea desktop"].iter().any(|x| s.eq_ignore_ascii_case(x)) => "EA app",
+        s if ["xbox", "microsoft store", "xbox game pass"].iter().any(|x| s.eq_ignore_ascii_case(x)) => "Xbox",
         s => s,
     }
 }
@@ -419,6 +446,13 @@ mod tests {
         steam.source = Source::Steam;
         let crowns = [store_game(5, "The Lost Crown", "Steam"), store_game(6, "Prince of Persia: The Lost Crown", "Ubisoft Connect")];
         assert!(check_with(&crowns, &Settings::default(), |_| true).is_empty() && several_stores(&crowns).is_empty());
+        // A scanned copy of a store game: its exe is in that game's folder.
+        let mut mc = store_game(9, "Minecraft", "Microsoft Store");
+        mc.install_dir = Some(r"D:\Games\Minecraft for Windows\Content".into());
+        let scanned = game(10, "Minecraft for Windows", "PC (Windows)", Some(r"D:\Games\Minecraft for Windows\Content\mc.exe"), None);
+        let got = check_with(&[mc.clone(), scanned], &Settings::default(), |_| true);
+        assert_eq!((got.len(), &got[0].ids, store(&mc)), (1, &vec![9, 10], "Xbox"));
+        assert!(!is_inside(r"D:\Games2\x.exe", r"D:\Games") && !is_inside(r"D:\x.exe", r"D:\"));
         // Origin is the EA app: one store, so two copies there are duplicates.
         let ea = [store_game(7, "Dead Space", "Origin"), store_game(8, "Dead Space", "EA app")];
         assert_eq!((store(&ea[0]), store(&ea[1])), ("EA app", "EA app"));

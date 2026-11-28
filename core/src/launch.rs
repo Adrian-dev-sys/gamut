@@ -28,6 +28,14 @@ pub fn launch_with(g: &Game, env: &[(String, String)]) -> Result<Launched> {
                 bail!("no executable set for {}", g.name)
             };
             let path = Path::new(exe);
+            // Xbox / Microsoft Store games start by app id; Explorer would open a folder for an unknown one.
+            if let Some(family) = crate::stores::xbox::launch_family(exe) {
+                if !crate::stores::xbox::is_installed(family) {
+                    bail!("{} isn't installed for this Windows user", g.name);
+                }
+                Command::new("explorer.exe").arg(exe.trim()).spawn()?;
+                return Ok(Launched::External);
+            }
             let is_exe = path
                 .extension()
                 .map(|e| ["exe", "bat", "cmd"].iter().any(|x| e.eq_ignore_ascii_case(x)))
@@ -101,6 +109,7 @@ fn launcher_name(scheme: &str) -> &str {
     match scheme {
         "goggalaxy" => "GOG Galaxy",
         "steam" => "Steam",
+        "ms-windows-store" => "the Microsoft Store",
         "uplay" => "Ubisoft Connect",
         "com.epicgames.launcher" => "the Epic Games Launcher",
         _ => "its launcher",

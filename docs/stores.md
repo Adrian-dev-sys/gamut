@@ -1,4 +1,4 @@
-# Stores (GOG, Epic, …)
+# Stores (GOG, Epic, Xbox, …)
 
 `core/src/stores/` (one file per store + `sync.rs`), `app/src/ui/stores.rs` (Settings → Stores, review dialog), `workers.rs` (`store_review`, `sync_store`, `watch_install`).
 
@@ -18,7 +18,7 @@
 First import goes through the review dialog (Settings → Stores → Import games…), which turns on "Keep in sync" (`config.stores`). Synced on start, hourly and with Refresh after the Steam scan: links follow, new games without look-alikes import (only while the store's sync is on), the rest wait ("Review…").
 
 ## Store names and games on several stores
-- `health::store` / `store_name` give the store to show and compare: "Origin" counts as "EA app" (rows keep their saved value).
+- `health::store` / `store_name` give the store to show and compare: "Origin" counts as "EA app", "Microsoft Store" as "Xbox" (rows keep their saved value).
 - Owning a game on several stores is normal, not a Health issue. Settings → Stores → Choose copies… (`health::several_stores`, `several_window`) lists them: full names equal apart from edition words, visible copies with a store only. "Keep <store>" hides (never removes) the other stores' copies, per game or for all (asks first).
 
 ## GOG (`stores/gog.rs`)
@@ -34,3 +34,12 @@ First import goes through the review dialog (Settings → Stores → Import game
 - Installed: `%ProgramData%\Epic\EpicGamesLauncher\Data\Manifests\*.item`; incomplete installs, add-ons and plugins skipped. The store id is the `AppName`.
 - Play: `com.epicgames.launcher://apps/<ns>%3A<item>%3A<app>?action=launch&silent=true`, timed by watching the install folder. Install: same link with `?action=install` (undocumented; Playnite opens `com.epicgames.launcher://store/library`, the fallback in `Store::open_uri`).
 - A failed sync (offline, expired sign-in) changes nothing; only manual actions show the error, the rest log it.
+
+## Xbox / Microsoft Store (`stores/xbox.rs`)
+- Installed games only (no account): packages under `HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages` (`PackageRootFolder`) that have a `MicrosoftGame.config`. Old UWP games without that file aren't found. The highest version of a package wins.
+- Store id: the package family name (`Name_publisherid`), the same across updates. Name: config `DefaultDisplayName`, else the manifest's; `ms-resource:` names are skipped. Comments are stripped before reading the XML.
+- `install_dir` is the real folder behind the WindowsApps junction (`D:\Games\<game>\Content`), where the processes run, so playtime is timed there.
+- Play: `shell:AppsFolder\<family>!<app id>` through explorer.exe (app id: the manifest's first `Application` not hidden by `AppListEntry="none"`), after checking the package is installed. A linked row's exe inside the package folder is replaced by this.
+- Install: `ms-windows-store://pdp/?productid=<StoreId>`, or `?PFN=<family>` once the game is gone (`Store::open_uri`).
+- Exact match: an AppsFolder launch, or a package folder of any version in `install_dir` (old Playnite rows); if a scanned copy matches too, it's a doubt.
+- Account games: not done. Playnite signs in with its own embedded browser and lists *played* titles (titlehub), not owned ones. Device-code sign-in is refused for its client id, and the final sign-in page removes the code from the address (`removed=true`), so pasting it isn't reliable.
