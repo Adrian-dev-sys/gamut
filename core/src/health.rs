@@ -216,11 +216,16 @@ pub fn numeral_key(name: &str) -> String {
 
 /// `numeral_key` without edition words, for pointing out other editions only (never for linking).
 pub fn loose_key(name: &str) -> String {
-    const KINDS: [&str; 13] = [
+    const KINDS: [&str; 17] = [
+        " windows", " windows 10", " windows 11", " pc",
         " definitive", " complete", " enhanced", " ultimate", " deluxe", " standard", " gold", " digital", " anniversary", " special",
         " goty", " game of the year", " directors cut",
     ];
-    let name = words(name).join(" ");
+    let mut name = words(name).join(" ");
+    // Microsoft Store names: "Minecraft for Windows".
+    if let Some(n) = [" for windows", " for windows 10", " for windows 11"].iter().find_map(|s| name.strip_suffix(s)).map(str::len) {
+        name.truncate(n);
+    }
     let mut t = name.as_str();
     // "<kind> edition" at the end, or one of the last three alone ("Fallout 3 GOTY").
     let kinds = match t.strip_suffix(" edition") {
@@ -228,7 +233,7 @@ pub fn loose_key(name: &str) -> String {
             t = rest;
             &KINDS[..]
         }
-        None => &KINDS[10..],
+        None => &KINDS[14..],
     };
     match kinds.iter().find_map(|k| t.strip_suffix(k)) {
         Some(rest) => t = rest,
@@ -433,6 +438,9 @@ mod tests {
         ] {
             assert_eq!(loose_key(a), loose_key(b), "{a}");
         }
+        assert_eq!(loose_key("Minecraft for Windows 10"), loose_key("Minecraft"));
+        assert_eq!(loose_key("Age of Empires: Windows Edition"), loose_key("Age of Empires"));
+        assert_ne!(loose_key("Windows"), "");
         assert_ne!(loose_key("Gold Rush"), loose_key("Rush"));
         assert_ne!(loose_key("The Outer Worlds: Spacer's Choice Edition"), loose_key("The Outer Worlds"));
         assert!(!loose_key("Ultimate Edition").is_empty());

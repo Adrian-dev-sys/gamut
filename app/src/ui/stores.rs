@@ -114,6 +114,8 @@ pub(super) struct SignInUi {
     account: Option<Option<String>>,
     /// The Xbox account and when it was read (a sync can find it expired).
     xbox: Option<(std::time::Instant, Option<xbox_account::Account>)>,
+    /// Microsoft's window is open.
+    waiting: bool,
 }
 
 /// Who's signed in to Xbox and Sign out, or the button that opens Microsoft's sign-in window.
@@ -129,6 +131,12 @@ fn xbox_sign_in(ui: &mut Ui, root: &std::path::Path, st: &mut SignInUi, workers:
         }
         if account.as_ref().is_none_or(|a| a.expired) && ui.add_enabled(!busy, egui::Button::new("Sign in with Microsoft…")).clicked() {
             workers.xbox_login();
+            st.waiting = true;
+        } else if !busy {
+            st.waiting = false;
+        }
+        if st.waiting {
+            ui.weak("Finish in the Microsoft window, or close it to cancel.");
         }
         if account.is_some() && ui.small_button("Sign out").clicked() {
             xbox_account::logout(root);

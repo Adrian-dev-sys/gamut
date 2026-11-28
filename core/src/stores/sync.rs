@@ -362,7 +362,9 @@ mod tests {
     #[ignore]
     fn xbox_dry_run() {
         let lib = Library::open(Path::new(&std::env::var("GAMUT_TEST_DB").unwrap())).unwrap();
-        for p in plan(&lib, Store::Xbox, &Store::Xbox.installed(Path::new("."))).unwrap() {
+        // GAMUT_TEST_DATA: a folder with an xbox-games.json and an xbox.json without a token (no requests).
+        let data = std::env::var("GAMUT_TEST_DATA").unwrap_or_default();
+        for p in plan(&lib, Store::Xbox, &Store::Xbox.scan(Path::new(&data)).unwrap()).unwrap() {
             let names: Vec<_> = match &p.m {
                 Match::Linked(id) | Match::Exact(id) => vec![*id],
                 Match::Doubt(v) => v.clone(),

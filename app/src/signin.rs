@@ -119,7 +119,11 @@ impl App {
                 }
                 None => url.starts_with("https://") || url == "about:blank",
             })
-            .with_on_page_load_handler(move |_, url| _ = page.send_event(Msg::Page(url)))
+            // Second chance, should the navigation above not show a server redirect.
+            .with_on_page_load_handler(move |_, url| {
+                let msg = xbox_account::redirect_result(&url).map_or(Msg::Page(url), Msg::Done);
+                let _ = page.send_event(msg);
+            })
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
             .with_download_started_handler(|_, _| false)
             .build(&window)?;
