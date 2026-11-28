@@ -31,6 +31,8 @@ pub struct Config {
     /// Platform / tag the grid was narrowed to ("" = any).
     pub platform: String,
     pub tag: String,
+    /// Store the grid was narrowed to ("" = any).
+    pub store: String,
     /// Completion status filter ("" = any).
     pub completion: String,
     /// The collection the library was showing (None = all games).
@@ -102,6 +104,7 @@ impl Config {
         on_disk.filter = self.filter.clone();
         on_disk.platform = self.platform.clone();
         on_disk.tag = self.tag.clone();
+        on_disk.store = self.store.clone();
         on_disk.completion = self.completion.clone();
         on_disk.collection = self.collection;
         on_disk.window = self.window;

@@ -86,7 +86,7 @@ const SORT_LABELS: [(Sort, &str); 9] = [
 const COMPLETION_ORDER: [&str; 8] = ["Playing", "Beaten", "Completed", "Played", "On Hold", "Plan to Play", "Not Played", "Abandoned"];
 
 /// The library filters (hidden games only under Hidden); empty strings mean any.
-fn matches(g: &Game, filter: Filter, platform: &str, tag: &str, completion: &str) -> bool {
+fn matches(g: &Game, filter: Filter, store: &str, platform: &str, tag: &str, completion: &str) -> bool {
     let pass = match filter {
         Filter::Hidden => g.hidden,
         _ if g.hidden => false,
@@ -96,9 +96,29 @@ fn matches(g: &Game, filter: Filter, platform: &str, tag: &str, completion: &str
         Filter::Steam => g.source == Source::Steam,
         Filter::Custom => g.source == Source::Custom,
     };
-    pass && (platform.is_empty() || platforms_of(g).any(|p| p == platform))
+    pass && (store.is_empty() || store_of(g) == store)
+        && (platform.is_empty() || platforms_of(g).any(|p| p == platform))
         && (tag.is_empty() || split_list(&g.tags).any(|t| t == tag))
         && (completion.is_empty() || completion_of(g) == completion)
+}
+
+/// The store a game is from, for the store filter.
+fn store_of(g: &Game) -> &str {
+    match gamut_core::health::store(g) {
+        "" => "No store",
+        s => s,
+    }
+}
+
+/// Stores in the library with game counts, most first.
+fn store_facets(games: &[Game]) -> Vec<(String, usize)> {
+    let mut m: std::collections::BTreeMap<&str, usize> = Default::default();
+    for g in games.iter().filter(|g| !g.hidden) {
+        *m.entry(store_of(g)).or_default() += 1;
+    }
+    let mut v: Vec<(String, usize)> = m.into_iter().map(|(k, n)| (k.to_string(), n)).collect();
+    v.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    v
 }
 
 /// A game's completion status; games without one count as "Not Played".
@@ -191,6 +211,10 @@ pub struct GamutApp {
     sort: Sort,
     /// Platform / tag narrowing ("" = any), with the values present in the library and their counts.
     platform: String,
+    /// Store the grid is narrowed to ("" = any), stores in the library, and the picker's text.
+    store: String,
+    stores: Vec<(String, usize)>,
+    store_query: String,
     tag: String,
     completion: String,
     completions: Vec<(String, usize)>,
@@ -280,7 +304,7 @@ pub struct GamutApp {
     /// Latest un-maximized placement + maximized flag, saved on exit.
     window: Option<gamut_core::config::WindowState>,
     /// Sort/filter as last written to config.
-    saved_view: (Sort, Filter, String, String, String, Option<i64>),
+    saved_view: (Sort, Filter, [String; 4], Option<i64>),
     /// Achievements of the game on the details page.
     ach: Option<crate::achievements::GameAch>,
     ra_pick: Option<crate::achievements::RetroPick>,
@@ -326,12 +350,13 @@ impl GamutApp {
         let tray = crate::tray::Tray::new(&cc.egui_ctx);
         let (sort, filter) = (from_key(&SORTS, &loaded.sort), from_key(&FILTERS, &loaded.filter));
         let window = loaded.window;
-        let (platform, tag, completion) = (loaded.platform.clone(), loaded.tag.clone(), loaded.completion.clone());
+        let (store, platform, tag, completion) = (loaded.store.clone(), loaded.platform.clone(), loaded.tag.clone(), loaded.completion.clone());
         let saved_coll = loaded.collection;
         let cfg = Arc::new(RwLock::new(loaded));
         let (lib, repair_notice) = Library::open_checked(&paths.db)?;
         let games = lib.all()?;
         let (platforms, tags) = facets(&games);
+        let stores = store_facets(&games);
         let completions = completion_facets(&games);
         let workers = Workers::start(&cc.egui_ctx, paths.clone(), cfg.clone());
         workers.igdb_requeue();
@@ -356,6 +381,9 @@ impl GamutApp {
             search: String::new(),
             filter,
             sort,
+            store: store.clone(),
+            stores,
+            store_query: String::new(),
             platform: platform.clone(),
             tag: tag.clone(),
             completion: completion.clone(),
@@ -419,7 +447,7 @@ impl GamutApp {
             opened_at: 0.0,
             startup: window.as_ref().filter(|w| w.maximized).and_then(|_| crate::startup::Startup::maximize_hidden(cc)),
             window,
-            saved_view: (sort, filter, platform, tag, completion, saved_coll),
+            saved_view: (sort, filter, [store, platform, tag, completion], saved_coll),
             ach: None,
             ra_pick: None,
             ach_tab: None,
@@ -492,6 +520,7 @@ impl GamutApp {
             Err(e) => self.toasts.error(format!("{e:#}")),
         }
         (self.platforms, self.tags) = facets(&self.games);
+        self.stores = store_facets(&self.games);
         self.completions = completion_facets(&self.games);
         self.load_collections();
         if let Some(h) = self.health.as_mut() {
@@ -584,7 +613,7 @@ impl GamutApp {
             self.sort,
             self.games.len(),
             self.platform.clone(),
-            format!("{}\u{1}{}\u{1}{:?}", self.tag, self.completion, self.collection),
+            format!("{}\u{1}{}\u{1}{}\u{1}{:?}", self.store, self.tag, self.completion, self.collection),
         );
         if self.view_key.as_ref() == Some(&key) {
             return;
@@ -594,7 +623,7 @@ impl GamutApp {
         let mut v: Vec<usize> = (0..self.games.len())
             .filter(|&i| {
                 let g = &self.games[i];
-                matches(g, self.filter, &self.platform, &self.tag, &self.completion)
+                matches(g, self.filter, &self.store, &self.platform, &self.tag, &self.completion)
                     && coll.is_none_or(|c| collections::contains(c, g))
                     && (q.is_empty() || g.name.to_lowercase().contains(&q))
             })
@@ -1133,6 +1162,9 @@ impl GamutApp {
             })
             .response
             .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if let Some(s) = facet_picker(ui, "store", "All stores", &self.store, &mut self.store_query, &self.stores) {
+            self.store = s;
+        }
         if let Some(p) = facet_picker(ui, "platform", "All platforms", &self.platform, &mut self.platform_query, &self.platforms) {
             self.platform = p;
         }
@@ -1991,6 +2023,7 @@ impl GamutApp {
         // New tags/platforms should show up in the filters right away.
         self.reload_one(id);
         (self.platforms, self.tags) = facets(&self.games);
+        self.stores = store_facets(&self.games);
         self.completions = completion_facets(&self.games);
         match &ed.icon_file {
             Some(Some(p)) => {
@@ -2464,7 +2497,16 @@ impl GamutApp {
             Some(HealthOut::Edit(id)) => actions.push(Action::Edit(id)),
             Some(HealthOut::Remove(id)) => actions.push(Action::Remove(id)),
             Some(HealthOut::KeepOnly { keep, remove, move_playtime }) => {
+                // Steam adds removed games back on its next scan, so those are hidden.
+                let steam = |id: &i64| self.games.iter().any(|g| g.id == *id && g.source == Source::Steam);
+                let (hide, remove): (Vec<i64>, Vec<i64>) = remove.into_iter().partition(steam);
                 let r = (|| {
+                    for &id in &hide {
+                        self.lib.set_hidden(id, true)?;
+                    }
+                    for &id in &remove {
+                        gamut_core::stores::sync::take_over(&self.lib, keep, id)?;
+                    }
                     if move_playtime {
                         let all: Vec<&Game> = self.games.iter().filter(|g| g.id == keep || remove.contains(&g.id)).collect();
                         let mins = all.iter().map(|g| g.playtime_min).sum();
@@ -2474,8 +2516,17 @@ impl GamutApp {
                     self.remove_games(&remove)
                 })();
                 match r {
-                    Ok(()) => self.toasts.success(format!("Removed {} duplicate copies.", remove.len())),
+                    Ok(()) if hide.is_empty() => self.toasts.success(format!("Removed {} duplicate copies.", remove.len())),
+                    Ok(()) => self.toasts.success(format!("Removed {} duplicate copies, hid {} Steam ones.", remove.len(), hide.len())),
                     Err(e) => self.toasts.error(format!("Removing duplicates failed: {e:#}")),
+                }
+            }
+            Some(HealthOut::Hide(ids)) => {
+                let r = ids.iter().try_for_each(|&id| self.lib.set_hidden(id, true));
+                self.reload_all();
+                match r {
+                    Ok(()) => self.toasts.success(format!("Hid {} games. The Hidden filter shows them.", ids.len())),
+                    Err(e) => self.toasts.error(format!("Hiding games failed: {e:#}")),
                 }
             }
             Some(HealthOut::Save) => {
@@ -2528,6 +2579,7 @@ impl GamutApp {
                     // Show them: newest first, nothing filtered out.
                     (self.sort, self.filter, self.ach_tab, self.stats_tab, self.shots_tab, self.coll_tab) = (Sort::Added, Filter::All, None, None, false, false);
                     self.collection = None;
+                    self.store.clear();
                     (self.platform, self.tag, self.completion) = (String::new(), String::new(), String::new());
                     self.search.clear();
                     self.scroll_to = Some(0.0);
@@ -2562,6 +2614,7 @@ impl GamutApp {
                 log::info!("scanner \"{}\": tagged {n} of {} games", s.name, add.len());
                 self.reload_all();
                 (self.platforms, self.tags) = facets(&self.games);
+        self.stores = store_facets(&self.games);
                 self.toasts.success(format!("Tagged {n} games from {}.", s.dir.trim()));
             }
             Err(e) => self.toasts.error(format!("Tagging failed: {e:#}")),
@@ -2579,6 +2632,7 @@ impl GamutApp {
         log::info!("scanner \"{}\": added {} games from {}", s.name, picked.len(), s.dir);
         self.reload_all();
         (self.platforms, self.tags) = facets(&self.games);
+        self.stores = store_facets(&self.games);
         self.workers.kick();
         Ok(picked.len())
     }
@@ -2877,6 +2931,7 @@ impl GamutApp {
         // A collection's own sort isn't the library's.
         c.sort = key_of(&SORTS, self.sort_before.unwrap_or(self.sort)).into();
         c.filter = key_of(&FILTERS, self.filter).into();
+        c.store = self.store.clone();
         c.platform = self.platform.clone();
         c.tag = self.tag.clone();
         c.completion = self.completion.clone();
@@ -3674,7 +3729,8 @@ impl eframe::App for GamutApp {
         self.thumbs.end_frame();
         self.small_thumbs.end_frame();
         self.track_window(&ctx);
-        let view = (self.sort, self.filter, self.platform.clone(), self.tag.clone(), self.completion.clone(), self.collection);
+        let picked = [self.store.clone(), self.platform.clone(), self.tag.clone(), self.completion.clone()];
+        let view = (self.sort, self.filter, picked, self.collection);
         if self.saved_view != view {
             self.saved_view = view;
             self.save_prefs();

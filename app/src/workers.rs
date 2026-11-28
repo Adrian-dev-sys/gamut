@@ -1197,7 +1197,7 @@ fn sync_store(paths: &Paths, store: Store, tx: &Sender<Event>, quiet: bool, cfg:
         let on = cfg.read().unwrap().stores.iter().any(|k| k == store.key());
         let mut lib = Library::open(&paths.db)?;
         let plan = sync::plan(&lib, store, &games)?;
-        let mut a = sync::apply(&mut lib, store, &plan, |p| (on && p.m == Match::New).then_some(Decision::Import))?;
+        let mut a = sync::apply(&mut lib, store, &plan, |p| (on && p.m == Match::New && p.also.is_empty()).then_some(Decision::Import))?;
         a.pending = if on { a.pending } else { 0 };
         a.updated += sync::missing(&lib, store, &games)?;
         Ok(a)

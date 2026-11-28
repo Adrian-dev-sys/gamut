@@ -240,6 +240,9 @@ pub struct Metadata {
 #[serde(default)]
 pub struct Rule {
     pub filter: String,
+    /// Store name, or "No store" ("" = any).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub store: String,
     pub platform: String,
     /// Single tag from the first version; read as one more entry of `tags`.
     #[serde(skip_serializing_if = "String::is_empty")]

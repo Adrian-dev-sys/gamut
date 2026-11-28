@@ -27,6 +27,8 @@ pub enum Problem {
     DriveMissing(String),
     /// Same name on the same platform.
     Duplicate,
+    /// One copy per store (Steam + Epic): maybe on purpose.
+    OtherStores,
 }
 
 #[derive(Debug, Clone)]
@@ -47,6 +49,7 @@ impl Problem {
             Problem::FolderMissing(p) => format!("Folder not found: {p}"),
             Problem::DriveMissing(d) => format!("Drive {d} not found (disconnected?)"),
             Problem::Duplicate => "Same name or install folder on the same platform".into(),
+            Problem::OtherStores => "Owned on several stores".into(),
         }
     }
 }
@@ -78,10 +81,22 @@ pub fn check_with(games: &[Game], s: &Settings, exists: impl Fn(&Path) -> bool) 
         }
     }
     let mut groups: BTreeMap<(String, String), Vec<&Game>> = BTreeMap::new();
-    for g in games.iter().filter(|g| !skip(g)) {
+    // A hidden copy has been dealt with.
+    for g in games.iter().filter(|g| !skip(g) && !g.hidden) {
         let name = name_key(&g.name);
         if !name.is_empty() {
             groups.entry((platform(g).to_lowercase(), name)).or_default().push(g);
+        }
+    }
+    // "Alan Wake II" joins "Alan Wake 2"; the arabic name is the key, so ignored groups keep theirs.
+    let roman: Vec<((String, String), String)> = groups
+        .iter()
+        .map(|(k, gs)| (k.clone(), numeral_key(&gs[0].name)))
+        .filter(|(k, to)| k.1 != *to && groups.contains_key(&(k.0.clone(), to.clone())))
+        .collect();
+    for (from, to) in roman {
+        if let Some(gs) = groups.remove(&from) {
+            groups.entry((from.0, to)).or_default().extend(gs);
         }
     }
     // "Renai Karichaimashita: Koikari - Love For Hire" joins "Koikari - Love For Hire".
@@ -125,14 +140,30 @@ pub fn check_with(games: &[Game], s: &Settings, exists: impl Fn(&Path) -> bool) 
             }
         }
     }
+    // Other editions of a game owned on another store ("Dishonored" + "Dishonored - Definitive Edition").
+    let mut editions: BTreeMap<(String, String), Vec<&Game>> = BTreeMap::new();
+    for ((plat, _), gs) in groups.iter().filter(|(_, gs)| gs.len() == 1 && !store(gs[0]).is_empty()) {
+        editions.entry((plat.clone(), loose_key(&gs[0].name))).or_default().push(gs[0]);
+    }
+    for ((plat, name), gs) in editions {
+        let names: std::collections::BTreeSet<&str> = gs.iter().map(|g| store(g)).collect();
+        if gs.len() > 1 && names.len() == gs.len() {
+            out.push(Issue { key: format!("stores:{plat}|{name}"), ids: gs.iter().map(|g| g.id).collect(), problem: Problem::OtherStores });
+        }
+    }
     for ((plat, name), gs) in groups.into_iter().filter(|(_, gs)| gs.len() > 1) {
-        // Bought on several stores (Steam + GOG) is on purpose; a store copy plus a scanned exe isn't.
+        // Bought on several stores (Steam + GOG) may be on purpose; a store copy plus a scanned exe isn't.
         // Each Steam appid is its own product (GTA III 12100 and 12230); Steam re-adds removed ones every scan.
         let stores: Vec<String> = gs
             .iter()
             .map(|g| if g.source == Source::Steam { format!("steam:{}", g.source_id) } else { store(g).to_lowercase() })
             .collect();
         if stores.iter().all(|x| !x.is_empty()) && stores.iter().enumerate().all(|(i, x)| !stores[..i].contains(x)) {
+            // Subtitle and folder matches are too loose here ("The Lost Crown" isn't the Prince of Persia one).
+            let same = gs.iter().all(|g| loose_key(&g.name) == loose_key(&gs[0].name));
+            if same && gs.iter().any(|g| store(g) != store(gs[0])) {
+                out.push(Issue { key: format!("stores:{plat}|{name}"), ids: gs.iter().map(|g| g.id).collect(), problem: Problem::OtherStores });
+            }
             continue;
         }
         out.push(Issue { key: format!("dup:{plat}|{name}"), ids: gs.iter().map(|g| g.id).collect(), problem: Problem::Duplicate });
@@ -158,6 +189,57 @@ fn name_key(name: &str) -> String {
         .collect()
 }
 
+/// `name_key` with roman numerals as digits: "Alan Wake II" = "Alan Wake 2". X stays a letter ("Mega Man X" isn't 10).
+pub fn numeral_key(name: &str) -> String {
+    name_key(&words(name).join(" "))
+}
+
+/// `numeral_key` without edition words, for pointing out other editions only (never for linking).
+pub fn loose_key(name: &str) -> String {
+    const KINDS: [&str; 13] = [
+        " definitive", " complete", " enhanced", " ultimate", " deluxe", " standard", " gold", " digital", " anniversary", " special",
+        " goty", " game of the year", " directors cut",
+    ];
+    let name = words(name).join(" ");
+    let mut t = name.as_str();
+    // "<kind> edition" at the end, or one of the last three alone ("Fallout 3 GOTY").
+    let kinds = match t.strip_suffix(" edition") {
+        Some(rest) => {
+            t = rest;
+            &KINDS[..]
+        }
+        None => &KINDS[10..],
+    };
+    match kinds.iter().find_map(|k| t.strip_suffix(k)) {
+        Some(rest) => t = rest,
+        None => t = &name,
+    }
+    let k = name_key(t);
+    if k.is_empty() { name_key(&name) } else { k }
+}
+
+fn words(name: &str) -> Vec<String> {
+    name.replace(['™', '®'], " ")
+        .replace(['\'', '’'], "")
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let w = w.to_lowercase();
+            match w.as_str() {
+                "ii" => "2".into(),
+                "iii" => "3".into(),
+                "iv" => "4".into(),
+                "v" => "5".into(),
+                "vi" => "6".into(),
+                "vii" => "7".into(),
+                "viii" => "8".into(),
+                "ix" => "9".into(),
+                _ => w,
+            }
+        })
+        .collect()
+}
+
 /// The game's own folder name (install folder, else the exe's), when long enough to mean something.
 fn folder_key(g: &Game) -> Option<String> {
     let dir = match g.install_dir.as_deref().filter(|d| drive(d).is_some()) {
@@ -168,7 +250,8 @@ fn folder_key(g: &Game) -> Option<String> {
     (k.len() >= 8).then_some(k)
 }
 
-fn store(g: &Game) -> &str {
+/// The store a game is owned on ("" = none).
+pub fn store(g: &Game) -> &str {
     if g.source == Source::Steam { "Steam" } else { g.store.as_deref().unwrap_or("").trim() }
 }
 
@@ -284,11 +367,48 @@ mod tests {
         let s = Settings { skip_platforms: vec!["nintendo switch".into()], ignored: vec!["file:6".into(), "dup:pc (windows)|celeste".into()] };
         let ids: Vec<Vec<i64>> = check_with(&games[..9], &s, exists).into_iter().map(|i| i.ids).collect();
         assert_eq!(ids, [vec![2], vec![4], vec![7]]);
-        // Different stores of one game aren't duplicates.
+        // Different stores of one game are listed apart.
         let mut gog = game(11, "Celeste", "PC (Windows)", Some("goggalaxy://x"), None);
         gog.store = Some("GOG".into());
         let mut steam2 = games[9].clone();
         (steam2.id, steam2.source_id) = (12, "12100".into());
-        assert!(check_with(&[games[9].clone(), gog, steam2], &Settings::default(), exists).is_empty());
+        let two = [games[9].clone(), steam2];
+        assert!(check_with(&two, &Settings::default(), exists).is_empty());
+        let all = [two[0].clone(), gog.clone(), two[1].clone()];
+        let got = check_with(&all, &Settings::default(), exists);
+        assert_eq!((got.len(), &got[0].problem, got[0].ids.len()), (1, &Problem::OtherStores, 3));
+        gog.hidden = true;
+        assert!(check_with(&[two[0].clone(), gog], &Settings::default(), exists).is_empty());
+    }
+
+    #[test]
+    fn numerals_and_editions() {
+        assert_eq!(numeral_key("Alan Wake II"), numeral_key("ALAN WAKE® 2"));
+        assert_ne!(numeral_key("Mega Man X"), numeral_key("Mega Man 10"));
+        for (a, b) in [
+            ("Dishonored - Definitive Edition", "Dishonored"),
+            ("Tomb Raider GAME OF THE YEAR EDITION", "Tomb Raider"),
+            ("Control Ultimate Edition", "Control"),
+            ("Fallout 3 GOTY", "Fallout III"),
+            ("Death Stranding Director's Cut", "DEATH STRANDING"),
+        ] {
+            assert_eq!(loose_key(a), loose_key(b), "{a}");
+        }
+        assert_ne!(loose_key("Gold Rush"), loose_key("Rush"));
+        assert_ne!(loose_key("The Outer Worlds: Spacer's Choice Edition"), loose_key("The Outer Worlds"));
+        assert!(!loose_key("Ultimate Edition").is_empty());
+
+        let store_game = |id, name: &str, store: &str| {
+            let mut g = game(id, name, "PC (Windows)", Some("x://y"), None);
+            g.store = (!store.is_empty()).then(|| store.into());
+            g
+        };
+        let mut steam = store_game(3, "Dishonored", "");
+        steam.source = Source::Steam;
+        let crowns = [store_game(5, "The Lost Crown", "Steam"), store_game(6, "Prince of Persia: The Lost Crown", "Ubisoft Connect")];
+        assert!(check_with(&crowns, &Settings::default(), |_| true).is_empty());
+        let games = [store_game(1, "Alan Wake II", ""), store_game(2, "Alan Wake 2", "Epic"), steam, store_game(4, "Dishonored - Definitive Edition", "Epic")];
+        let got: Vec<_> = check_with(&games, &Settings::default(), |_| true).into_iter().map(|i| (i.ids, i.problem)).collect();
+        assert_eq!(got, [(vec![3, 4], Problem::OtherStores), (vec![2, 1], Problem::Duplicate)]);
     }
 }

@@ -63,3 +63,6 @@ Kept cheap: they only repaint while running.
 ## Top bar on small windows
 - Widths are measured each frame (`bar_w`: tabs, library controls, app buttons). The library controls share the tab row only when all fits;
   otherwise they get a second row that wraps. When the tabs and buttons don't fit, the buttons fold into a "Menu" button.
+
+## Store filter
+"All stores" next to the platform picker (`store_of`: Steam, the row's `store`, or "No store"). Saved in config (`store`) and available to dynamic collections (`Rule.store`).

@@ -17,7 +17,9 @@ impl Review {
             .iter()
             .filter_map(|p| match &p.m {
                 Match::Doubt(c) => Some((p.game.id.clone(), Decision::Link(c[0]))),
-                Match::New => Some((p.game.id.clone(), Decision::Import)),
+                Match::New if p.also.is_empty() => Some((p.game.id.clone(), Decision::Import)),
+                // Probably owned elsewhere: only imported when ticked.
+                Match::New => Some((p.game.id.clone(), Decision::Skip)),
                 _ => None,
             })
             .collect();
@@ -135,12 +137,13 @@ impl GamutApp {
             Some(p) if !p.starts_with("PC") => format!("{} ({p})", g.name),
             _ => g.name.clone(),
         });
-        let (mut known, mut doubts, mut new) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut known, mut doubts, mut new, mut also) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for p in &r.plan {
             match &p.m {
                 Match::Linked(id) | Match::Exact(id) => known.push((p, *id)),
                 Match::Doubt(_) => doubts.push(p),
-                Match::New => new.push(p),
+                Match::New if p.also.is_empty() => new.push(p),
+                Match::New => also.push(p),
             }
         }
         let screen = ctx.content_rect();
@@ -151,10 +154,11 @@ impl GamutApp {
             ui.set_max_size(size);
             dialog_header(ui, &title, &mut open);
             ui.label(format!(
-                "{} games: {} already in your library, {} to check, {} new.",
+                "{} games: {} already in your library, {} to check, {} you may have elsewhere, {} new.",
                 r.plan.len(),
                 known.len(),
                 doubts.len(),
+                also.len(),
                 new.len()
             ));
             ui.add_space(6.0);
@@ -181,6 +185,28 @@ impl GamutApp {
                             ui.end_row();
                         }
                     });
+                    ui.add_space(10.0);
+                }
+                if !also.is_empty() {
+                    ui.horizontal(|ui| {
+                        theme::section(ui, "You may have these elsewhere");
+                        if ui.small_button("All").clicked() {
+                            also.iter().for_each(|p| _ = r.choice.insert(p.game.id.clone(), Decision::Import));
+                        }
+                        if ui.small_button("None").clicked() {
+                            also.iter().for_each(|p| _ = r.choice.insert(p.game.id.clone(), Decision::Skip));
+                        }
+                    });
+                    ui.label(theme::hint("Same game on another store, or another edition. Tick the ones you also want from this store."));
+                    for p in &also {
+                        let c = r.choice.entry(p.game.id.clone()).or_insert(Decision::Skip);
+                        let mut on = *c == Decision::Import;
+                        let rows: Vec<String> = p.also.iter().filter_map(|id| self.games.iter().find(|g| g.id == *id)).map(|g| format!("{} ({})", g.name, store_of(g))).collect();
+                        let state = if p.game.installed { "  (installed)" } else { "" };
+                        if ui.checkbox(&mut on, format!("{}{state}  ·  you have {}", p.game.name, rows.join(", "))).changed() {
+                            *c = if on { Decision::Import } else { Decision::Skip };
+                        }
+                    }
                     ui.add_space(10.0);
                 }
                 if !new.is_empty() {

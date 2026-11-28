@@ -556,6 +556,8 @@ impl Library {
         self.conn.execute("DELETE FROM hltb WHERE game_id = ?1", [id])?;
         self.conn.execute("DELETE FROM collection_games WHERE game_id = ?1", [id])?;
         self.conn.execute("DELETE FROM steam_beaten WHERE game_id = ?1", [id])?;
+        // Else the next store sync would import it again.
+        self.conn.execute("INSERT OR IGNORE INTO store_skipped (store, store_id) SELECT store, store_id FROM store_links WHERE game_id = ?1", [id])?;
         self.conn.execute("DELETE FROM store_links WHERE game_id = ?1", [id])?;
         Ok(())
     }

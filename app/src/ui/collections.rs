@@ -20,7 +20,7 @@ pub(super) struct CollDialog {
     dynamic: bool,
     rule: Rule,
     add: Vec<i64>,
-    queries: [String; 3],
+    queries: [String; 4],
     /// Sort while it's open; None = the library's.
     sort: Option<Sort>,
 }
@@ -42,7 +42,7 @@ pub(super) fn contains(c: &Collection, g: &Game) -> bool {
         Some(r) => {
             let tags = r.tag_list();
             let has = |t: &&str| split_list(&g.tags).any(|x| x == *t);
-            matches(g, from_key(&FILTERS, &r.filter), &r.platform, "", &r.completion)
+            matches(g, from_key(&FILTERS, &r.filter), &r.store, &r.platform, "", &r.completion)
                 && (tags.is_empty() || if r.all_tags { tags.iter().all(has) } else { tags.iter().any(has) })
         }
     }
@@ -173,10 +173,11 @@ impl GamutApp {
             });
             return;
         }
-        let filtered = self.filter != Filter::All || !self.platform.is_empty() || !self.tag.is_empty() || !self.completion.is_empty();
+        let filtered = self.filter != Filter::All || !self.store.is_empty() || !self.platform.is_empty() || !self.tag.is_empty() || !self.completion.is_empty();
         if filtered && self.filter != Filter::Hidden && ui.button("Save as collection").on_hover_text("A collection that always shows the games matching these filters").clicked() {
             let rule = Rule {
                 filter: key_of(&FILTERS, self.filter).into(),
+                store: self.store.clone(),
                 platform: self.platform.clone(),
                 tags: if self.tag.is_empty() { Vec::new() } else { vec![self.tag.clone()] },
                 completion: self.completion.clone(),
@@ -184,7 +185,7 @@ impl GamutApp {
             };
             let mut d = CollDialog::new(Vec::new(), Some(rule));
             d.dynamic = true;
-            d.name = [&self.tag, &self.platform, &self.completion].into_iter().find(|s| !s.is_empty()).cloned().unwrap_or_default();
+            d.name = [&self.tag, &self.store, &self.platform, &self.completion].into_iter().find(|s| !s.is_empty()).cloned().unwrap_or_default();
             self.coll_dialog = Some(d);
         }
     }
@@ -210,6 +211,7 @@ impl GamutApp {
         self.collection = Some(id);
         (self.ach_tab, self.stats_tab, self.shots_tab, self.coll_tab) = (None, None, false, false);
         self.filter = Filter::All;
+        self.store.clear();
         (self.platform, self.tag, self.completion) = (String::new(), String::new(), String::new());
         self.search.clear();
         (self.selected, self.cursor) = (None, None);
@@ -400,7 +402,14 @@ impl GamutApp {
                             }
                         });
                     ui.end_row();
-                    let [pq, tq, cq] = &mut d.queries;
+                    let [sq, pq, tq, cq] = &mut d.queries;
+                    ui.label(RichText::new("Store").color(TEXT_DIM()));
+                    ui.horizontal(|ui| {
+                        if let Some(s) = facet_picker(ui, "coll_store", "All stores", &d.rule.store, sq, &self.stores) {
+                            d.rule.store = s;
+                        }
+                    });
+                    ui.end_row();
                     ui.label(RichText::new("Platform").color(TEXT_DIM()));
                     ui.horizontal(|ui| {
                         if let Some(p) = facet_picker(ui, "coll_platform", "All platforms", &d.rule.platform, pq, &self.platforms) {

@@ -2,7 +2,7 @@
 //! Rows are only ever linked by id (an earlier link, or the store link in a Playnite import);
 //! same name or same folder is a doubt for the user, never merged on its own.
 use super::{Store, StoreGame};
-use crate::{Game, Library, Source};
+use crate::{health, Game, Library, Source};
 use anyhow::Result;
 use std::collections::HashMap;
 use std::path::Path;
@@ -22,6 +22,8 @@ pub enum Match {
 pub struct Planned {
     pub game: StoreGame,
     pub m: Match,
+    /// For new games: rows that look like this game elsewhere (Steam, another store, another edition).
+    pub also: Vec<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -57,7 +59,15 @@ pub fn plan(lib: &Library, store: Store, games: &[StoreGame]) -> Result<Vec<Plan
     let skipped = lib.store_skipped(store.name())?;
     let all = lib.all()?;
     let linked: std::collections::HashSet<i64> = links.values().copied().collect();
-    let free: Vec<&Game> = all.iter().filter(|g| g.source == Source::Custom && !linked.contains(&g.id)).collect();
+    let unlinked: Vec<&Game> = all.iter().filter(|g| g.source == Source::Custom && !linked.contains(&g.id)).collect();
+    // Linking turns a row into this store's, so Steam, other stores' and console rows are never offered for it.
+    let pc = |g: &Game| g.platform.as_deref().is_none_or(|p| p.trim().is_empty() || p.contains("PC"));
+    let free: Vec<(&Game, String)> = unlinked
+        .iter()
+        .filter(|g| pc(g) && matches!(health::store(g), s if s.is_empty() || s == store.name()))
+        .map(|g| (*g, health::numeral_key(&g.name)))
+        .collect();
+    let loose: Vec<(i64, String)> = all.iter().filter(|g| pc(g) && !linked.contains(&g.id)).map(|g| (g.id, health::loose_key(&g.name))).collect();
     let exists = |id: &i64| all.iter().any(|g| g.id == *id);
     let mut out = Vec::new();
     for sg in games {
@@ -66,22 +76,27 @@ pub fn plan(lib: &Library, store: Store, games: &[StoreGame]) -> Result<Vec<Plan
         }
         let m = if let Some(id) = links.get(&sg.id).filter(|id| exists(id)) {
             Match::Linked(*id)
-        } else if let Some(g) = free.iter().find(|g| {
+        } else if let Some(g) = unlinked.iter().find(|g| {
             let launch = format!("{} {}", g.exe.as_deref().unwrap_or(""), g.args.as_deref().unwrap_or(""));
             store.launches(&sg.id, &launch)
         }) {
             Match::Exact(g.id)
         } else {
-            let n = norm(&sg.name);
+            let n = health::numeral_key(&sg.name);
             let dir = sg.install_dir.as_deref().unwrap_or("");
             let hits: Vec<i64> = free
                 .iter()
-                .filter(|g| (!n.is_empty() && norm(&g.name) == n) || g.folder().is_some_and(|f| same_dir(&f.to_string_lossy(), dir)))
-                .map(|g| g.id)
+                .filter(|(g, k)| (!n.is_empty() && *k == n) || g.folder().is_some_and(|f| same_dir(&f.to_string_lossy(), dir)))
+                .map(|(g, _)| g.id)
                 .collect();
             if hits.is_empty() { Match::New } else { Match::Doubt(hits) }
         };
-        out.push(Planned { game: sg.clone(), m });
+        let mut also = Vec::new();
+        if m == Match::New {
+            let k = health::loose_key(&sg.name);
+            also.extend(loose.iter().filter(|(_, x)| !k.is_empty() && *x == k).map(|(id, _)| *id));
+        }
+        out.push(Planned { game: sg.clone(), m, also });
     }
     Ok(out)
 }
@@ -120,8 +135,39 @@ pub fn apply(lib: &mut Library, store: Store, plan: &[Planned], decide: impl Fn(
     Ok(out)
 }
 
-/// Sets the row's installed state and folder from the store. Its launch only changes while it isn't a
-/// working exe of the user's (empty, a link, or a missing file), so custom launch setups survive.
+/// Before removing a duplicate: the kept row takes over its store link, installed state and launch when it's a
+/// PC game without a store. (Links left on the removed row are skipped by `Library::delete`.)
+pub fn take_over(lib: &Library, keep: i64, gone: i64) -> Result<()> {
+    let (Some(k), Some(g)) = (lib.get(keep)?, lib.get(gone)?) else { return Ok(()) };
+    let pc = k.platform.as_deref().is_none_or(|p| p.trim().is_empty() || p.contains("PC"));
+    if k.source != Source::Custom || !health::store(&k).is_empty() || !pc {
+        return Ok(());
+    }
+    for store in Store::ALL {
+        let links = lib.store_links(store.name())?;
+        if let Some((sid, _)) = links.iter().find(|(_, id)| **id == gone) {
+            lib.link_store(store.name(), sid, keep)?;
+            let link = g.exe.clone().filter(|e| !g.installed && e.contains("://"));
+            let sg = StoreGame {
+                id: sid.clone(),
+                name: g.name,
+                installed: g.installed,
+                install_dir: g.install_dir,
+                exe: g.exe.filter(|_| g.installed),
+                args: g.args,
+                work_dir: g.work_dir,
+                open: link,
+                playtime_min: None,
+            };
+            follow(lib, store, &k, &sg)?;
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
+/// Sets the row's installed state and folder from the store. A working exe of the user's (not empty, a link
+/// or a missing file) keeps its launch and stays installed, so custom setups survive.
 fn follow(lib: &Library, store: Store, g: &Game, sg: &StoreGame) -> Result<bool> {
     let cur = g.exe.as_deref().unwrap_or("").trim();
     let replaceable = cur.is_empty() || cur.contains("://") || !Path::new(cur).is_file();
@@ -131,7 +177,8 @@ fn follow(lib: &Library, store: Store, g: &Game, sg: &StoreGame) -> Result<bool>
         (Some(exe), true) if sg.installed => Some((exe.as_str(), sg.args.as_deref(), sg.work_dir.as_deref())),
         (_, true) => Some((uri.as_str(), None, None)),
     };
-    let mut changed = lib.set_store_state(g.id, store.name(), sg.installed, sg.install_dir.as_deref().filter(|_| sg.installed), launch)?;
+    let installed = sg.installed || (g.installed && !replaceable);
+    let mut changed = lib.set_store_state(g.id, store.name(), installed, sg.install_dir.as_deref().filter(|_| sg.installed), launch)?;
     if let Some(m) = sg.playtime_min.filter(|m| *m > g.playtime_min) {
         changed |= lib.raise_playtime(g.id, m)?;
     }
@@ -224,6 +271,52 @@ mod tests {
         assert_eq!(missing(&lib, Store::Gog, &[]).unwrap(), 1);
         let row = lib.get(id).unwrap().unwrap();
         assert!(row.needs_install() && row.install_dir.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn steam_stores_and_consoles_are_only_pointed_out() {
+        let (lib, dir) = tmp_lib("also");
+        let add = |name: &str, store: &str, platform: &str| {
+            let mut g = Game::new_custom(name.into(), None);
+            g.platform = (!platform.is_empty()).then(|| platform.into());
+            g.id = lib.add_custom(&g).unwrap();
+            lib.update_user_fields(&g).unwrap();
+            let id = g.id;
+            if !store.is_empty() {
+                lib.set_store_state(id, store, false, None, None).unwrap();
+            }
+            id
+        };
+        let plain = add("Alan Wake II", "", "");
+        let gog = add("Dishonored", "GOG", "PC (Windows)");
+        add("Hades", "", "Nintendo Switch");
+        let games = [sg("a", "Alan Wake 2"), sg("d", "Dishonored - Definitive Edition"), sg("h", "Hades")];
+        let p = plan(&lib, Store::Epic, &games).unwrap();
+        let got: Vec<_> = p.iter().map(|p| (p.m.clone(), p.also.clone())).collect();
+        assert_eq!(got, [(Match::Doubt(vec![plain]), vec![]), (Match::New, vec![gog]), (Match::New, vec![])]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn removed_copies_stay_removed() {
+        let (mut lib, dir) = tmp_lib("removed");
+        let mut games = [sg("a", "Alan Wake 2"), sg("b", "Control")];
+        games[0].open = Some("com.epicgames.launcher://apps/a".into());
+        let p = plan(&lib, Store::Epic, &games).unwrap();
+        apply(&mut lib, Store::Epic, &p, |_| Some(Decision::Import)).unwrap();
+        let links = lib.store_links("Epic").unwrap();
+        let keep = lib.add_custom(&Game::new_custom("Alan Wake II".into(), None)).unwrap();
+
+        // The kept row becomes the Epic game.
+        take_over(&lib, keep, links["a"]).unwrap();
+        lib.delete(links["a"]).unwrap();
+        let g = lib.get(keep).unwrap().unwrap();
+        assert_eq!((g.store.as_deref(), g.exe.as_deref()), (Some("Epic"), games[0].open.as_deref()));
+        // Plainly removed: skipped from then on.
+        lib.delete(links["b"]).unwrap();
+        let p = plan(&lib, Store::Epic, &games).unwrap();
+        assert_eq!(p.iter().map(|p| p.m.clone()).collect::<Vec<_>>(), [Match::Linked(keep)]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
