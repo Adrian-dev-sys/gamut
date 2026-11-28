@@ -26,7 +26,7 @@ impl Review {
 }
 
 /// The Stores tab; returns a store whose review was asked for.
-pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Library, workers: &crate::workers::Workers, root: &std::path::Path, code: &mut String) -> Option<Store> {
+pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Library, workers: &crate::workers::Workers, root: &std::path::Path, epic: &mut EpicUi) -> Option<Store> {
     let busy = workers.store_busy.load(Ordering::Relaxed);
     let mut review = None;
     for store in Store::ALL {
@@ -41,7 +41,7 @@ pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Lib
                             Games start and install through the Epic Games Launcher.",
         }));
         if store == Store::Epic {
-            epic_sign_in(ui, root, code, workers);
+            epic_sign_in(ui, root, epic, workers);
         }
         ui.horizontal(|ui| {
             let label = if on { "Review…" } else { "Import games…" };
@@ -73,14 +73,24 @@ pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Lib
     review
 }
 
+#[derive(Default)]
+pub(super) struct EpicUi {
+    /// Authorization code being pasted.
+    code: String,
+    /// Signed-in name, read once (None = read it again).
+    account: Option<Option<String>>,
+}
+
 /// Signed in: who, and sign out. Else: open Epic's page, paste the code it shows.
-fn epic_sign_in(ui: &mut Ui, root: &std::path::Path, code: &mut String, workers: &crate::workers::Workers) {
+fn epic_sign_in(ui: &mut Ui, root: &std::path::Path, st: &mut EpicUi, workers: &crate::workers::Workers) {
     use gamut_core::stores::epic;
-    if let Some(name) = epic::account(root) {
+    let account = st.account.get_or_insert_with(|| epic::account(root)).clone();
+    if let Some(name) = account {
         ui.horizontal(|ui| {
             ui.label(format!("Signed in as {name}"));
             if ui.small_button("Sign out").clicked() {
                 epic::logout(root);
+                st.account = None;
             }
         });
         return;
@@ -89,16 +99,35 @@ fn epic_sign_in(ui: &mut Ui, root: &std::path::Path, code: &mut String, workers:
         if ui.button("1. Open Epic sign-in").on_hover_text("Sign in on Epic's site; it then shows a page with an authorizationCode").clicked() {
             ui.ctx().open_url(egui::OpenUrl::new_tab(epic::login_url()));
         }
-        ui.add(egui::TextEdit::singleline(code).hint_text("2. Paste the authorizationCode (or the whole page)").desired_width(300.0));
+        ui.add(egui::TextEdit::singleline(&mut st.code).hint_text("2. Paste the authorizationCode (or the whole page)").desired_width(300.0));
         let busy = workers.store_busy.load(Ordering::Relaxed);
-        if ui.add_enabled(!code.trim().is_empty() && !busy, egui::Button::new("3. Sign in")).clicked() {
-            workers.epic_login(std::mem::take(code));
+        if ui.add_enabled(!st.code.trim().is_empty() && !busy, egui::Button::new("3. Sign in")).clicked() {
+            workers.epic_login(std::mem::take(&mut st.code));
         }
     });
     ui.label(theme::hint("The code works once, for a few minutes. Gamut keeps a sign-in token, encrypted for your Windows account."));
 }
 
 impl GamutApp {
+    /// Shows what the account owns; syncing stays off until that review is applied, so nothing imports unasked.
+    pub(super) fn epic_signed_in(&mut self, name: String) {
+        self.epic.account = None;
+        self.toasts.success(format!("Signed in to Epic as {name}. Reading your games…"));
+        let key = Store::Epic.key();
+        let mut cfg = self.cfg.write().unwrap();
+        if cfg.stores.iter().any(|k| k == key) {
+            cfg.stores.retain(|k| k != key);
+            if let Err(e) = cfg.save(&self.paths.config) {
+                self.toasts.error(format!("Saving settings failed: {e:#}"));
+            }
+        }
+        drop(cfg);
+        if let Some(s) = self.settings.as_mut() {
+            s.stores.retain(|k| k != key);
+        }
+        self.workers.store_review(Store::Epic);
+    }
+
     pub(super) fn review_window(&mut self, ctx: &egui::Context) {
         let Some(r) = self.store_review.as_mut() else { return };
         let (mut close, mut open, mut apply) = (false, true, false);

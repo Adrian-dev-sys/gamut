@@ -265,8 +265,7 @@ pub struct GamutApp {
     /// Backup the user asked to restore (confirming).
     confirm_restore: Option<std::path::PathBuf>,
     store_review: Option<stores::Review>,
-    /// Epic authorization code being pasted.
-    epic_code: String,
+    epic: stores::EpicUi,
     picker: Option<Picker>,
     ctx_handle: egui::Context,
     toasts: Toasts,
@@ -410,7 +409,7 @@ impl GamutApp {
             storage: Default::default(),
             confirm_restore: None,
             store_review: None,
-            epic_code: String::new(),
+            epic: Default::default(),
             picker: None,
             ctx_handle: cc.egui_ctx.clone(),
             toasts: Toasts::with(repair_notice.or(theme_err)),
@@ -529,6 +528,7 @@ impl GamutApp {
             match ev {
                 Event::Shots(v) => self.shots.set_all(v),
                 Event::ShotTaken => self.workers.index_shots(),
+                Event::EpicSignedIn(name) => self.epic_signed_in(name),
                 Event::StoreReview(store, r) => match r {
                     Ok(plan) => self.store_review = Some(stores::Review::new(store, plan)),
                     Err(e) => self.toasts.error(format!("Reading {} failed: {e}", store.name())),
@@ -2262,7 +2262,7 @@ impl GamutApp {
                         });
                         }
                         1 => {
-                            if let Some(st) = stores::tab(ui, s, &self.lib, &self.workers, &self.paths.root, &mut self.epic_code) {
+                            if let Some(st) = stores::tab(ui, s, &self.lib, &self.workers, &self.paths.root, &mut self.epic) {
                                 review_req = Some(st);
                             }
                         }

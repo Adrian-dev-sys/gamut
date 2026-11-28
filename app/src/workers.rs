@@ -25,6 +25,7 @@ pub enum Event {
     ShotTaken,
     /// A store's games matched to the library, for the review dialog.
     StoreReview(Store, Result<Vec<Planned>, String>),
+    EpicSignedIn(String),
 }
 
 pub struct Workers {
@@ -387,7 +388,7 @@ impl Workers {
             let r = gamut_core::stores::epic::login(&root, &code);
             busy.store(false, Ordering::SeqCst);
             let _ = tx.send(match r {
-                Ok(name) => Event::Info(format!("Signed in to Epic as {name}. Import games… now lists what you own.")),
+                Ok(name) => Event::EpicSignedIn(name),
                 Err(e) => Event::Error(format!("Epic sign-in failed: {e:#}")),
             });
             ctx.request_repaint();
@@ -397,7 +398,7 @@ impl Workers {
     /// After Install was clicked for a store game: syncs that store every minute (up to 3 hours) until it's installed.
     pub fn watch_install(&self, g: &Game) {
         let Some(store) = g.store.as_deref().and_then(|s| Store::ALL.into_iter().find(|x| x.name() == s)) else { return };
-        let (paths, tx, ctx, id) = (self.paths.clone(), self.tx.clone(), self.ctx.clone(), g.id);
+        let (paths, tx, ctx, cfg, id) = (self.paths.clone(), self.tx.clone(), self.ctx.clone(), self.cfg.clone(), g.id);
         std::thread::spawn(move || {
             for _ in 0..180 {
                 std::thread::sleep(Duration::from_secs(60));
@@ -406,7 +407,7 @@ impl Workers {
                 let Some(sid) = links.iter().find(|(_, g)| **g == id).map(|(s, _)| s.clone()) else { return };
                 if store.installed().iter().any(|g| g.id == sid && g.installed) {
                     drop(lib);
-                    sync_store(&paths, store, &tx, false);
+                    sync_store(&paths, store, &tx, false, &cfg);
                     ctx.request_repaint();
                     return;
                 }
@@ -511,7 +512,7 @@ impl Scanner {
                 }
             }
             for s in c.stores.iter().filter_map(|k| Store::from_key(k)) {
-                sync_store(&paths, s, &tx, quiet);
+                sync_store(&paths, s, &tx, quiet, &cfg);
             }
             // Once per run, after Steam and the stores, so games they know aren't added again.
             static FOLDERS_DONE: AtomicBool = AtomicBool::new(false);
@@ -1188,13 +1189,16 @@ fn run_backup(paths: &Paths, s: &gamut_core::backup::Settings, tx: &Sender<Event
     ctx.request_repaint();
 }
 
-/// Syncs a reviewed store: links follow it, new games are imported, doubts wait for the user.
-fn sync_store(paths: &Paths, store: Store, tx: &Sender<Event>, quiet: bool) {
+/// Syncs a store: links follow it; while its sync is on, new games are imported. Doubts wait for the user.
+fn sync_store(paths: &Paths, store: Store, tx: &Sender<Event>, quiet: bool, cfg: &RwLock<Config>) {
     use gamut_core::stores::sync::{self, Decision, Match};
     let r = store.scan(&paths.root).and_then(|games| {
+        // Checked after the scan: an Epic sign-in meanwhile turns it off until its games are reviewed.
+        let on = cfg.read().unwrap().stores.iter().any(|k| k == store.key());
         let mut lib = Library::open(&paths.db)?;
         let plan = sync::plan(&lib, store, &games)?;
-        let mut a = sync::apply(&mut lib, store, &plan, |p| (p.m == Match::New).then_some(Decision::Import))?;
+        let mut a = sync::apply(&mut lib, store, &plan, |p| (on && p.m == Match::New).then_some(Decision::Import))?;
+        a.pending = if on { a.pending } else { 0 };
         a.updated += sync::missing(&lib, store, &games)?;
         Ok(a)
     });

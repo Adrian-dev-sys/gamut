@@ -15,9 +15,10 @@ const TOKEN_URL: &str = "https://account-public-service-prod03.ol.epicgames.com/
 const LIBRARY_URL: &str = "https://library-service.live.use1a.on.epicgames.com/library/api/public/items?includeMetadata=true&platform=Windows";
 const CATALOG_URL: &str = "https://catalog-public-service-prod06.ol.epicgames.com/catalog/api/shared/namespace";
 
-/// Where the user signs in and gets the code to paste into Gamut.
+/// Epic's sign-in page, which ends on the page with the code to paste. (The redirect page alone
+/// gives a null code when the browser isn't signed in.)
 pub fn login_url() -> String {
-    format!("https://www.epicgames.com/id/api/redirect?clientId={CLIENT_ID}&responseType=code")
+    format!("https://www.epicgames.com/id/login?redirectUrl=https%3A%2F%2Fwww.epicgames.com%2Fid%2Fapi%2Fredirect%3FclientId%3D{CLIENT_ID}%26responseType%3Dcode")
 }
 
 fn token_file(data: &Path) -> PathBuf {
@@ -36,7 +37,7 @@ pub fn logout(data: &Path) {
 
 /// Signs in with the code from `login_url` (the bare code, or the whole JSON page pasted).
 pub fn login(data: &Path, pasted: &str) -> Result<String> {
-    let code = code_from(pasted).context("no authorization code in what was pasted")?;
+    let code = code_from(pasted).context("there's no authorization code in that (if it says null, sign in on Epic's site and open the page again)")?;
     let t = token(&[("grant_type", "authorization_code"), ("code", &code), ("token_type", "eg1")])
         .map_err(|e| rejected(e, "Epic didn't accept the code (it works once, for a few minutes)"))?;
     save(data, &t)?;
@@ -252,6 +253,7 @@ mod tests {
         assert_eq!(code_from(r#"{"redirectUrl":"x","authorizationCode":"abc123","sid":null}"#).as_deref(), Some("abc123"));
         assert_eq!(code_from(" abc123 ").as_deref(), Some("abc123"));
         assert_eq!(code_from("https://evil/?x=1"), None);
+        assert_eq!(code_from(r#"{"authorizationCode":null}"#), None);
 
         let g = parse_manifest(r#"{"AppName":"Fortnite","DisplayName":"Fortnite™","CatalogNamespace":"fn","CatalogItemId":"4fe7","InstallLocation":"D:\\Epic\\Fortnite","AppCategories":["public","games","applications"]}"#).unwrap();
         assert_eq!((g.id.as_str(), g.name.as_str()), ("Fortnite", "Fortnite"));

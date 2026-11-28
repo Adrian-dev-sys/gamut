@@ -24,7 +24,7 @@ First import goes through the review dialog (Settings → Stores → Import game
 - Without Galaxy only registry-installed games are found. Uninstall uses the Windows uninstaller for the folder (GOG installers register one).
 
 ## Epic (`stores/epic.rs`)
-- Follows Playnite's Epic plugin (same public launcher client). No local list of owned games exists, so owned games need a sign-in: the user opens `login_url()`, signs in and pastes the `authorizationCode` (or the whole JSON page). Without it only installed games are found.
+- Follows Playnite's Epic plugin (same public launcher client). No local list of owned games exists, so owned games need a sign-in: the user opens `login_url()`, signs in and pastes the `authorizationCode` (or the whole JSON page). Without it only installed games are found. Signing in turns "Keep in sync" off and opens the review, so the newly visible games never import unasked. `/id/api/redirect` alone returns a null code without an Epic session, hence the `/id/login?redirectUrl=` wrapper (as Legendary does).
 - `<data>\epic.json`: account, name and the DPAPI-encrypted refresh token. Each refresh rotates it, so `session` runs one at a time. Not in backups. Sign out deletes the file.
 - Owned: library service pages (`nextCursor`), each item's catalog entry (cached for good in `epic-catalog.json`), playtime in seconds by `artifactId` = app name. `is_game` uses Playnite's rules: `applications` only; no DLC (except `addons/launchable`), extras, plugins, Unreal assets (`ue`), or games the EA app / Ubisoft Connect manage.
 - Installed: `%ProgramData%\Epic\EpicGamesLauncher\Data\Manifests\*.item`; incomplete installs, add-ons and plugins skipped. The store id is the `AppName`.
