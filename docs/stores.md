@@ -17,6 +17,10 @@
 
 First import goes through the review dialog (Settings → Stores → Import games…), which turns on "Keep in sync" (`config.stores`). Synced on start, hourly and with Refresh after the Steam scan: links follow, new games without look-alikes import (only while the store's sync is on), the rest wait ("Review…").
 
+## Store names and games on several stores
+- `health::store` / `store_name` give the store to show and compare: "Origin" counts as "EA app" (rows keep their saved value).
+- Owning a game on several stores is normal, not a Health issue. Settings → Stores → Choose copies… (`health::several_stores`, `several_window`) lists them: full names equal apart from edition words, visible copies with a store only. "Keep <store>" hides (never removes) the other stores' copies, per game or for all (asks first).
+
 ## GOG (`stores/gog.rs`)
 - Owned: Galaxy's `C:\ProgramData\GOG.com\Galaxy\storage\galaxy-2.0.db`, read from a temp copy (with -wal/-shm). `LibraryReleases` ⨝ `ReleaseProperties` where `isDlc = 0 AND isVisibleInLibrary = 1` (drops DLCs, packs/bundles and duplicate editions, matching Playnite's list), title from `GamePieces` type `title`.
 - Installed: `HKLM\SOFTWARE\WOW6432Node\GOG.com\Games\<id>` (`gameID`, `gameName`, `path`; `dependsOn` set = DLC, skipped). Launch: the primary `FileTask` in `<path>\goggame-<id>.info` (path, arguments, workingDir relative to the folder), else the registry `exe`.

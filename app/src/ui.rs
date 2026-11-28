@@ -96,7 +96,7 @@ fn matches(g: &Game, filter: Filter, store: &str, platform: &str, tag: &str, com
         Filter::Steam => g.source == Source::Steam,
         Filter::Custom => g.source == Source::Custom,
     };
-    pass && (store.is_empty() || store_of(g) == store)
+    pass && (store.is_empty() || store_of(g) == gamut_core::health::store_name(store))
         && (platform.is_empty() || platforms_of(g).any(|p| p == platform))
         && (tag.is_empty() || split_list(&g.tags).any(|t| t == tag))
         && (completion.is_empty() || completion_of(g) == completion)
@@ -289,6 +289,7 @@ pub struct GamutApp {
     /// Backup the user asked to restore (confirming).
     confirm_restore: Option<std::path::PathBuf>,
     store_review: Option<stores::Review>,
+    several: Option<stores::Several>,
     epic: stores::EpicUi,
     picker: Option<Picker>,
     ctx_handle: egui::Context,
@@ -350,7 +351,7 @@ impl GamutApp {
         let tray = crate::tray::Tray::new(&cc.egui_ctx);
         let (sort, filter) = (from_key(&SORTS, &loaded.sort), from_key(&FILTERS, &loaded.filter));
         let window = loaded.window;
-        let (store, platform, tag, completion) = (loaded.store.clone(), loaded.platform.clone(), loaded.tag.clone(), loaded.completion.clone());
+        let (store, platform, tag, completion) = (gamut_core::health::store_name(&loaded.store).to_string(), loaded.platform.clone(), loaded.tag.clone(), loaded.completion.clone());
         let saved_coll = loaded.collection;
         let cfg = Arc::new(RwLock::new(loaded));
         let (lib, repair_notice) = Library::open_checked(&paths.db)?;
@@ -437,6 +438,7 @@ impl GamutApp {
             storage: Default::default(),
             confirm_restore: None,
             store_review: None,
+            several: None,
             epic: Default::default(),
             picker: None,
             ctx_handle: cc.egui_ctx.clone(),
@@ -1110,6 +1112,7 @@ impl GamutApp {
             || self.settings.is_some()
             || self.confirm_restore.is_some()
             || self.store_review.is_some()
+            || self.several.is_some()
             || self.confirm_uninstall.is_some()
             || self.confirm_remove.is_some()
             || self.confirm_refresh.is_some()
@@ -1848,10 +1851,9 @@ impl GamutApp {
                 ui.allocate_ui_with_layout(vec2(left_w, 0.0), Layout::top_down(Align::Min), |ui| {
                     ui.set_width(left_w);
                     ui.vertical(|ui| {
-                        let source = match (g.source, &g.store) {
-                            (Source::Steam, _) => "Steam",
-                            (_, Some(s)) => s.as_str(),
-                            _ => "Custom",
+                        let source = match gamut_core::health::store(&g) {
+                            "" => "Custom",
+                            s => s,
                         };
                         let released = g.release_date.as_deref().map(util::release);
                         card(ui, "Details", |ui| {
@@ -2365,7 +2367,10 @@ impl GamutApp {
             self.confirm_restore = restore;
         }
         if let Some(st) = review_req {
-            self.workers.store_review(st);
+            match st {
+                stores::Ask::Review(st) => self.workers.store_review(st),
+                stores::Ask::Several => self.several = Some(stores::Several::new(&self.games)),
+            }
         }
         if let Some(dir) = preview {
             self.workers.playnite_preview(dir);
@@ -2519,14 +2524,6 @@ impl GamutApp {
                     Ok(()) if hide.is_empty() => self.toasts.success(format!("Removed {} duplicate copies.", remove.len())),
                     Ok(()) => self.toasts.success(format!("Removed {} duplicate copies, hid {} Steam ones.", remove.len(), hide.len())),
                     Err(e) => self.toasts.error(format!("Removing duplicates failed: {e:#}")),
-                }
-            }
-            Some(HealthOut::Hide(ids)) => {
-                let r = ids.iter().try_for_each(|&id| self.lib.set_hidden(id, true));
-                self.reload_all();
-                match r {
-                    Ok(()) => self.toasts.success(format!("Hid {} games. The Hidden filter shows them.", ids.len())),
-                    Err(e) => self.toasts.error(format!("Hiding games failed: {e:#}")),
                 }
             }
             Some(HealthOut::Save) => {
@@ -3221,7 +3218,7 @@ fn short_platform(g: &Game) -> String {
     }
     let platform = g.platform.as_deref().unwrap_or("PC (Windows)");
     if platform.starts_with("PC") {
-        return g.store.clone().unwrap_or_else(|| "PC".into());
+        return Some(gamut_core::health::store(g)).filter(|s| !s.is_empty()).unwrap_or("PC").into();
     }
     let p = ["Sony ", "Nintendo ", "Microsoft ", "Sega "].iter().fold(platform, |p, v| p.strip_prefix(v).unwrap_or(p));
     match p {
@@ -3712,6 +3709,7 @@ impl eframe::App for GamutApp {
         self.coll_delete_window(&ctx);
         self.restore_window(&ctx);
         self.review_window(&ctx);
+        self.several_window(&ctx);
         self.uninstall_window(&ctx);
         if let Some(o) = &self.osk {
             o.show(&ctx);

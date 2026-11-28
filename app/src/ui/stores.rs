@@ -2,6 +2,7 @@
 use super::*;
 use gamut_core::stores::sync::{self, Decision, Match, Planned};
 use gamut_core::stores::Store;
+use gamut_core::health;
 use std::collections::HashMap;
 
 pub(super) struct Review {
@@ -27,8 +28,27 @@ impl Review {
     }
 }
 
-/// The Stores tab; returns a store whose review was asked for.
-pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Library, workers: &crate::workers::Workers, root: &std::path::Path, epic: &mut EpicUi) -> Option<Store> {
+/// What the Stores tab asks for.
+pub(super) enum Ask {
+    Review(Store),
+    Several,
+}
+
+/// Games owned on several stores, to hide the copies the user doesn't want to see.
+pub(super) struct Several {
+    groups: Vec<Vec<i64>>,
+    /// Store to keep for every game, awaiting confirmation.
+    keep: Option<String>,
+}
+
+impl Several {
+    pub(super) fn new(games: &[Game]) -> Self {
+        Several { groups: health::several_stores(games), keep: None }
+    }
+}
+
+/// The Stores tab.
+pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Library, workers: &crate::workers::Workers, root: &std::path::Path, epic: &mut EpicUi) -> Option<Ask> {
     let busy = workers.store_busy.load(Ordering::Relaxed);
     let mut review = None;
     for store in Store::ALL {
@@ -48,7 +68,7 @@ pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Lib
         ui.horizontal(|ui| {
             let label = if on { "Review…" } else { "Import games…" };
             if ui.add_enabled(!busy, egui::Button::new(label)).on_hover_text("Shows what's new and what may already be in your library before anything changes").clicked() {
-                review = Some(store);
+                review = Some(Ask::Review(store));
             }
             if busy {
                 ui.spinner();
@@ -71,6 +91,11 @@ pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Lib
             }
         });
         ui.add_space(10.0);
+    }
+    theme::section(ui, "Games on several stores");
+    ui.label(theme::hint("Optional: if you own a game on more than one store, hide the copies you don't want to see."));
+    if ui.button("Choose copies…").clicked() {
+        review = Some(Ask::Several);
     }
     review
 }
@@ -111,6 +136,91 @@ fn epic_sign_in(ui: &mut Ui, root: &std::path::Path, st: &mut EpicUi, workers: &
 }
 
 impl GamutApp {
+    pub(super) fn several_window(&mut self, ctx: &egui::Context) {
+        let Some(w) = self.several.as_mut() else { return };
+        let (mut open, mut hide) = (true, None::<Vec<i64>>);
+        let find = |id: &i64| self.games.iter().find(|g| g.id == *id);
+        let groups: Vec<Vec<&Game>> = w.groups.iter().map(|ids| ids.iter().filter_map(find).collect::<Vec<_>>()).filter(|gs| gs.len() > 1).collect();
+        let others = |gs: &[&Game], keep: &str| -> Vec<i64> { gs.iter().filter(|g| health::store(g) != keep).map(|g| g.id).collect() };
+        let screen = ctx.content_rect();
+        let size = vec2(720.0_f32.min(screen.width() - 80.0), 620.0_f32.min(screen.height() - 120.0));
+        let resp = theme::dialog(ctx, "several_stores", false, |ui| {
+            ui.set_min_size(size);
+            ui.set_max_size(size);
+            dialog_header(ui, "Games on several stores", &mut open);
+            if groups.is_empty() {
+                ui.label("No game has visible copies on more than one store.");
+                return;
+            }
+            ui.label(theme::hint(
+                "Sometimes a different edition. Hidden copies stay in the library (Hidden filter) and nothing is uninstalled. \
+                 Games you leave alone keep all their copies.",
+            ));
+            let mut names: Vec<&str> = groups.iter().flatten().map(|g| health::store(g)).collect();
+            names.sort_unstable();
+            names.dedup();
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("For all {} games:", groups.len()));
+                for s in names {
+                    if ui.button(format!("Keep {s}")).on_hover_text(format!("Hide the other copies of games that have a {s} one")).clicked() {
+                        w.keep = Some(s.to_string());
+                    }
+                }
+            });
+            if let Some(s) = w.keep.clone() {
+                let ids: Vec<i64> = groups.iter().filter(|gs| gs.iter().any(|g| health::store(g) == s)).flat_map(|gs| others(gs, &s)).collect();
+                let installed = ids.iter().filter_map(find).filter(|g| g.installed).count();
+                ui.horizontal(|ui| {
+                    let note = if installed > 0 { format!(" ({installed} installed)") } else { String::new() };
+                    ui.label(format!("Hide {} copies{note} that aren't from {s}?", ids.len()));
+                    if ui.add_enabled(!ids.is_empty(), egui::Button::new(RichText::new("Hide them").color(ACCENT()))).clicked() {
+                        hide = Some(ids);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        w.keep = None;
+                    }
+                });
+            }
+            ui.add_space(6.0);
+            ScrollArea::vertical().max_height(ui.available_height()).auto_shrink([false, false]).show(ui, |ui| {
+                for gs in &groups {
+                    crate::health_ui::card(ui, |ui| {
+                        for g in gs {
+                            ui.horizontal(|ui| {
+                                let s = health::store(g);
+                                ui.label(&g.name);
+                                let mut info = s.to_string();
+                                if g.installed {
+                                    info += " · installed";
+                                }
+                                if g.playtime_min > 0 {
+                                    info += &format!(" · {} played", util::playtime(g.playtime_min));
+                                }
+                                ui.label(theme::hint(&info));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui.button(format!("Keep {s}")).on_hover_text("Hide the copies from other stores").clicked() {
+                                        hide = Some(others(gs, s));
+                                    }
+                                });
+                            });
+                        }
+                    });
+                }
+            });
+        });
+        if let Some(ids) = hide {
+            let r = ids.iter().try_for_each(|&id| self.lib.set_hidden(id, true));
+            self.reload_all();
+            self.several = Some(Several::new(&self.games));
+            match r {
+                Ok(()) => self.toasts.success(format!("Hid {} {}. The Hidden filter shows them.", ids.len(), if ids.len() == 1 { "game" } else { "games" })),
+                Err(e) => self.toasts.error(format!("Hiding games failed: {e:#}")),
+            }
+        } else if !open || resp.should_close() {
+            self.several = None;
+        }
+    }
+
     /// Shows what the account owns; syncing stays off until that review is applied, so nothing imports unasked.
     pub(super) fn epic_signed_in(&mut self, name: String) {
         self.epic.account = None;
