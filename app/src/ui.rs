@@ -314,6 +314,8 @@ pub struct GamutApp {
     saved_view: (Sort, Filter, [String; 4], Option<i64>),
     /// Achievements of the game on the details page.
     ach: Option<crate::achievements::GameAch>,
+    /// The shown game's achievement store (`store_of`), reread when links or sign-ins may have changed.
+    ach_store: Option<(i64, Option<(gamut_core::stores::Store, gamut_core::stores::achievements::Access)>)>,
     ra_pick: Option<crate::achievements::RetroPick>,
     /// The Achievements tab, while it's the one shown.
     ach_tab: Option<crate::ach_tab::Overview>,
@@ -461,6 +463,7 @@ impl GamutApp {
             window,
             saved_view: (sort, filter, [store, platform, tag, completion], saved_coll),
             ach: None,
+            ach_store: None,
             ra_pick: None,
             ach_tab: None,
             stats_tab: None,
@@ -534,6 +537,7 @@ impl GamutApp {
         (self.platforms, self.tags, self.mixed) = { let (p, t) = facets(&self.games); (p, t, mixed_platforms(&self.games)) };
         self.stores = store_facets(&self.games);
         self.completions = completion_facets(&self.games);
+        self.ach_store = None;
         self.load_collections();
         if let Some(h) = self.health.as_mut() {
             h.stale = true;
@@ -599,6 +603,7 @@ impl GamutApp {
                         let show_all = a.show_all;
                         *a = crate::achievements::GameAch::load(&self.lib, id);
                         a.show_all = show_all;
+                        self.ach_store = None;
                     }
                 }
                 Event::PlaynitePreview(Ok(p)) => self.playnite = Some(p),
@@ -1629,12 +1634,17 @@ impl GamutApp {
         }
         // Achievements: from the cache now, refreshed in the background when stale.
         let local = self.workers.local_ach.read().unwrap().contains_key(&id);
-        let ach_src = crate::achievements::Source::of(&g, &self.cfg.read().unwrap(), local);
+        if self.ach_store.is_none_or(|(i, _)| i != id) {
+            self.ach_store = Some((id, crate::achievements::store_of(&self.lib, id, &self.paths.root)));
+        }
+        let store = self.ach_store.and_then(|s| s.1);
+        let ach_src = crate::achievements::Source::of(&g, &self.cfg.read().unwrap(), local, store);
         if ach_src.is_some() && self.ach.as_ref().map(|a| a.id) != Some(id) {
             let a = crate::achievements::GameAch::load(&self.lib, id);
             let due = match ach_src {
                 Some(crate::achievements::Source::Retro { ra_id: None }) => true,
                 Some(crate::achievements::Source::Retro { ra_id: Some(r) }) => r > 0 && a.stale(),
+                Some(crate::achievements::Source::Store { access, .. }) => access == gamut_core::stores::achievements::Access::Ready && a.stale(),
                 _ => a.stale(),
             };
             if due {
@@ -3747,7 +3757,7 @@ impl eframe::App for GamutApp {
         }
         // Reopening a game rereads (and if needed refreshes) its achievements.
         if self.selected.is_none() {
-            self.ach = None;
+            (self.ach, self.ach_store) = (None, None);
             self.sessions = None;
         }
         if let Some(p) = self.ra_pick.as_mut() {

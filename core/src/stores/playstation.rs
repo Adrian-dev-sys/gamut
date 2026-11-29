@@ -2,6 +2,8 @@
 //! The user signs in in their own browser and pastes the NPSSO token Sony shows there. It's only used to get
 //! Gamut's own refresh token, kept DPAPI-encrypted in `<data>\playstation.json`, and never saved.
 use super::{Account, StoreGame};
+use super::achievements::unlocked_at;
+use crate::achievements::{Achievement, Fetched};
 use crate::http::{agent, encode, throttle};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
@@ -194,6 +196,122 @@ fn get(url: &str, access: &str) -> Result<Value> {
         200 => r.body_mut().read_json().context("reading Sony's answer"),
         s => Err(status_error(s)),
     }
+}
+
+/// A session for reading trophies.
+pub struct Trophies {
+    access: String,
+}
+
+const TROPHY_URL: &str = "https://m.np.playstation.com/api/trophy/v1";
+
+/// A trophy set of a title: its id, the service it's on, and what changes when trophies are earned.
+#[derive(Debug, PartialEq)]
+struct Set {
+    id: String,
+    service: String,
+    stamp: String,
+}
+
+impl Trophies {
+    pub fn open(data: &Path) -> Result<Self> {
+        Ok(Trophies { access: session(data)? })
+    }
+
+    /// Stamps of the PS4 and PS5 titles that have trophies. Some failed requests only lose their own games.
+    pub fn stamps(&self, ids: &[String]) -> Result<HashMap<String, String>> {
+        let ids: Vec<&str> = ids.iter().map(String::as_str).filter(|i| i.starts_with("CUSA") || i.starts_with("PPSA")).collect();
+        let (mut out, mut failed) = (HashMap::new(), 0);
+        for part in ids.chunks(5) {
+            match self.sets(part) {
+                Ok(m) => {
+                    failed = 0;
+                    for (id, sets) in m.into_iter().filter(|(_, s)| !s.is_empty()) {
+                        out.insert(id, sets.into_iter().map(|s| s.stamp).collect::<Vec<_>>().join(";"));
+                    }
+                }
+                Err(e) => {
+                    failed += 1;
+                    if failed >= 3 {
+                        return Err(e);
+                    }
+                    log::warn!("PlayStation trophy sets not read for {} games: {e:#}", part.len());
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn sets(&self, ids: &[&str]) -> Result<HashMap<String, Vec<Set>>> {
+        let ids = ids.iter().map(|i| crate::http::encode(i)).collect::<Vec<_>>().join(",");
+        parse_sets(&get(&format!("{TROPHY_URL}/users/me/titles/trophyTitles?npTitleIds={ids}"), &self.access)?)
+    }
+
+    pub fn fetch(&self, id: &str) -> Result<Fetched> {
+        let sets = self.sets(&[id])?.remove(id).context("Sony doesn't list this title's trophies")?;
+        let mut items = Vec::new();
+        for s in sets {
+            let path = format!("npCommunicationIds/{}/trophyGroups/all/trophies?npServiceName={}", s.id, s.service);
+            let all = get(&format!("{TROPHY_URL}/{path}"), &self.access)?;
+            let mine = get(&format!("{TROPHY_URL}/users/me/{path}"), &self.access)?;
+            items.extend(parse_trophies(&s.id, &all, &mine)?);
+        }
+        Ok(if items.is_empty() { Fetched::None } else { Fetched::List { items, full: true } })
+    }
+}
+
+/// Trophy sets by title id.
+fn parse_sets(v: &Value) -> Result<HashMap<String, Vec<Set>>> {
+    let mut out = HashMap::new();
+    for t in v["titles"].as_array().context("Sony sent no trophy sets")? {
+        let (Some(title), Some(list)) = (t["npTitleId"].as_str(), t["trophyTitles"].as_array()) else { continue };
+        let sets = list.iter().map(|s| {
+            let id = s["npCommunicationId"].as_str().filter(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
+            let id = id.context("Sony sent a trophy set without an id")?.to_string();
+            // PS5 sets are on "trophy2", older ones on "trophy"; a PS4 title can have either.
+            let service = match s["npServiceName"].as_str() {
+                Some(n @ ("trophy" | "trophy2")) => n,
+                _ if title.starts_with("PPSA") => "trophy2",
+                _ => "trophy",
+            };
+            let stamp = format!("{id} {} {}", s["lastUpdatedDateTime"].as_str().unwrap_or(""), s["earnedTrophies"]);
+            Ok(Set { id, service: service.into(), stamp })
+        });
+        out.insert(title.to_string(), sets.collect::<Result<Vec<_>>>()?);
+    }
+    Ok(out)
+}
+
+/// A set's trophies with the account's progress; an incomplete answer is an error, never locked trophies.
+fn parse_trophies(set: &str, all: &Value, mine: &Value) -> Result<Vec<Achievement>> {
+    fn list<'a>(v: &'a Value, what: &str) -> Result<&'a Vec<Value>> {
+        let l = v["trophies"].as_array().with_context(|| format!("Sony sent no {what}"))?;
+        if v["totalItemCount"].as_u64().is_some_and(|n| n > l.len() as u64) {
+            bail!("Sony sent only part of the {what}");
+        }
+        Ok(l)
+    }
+    let earned: HashMap<i64, &Value> = list(mine, "trophy progress")?.iter().filter_map(|t| Some((t["trophyId"].as_i64()?, t))).collect();
+    list(all, "trophy list")?
+        .iter()
+        .map(|t| {
+            let id = t["trophyId"].as_i64().context("Sony sent a trophy without an id")?;
+            let p = earned.get(&id).context("Sony sent only part of the trophy progress")?;
+            let text = |k: &str| t[k].as_str().unwrap_or("").to_string();
+            let rate = &p["trophyEarnedRate"];
+            Ok(Achievement {
+                key: format!("{set}:{id}"),
+                name: text("trophyName"),
+                description: text("trophyDetail"),
+                icon: text("trophyIconUrl"),
+                hidden: t["trophyHidden"] == true || t["hidden"] == true,
+                unlocked: if p["earned"] == true { unlocked_at(p["earnedDateTime"].as_str()) } else { 0 },
+                percent: rate.as_f64().map(|r| r as f32).or_else(|| rate.as_str()?.parse().ok()),
+                trophy: text("trophyType"),
+                ..Default::default()
+            })
+        })
+        .collect()
 }
 
 /// The account's public name. Only for show, so a failure doesn't matter.
@@ -525,5 +643,35 @@ mod tests {
         // Made-up codes and refresh tokens are refused, not errors.
         assert_eq!(token(&[("grant_type", "authorization_code"), ("code", "v3.x"), ("redirect_uri", REDIRECT)]).unwrap(), None);
         assert_eq!(token(&[("grant_type", "refresh_token"), ("refresh_token", "x"), ("scope", SCOPE)]).unwrap(), None);
+    }
+
+    #[test]
+    fn parses_trophies() {
+        let v = serde_json::json!({"titles": [
+            {"npTitleId": "CUSA1_00", "trophyTitles": [
+                {"npCommunicationId": "NPWR1_00", "npServiceName": "trophy", "lastUpdatedDateTime": "2024", "earnedTrophies": {"gold": 1}},
+                {"npCommunicationId": "NPWR2_00", "npServiceName": "trophy2"}]},
+            {"npTitleId": "PPSA1_00", "trophyTitles": []}, {"npTitleId": "PPSA2_00"}]});
+        let m = parse_sets(&v).unwrap();
+        assert_eq!((m.len(), m["PPSA1_00"].len()), (2, 0));
+        let sets: Vec<_> = m["CUSA1_00"].iter().map(|s| (s.id.as_str(), s.service.as_str())).collect();
+        assert_eq!(sets, [("NPWR1_00", "trophy"), ("NPWR2_00", "trophy2")]);
+        assert!(m["CUSA1_00"][0].stamp.contains("2024") && m["CUSA1_00"][0].stamp.contains("gold"));
+        assert!(parse_sets(&serde_json::json!({"error": {}})).is_err());
+        assert!(parse_sets(&serde_json::json!({"titles": [{"npTitleId": "X", "trophyTitles": [{"npCommunicationId": "a/../b"}]}]})).is_err());
+
+        let all = serde_json::json!({"totalItemCount": 2, "trophies": [
+            {"trophyId": 0, "trophyName": "All", "trophyDetail": "D", "trophyType": "platinum", "trophyIconUrl": "https://i"},
+            {"trophyId": 1, "trophyName": "Secret", "trophyType": "bronze", "trophyHidden": true}]});
+        let mine = serde_json::json!({"totalItemCount": 2, "trophies": [
+            {"trophyId": 1, "earned": false, "trophyEarnedRate": "48.5"},
+            {"trophyId": 0, "earned": true, "earnedDateTime": "2020-01-02T03:04:05Z", "trophyEarnedRate": "1.2"}]});
+        let a = parse_trophies("NPWR1_00", &all, &mine).unwrap();
+        assert_eq!((a[0].key.as_str(), a[0].unlocked, a[0].percent, a[0].trophy.as_str()), ("NPWR1_00:0", 1577934245, Some(1.2), "platinum"));
+        assert_eq!((a[1].unlocked, a[1].hidden, a[1].percent, a[1].points), (0, true, Some(48.5), 0));
+        // Missing progress is an error, not locked trophies.
+        let none = serde_json::json!({"trophies": []});
+        assert!(parse_trophies("N", &all, &none).is_err() && parse_trophies("N", &all, &serde_json::json!({})).is_err());
+        assert!(parse_trophies("N", &serde_json::json!({"totalItemCount": 3, "trophies": []}), &none).is_err());
     }
 }

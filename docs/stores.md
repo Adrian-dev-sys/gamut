@@ -70,4 +70,7 @@ First import goes through the review dialog (Settings → Stores → Import game
 - The review's "Leave out PlayStation Plus games" (on unless `Config::psn_plus`; saved by Import, also used by syncs) leaves out new games and doubts (`Planned::can_leave_out`) and lists them. They aren't stored as skipped, so turning it off offers them again. Games already in the library still link and follow. While it's on and a list failed, syncs import nothing new. The log has each list's Plus count.
 - If one list fails, the other is still used: `Account::problem` keeps why, shown in Settings and after a review. Only the purchased and played lists both failing fails the scan.
 - PS3 and Vita: only purchased games, if Sony lists any. Playnite can also add games from trophy lists (optional); Gamut doesn't.
-- Tested: Sony's refusal of a made-up NPSSO (`refuses_a_made_up_npsso`), the errors without a token, and matching against a copied library. The sign-in and fields haven't been checked with a real account.
+- Tested: Sony's refusal of a made-up NPSSO (`refuses_a_made_up_npsso`), the errors without a token, and matching against a copied library. The sign-in and import worked with a real account; PlayStation Plus detection hasn't been confirmed.
+
+## Achievements
+- GOG, Xbox and PlayStation: see `docs/achievements.md`.

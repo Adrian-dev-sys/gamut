@@ -17,7 +17,7 @@ reread (at most every 5 s) when the library, a game or achievements change.
 - Steam is the source of truth for Steam playtime: every scan overwrites the total. The Steam watcher thread
   (`workers.rs`) rescans 30 s and 3 min after any Steam game stops running (started from Gamut or Steam), and hourly;
   these automatic scans log failures instead of toasting.
-- Achievement unlock dates (`unlock_times`) go back as far as Steam/RA have them; playtime per day only starts
+- Achievement unlock dates (`unlock_times`) go back as far as Steam, RA and the stores have them; playtime per day only starts
   when session logging did.
 - Days and months are local time (`gamut_core::utc_offset`, today's offset for all dates).
 

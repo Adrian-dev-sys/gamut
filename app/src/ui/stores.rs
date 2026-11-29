@@ -333,6 +333,9 @@ impl GamutApp {
     pub(super) fn store_signed_in(&mut self, store: Store, name: String) {
         self.sign_in.accounts.clear();
         self.sign_in.waiting = false;
+        // The open game and the background check can use it now.
+        (self.ach, self.ach_store) = (None, None);
+        self.workers.achievements(0);
         self.toasts.success(format!("Signed in to {} as {name}. Reading your games…", store.name()));
         let key = store.key();
         let mut cfg = self.cfg.write().unwrap();
@@ -506,6 +509,7 @@ impl GamutApp {
             }
             match sync::apply(&mut self.lib, r.store, &r.plan, sync::decided(&r.choice)) {
                 Ok(a) => {
+                    self.workers.achievements(0);
                     self.toasts.success(format!("{}: {} imported, {} updated, {} not imported.", r.store.name(), a.added, a.updated, a.skipped));
                     let mut cfg = self.cfg.write().unwrap();
                     let added = !cfg.stores.iter().any(|k| k == r.store.key());

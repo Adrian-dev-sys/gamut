@@ -24,7 +24,7 @@ Long checkout paths break MSVC linking (LNK1104): set `CARGO_TARGET_DIR` to a sh
 - `docs/reshade.md` – automatic per-game ReShade install (download, API detection, existing-setup skip).
 - `docs/launching.md` – launch pipeline, exit detection, close/force-close, auto HDR, tray icon, start with Windows.
 - `docs/descriptions.md` – description images (AVIF via WIC, alpha) and Steam clips (Media Foundation playback).
-- `docs/achievements.md` – achievement cache, Steam + RetroAchievements fetching and title matching, refresh rules, Achievements tab.
+- `docs/achievements.md` – achievement cache, Steam, RetroAchievements and store (GOG, Xbox, PlayStation) fetching, refresh rules, Achievements tab.
 - `docs/statistics.md` – Statistics tab, play session logging (Gamut-timed + Steam scan deltas), Steam as playtime master.
 - `docs/grid.md` – grid sort order, list mode, keyboard cursor, multi-select, bulk actions, controller, big screen.
 - `docs/backups.md` – backups: DB snapshot zip + settings, art mirror, rotation, schedule, staged restore on restart; data folder storage and clearing.

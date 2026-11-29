@@ -1,5 +1,6 @@
 //! GOG: installed games from the registry (+ each game's goggame-<id>.info), owned games from GOG Galaxy's database.
 use super::StoreGame;
+use crate::achievements::{Achievement, Fetched};
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -26,14 +27,16 @@ fn galaxy_db() -> PathBuf {
     pd.join(r"GOG.com\Galaxy\storage\galaxy-2.0.db")
 }
 
-/// (id, title) of owned games: no DLCs, packs or duplicates Galaxy hides from the library.
-fn owned() -> Result<Vec<(String, String)>> {
+/// Runs `read` on a copy of Galaxy's database.
+fn with_galaxy<T>(read: impl FnOnce(&rusqlite::Connection) -> Result<T>) -> Result<T> {
+    // Two threads can read it at once.
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let db = galaxy_db();
     if !db.exists() {
         anyhow::bail!("GOG Galaxy isn't installed");
     }
     // Galaxy keeps it open (WAL): read a copy, with its -wal and -shm, never the live file.
-    let tmp = std::env::temp_dir().join(format!("gamut-gog-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("gamut-gog-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     std::fs::create_dir_all(&tmp)?;
     let copy = tmp.join("galaxy.db");
     let r = (|| {
@@ -44,7 +47,15 @@ fn owned() -> Result<Vec<(String, String)>> {
                 std::fs::copy(&src, format!("{}{ext}", copy.display()))?;
             }
         }
-        let c = rusqlite::Connection::open(&copy)?;
+        read(&rusqlite::Connection::open(&copy)?)
+    })();
+    let _ = std::fs::remove_dir_all(&tmp);
+    r
+}
+
+/// (id, title) of owned games: no DLCs, packs or duplicates Galaxy hides from the library.
+fn owned() -> Result<Vec<(String, String)>> {
+    with_galaxy(|c| {
         let mut st = c.prepare(
             "SELECT DISTINCT substr(l.releaseKey, 5), json_extract(p.value, '$.title')
              FROM LibraryReleases l
@@ -58,10 +69,103 @@ fn owned() -> Result<Vec<(String, String)>> {
             .filter_map(|r| r.ok())
             .filter_map(|(id, t)| Some((id, t.filter(|t| !t.trim().is_empty())?)))
             .collect::<Vec<_>>();
-        anyhow::Ok(v)
-    })();
-    let _ = std::fs::remove_dir_all(&tmp);
-    r
+        Ok(v)
+    })
+}
+
+/// What Galaxy has saved about one game's achievements.
+#[derive(Debug, Default)]
+pub struct GameAchievements {
+    /// How many it has, when Galaxy knows.
+    count: Option<i64>,
+    items: Vec<Achievement>,
+}
+
+impl GameAchievements {
+    pub fn stamp(&self) -> Option<String> {
+        match self.count {
+            Some(0) => Some("0".into()),
+            _ if self.items.is_empty() => None,
+            _ => Some(format!("{}/{}", self.items.iter().filter(|a| a.unlocked > 0).count(), self.items.len())),
+        }
+    }
+
+    pub fn fetched(&self) -> Result<Fetched> {
+        match self.count {
+            _ if !self.items.is_empty() => Ok(Fetched::List { items: self.items.clone(), full: true }),
+            Some(0) => Ok(Fetched::None),
+            _ => anyhow::bail!("GOG Galaxy hasn't loaded them yet; open the game's page in Galaxy, then come back"),
+        }
+    }
+}
+
+/// Achievements by game id, as of Galaxy's last sync.
+pub fn achievements() -> Result<HashMap<String, GameAchievements>> {
+    with_galaxy(read_achievements)
+}
+
+fn read_achievements(c: &rusqlite::Connection) -> Result<HashMap<String, GameAchievements>> {
+    use rusqlite::types::Value;
+    let mut out: HashMap<String, GameAchievements> = HashMap::new();
+    let mut st = c.prepare(
+        "SELECT substr(p.releaseKey, 5), json_extract(p.value, '$.all') FROM GamePieces p
+         JOIN GamePieceTypes t ON t.id = p.gamePieceTypeId AND t.type = 'myAchievementsCount'
+         WHERE p.releaseKey LIKE 'gog\\_%' ESCAPE '\\' AND json_valid(p.value)",
+    )?;
+    for r in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?)))? {
+        let (id, n) = r?;
+        out.entry(id).or_default().count = n;
+    }
+    // Galaxy's language isn't always English; texts without a translation are English too. The best comes last.
+    let mut st = c.prepare(
+        "SELECT l.gameReleaseKey, l.apikey, l.name, l.description FROM LocalizedAchievements l
+         LEFT JOIN Languages g ON g.id = l.languageId ORDER BY COALESCE(g.code = 'en-US', 0), l.isLocalized DESC",
+    )?;
+    let rows = st.query_map([], |r| {
+        Ok(((r.get::<_, String>(0)?, r.get::<_, String>(1)?), (r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?)))
+    })?;
+    let mut names: HashMap<_, _> = rows.collect::<rusqlite::Result<_>>()?;
+    // With several GOG accounts, any account's unlock counts (like owned games). The unlock's own row gives the time.
+    let mut st = c.prepare(
+        "SELECT a.gameReleaseKey, a.apikey, a.imageUnlockedUrl, a.imageLockedUrl, a.isVisible, a.rarity, u.got, u.unlockTime
+         FROM Achievements a
+         JOIN (SELECT gameReleaseKey, apikey, MAX(isUnlocked) AS got, unlockTime FROM UserAchievements GROUP BY 1, 2) u
+           ON u.gameReleaseKey = a.gameReleaseKey AND u.apikey = a.apikey
+         WHERE a.gameReleaseKey LIKE 'gog\\_%' ESCAPE '\\' ORDER BY a.rowid",
+    )?;
+    let rows = st.query_map([], |r| {
+        let release: String = r.get(0)?;
+        let key: String = r.get(1)?;
+        let time = match r.get::<_, Value>(7)? {
+            Value::Integer(t) => t.max(1),
+            Value::Text(t) => t.parse::<i64>().map_or_else(|_| super::achievements::unlocked_at(Some(&t)), |t| t.max(1)),
+            _ => 1,
+        };
+        let a = Achievement {
+            icon: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+            icon_locked: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+            hidden: r.get::<_, Option<bool>>(4)? == Some(false),
+            percent: r.get::<_, Option<f64>>(5)?.map(|p| p as f32),
+            unlocked: if r.get::<_, Option<bool>>(6)? == Some(true) { time } else { 0 },
+            key,
+            ..Default::default()
+        };
+        Ok((release, a))
+    })?;
+    for r in rows {
+        let (release, mut a) = r?;
+        let (name, desc) = names.remove(&(release.clone(), a.key.clone())).unwrap_or_default();
+        a.name = name.filter(|n| !n.is_empty()).unwrap_or_else(|| a.key.clone());
+        a.description = desc.unwrap_or_default();
+        out.entry(release[4..].to_string()).or_default().items.push(a);
+    }
+    // Fewer unlock states than achievements: the rest would wrongly look locked or be missing.
+    for g in out.values_mut() {
+        if g.count.is_some_and(|n| n > g.items.len() as i64) {
+            g.items.clear();
+        }
+    }
+    Ok(out)
 }
 
 /// Installed games GOG's installers registered (Galaxy or offline installers); DLCs skipped.
@@ -137,5 +241,45 @@ mod tests {
         for g in scan().unwrap() {
             println!("{g:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod achievement_tests {
+    use super::*;
+
+    #[test]
+    fn reads_galaxy_achievements() {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE GamePieceTypes (id, type); CREATE TABLE GamePieces (releaseKey, gamePieceTypeId, value);
+             CREATE TABLE Languages (id, name, code);
+             CREATE TABLE LocalizedAchievements (gameReleaseKey, apikey, name, description, languageId, isLocalized);
+             CREATE TABLE Achievements (gameReleaseKey, apikey, backendId, imageUnlockedUrl, imageLockedUrl, isVisible, rarity, raritySlug);
+             CREATE TABLE UserAchievements (gameReleaseKey, userId, apikey, unlockTime, isUnlocked);
+             INSERT INTO GamePieceTypes VALUES (1, 'myAchievementsCount');
+             INSERT INTO GamePieces VALUES ('gog_1', 1, '{\"all\":3}'), ('gog_2', 1, '{\"all\":0}'), ('gog_3', 1, '{\"all\":2}'),
+                 ('gog_4', 1, '{\"all\":null}'), ('steam_1', 1, '{\"all\":5}');
+             INSERT INTO Languages VALUES (12, 'German', 'de-DE'), (16, 'English', 'en-US');
+             INSERT INTO LocalizedAchievements VALUES ('gog_1', 'a', 'English', 'Do it', 16, 0), ('gog_1', 'a', 'Deutsch', '', 12, 1),
+                 ('gog_1', 'b', 'Only German', NULL, 12, 1);
+             INSERT INTO Achievements VALUES ('gog_1', 'a', 1, 'https://u', 'https://l', 1, 12.5, 'rare'),
+                 ('gog_1', 'b', 2, NULL, NULL, 0, NULL, NULL), ('gog_1', 'c', 3, NULL, NULL, 1, 1.0, NULL),
+                 ('gog_3', 'a', 4, NULL, NULL, 1, 1.0, NULL), ('gog_3', 'b', 5, NULL, NULL, 1, 1.0, NULL);
+             INSERT INTO UserAchievements VALUES ('gog_1', 7, 'a', '2020-01-02 03:04:05', 1), ('gog_1', 8, 'a', NULL, 0),
+                 ('gog_1', 7, 'b', 1577934245, 1), ('gog_1', 7, 'c', NULL, 0), ('gog_3', 7, 'a', NULL, 0);",
+        )
+        .unwrap();
+        let m = read_achievements(&c).unwrap();
+        let Ok(Fetched::List { items, full: true }) = m["1"].fetched() else { panic!() };
+        let got: Vec<_> = items.iter().map(|a| (a.name.as_str(), a.unlocked, a.hidden, a.percent)).collect();
+        assert_eq!(got, [("English", 1577934245, false, Some(12.5)), ("Only German", 1577934245, true, None), ("c", 0, false, Some(1.0))]);
+        assert_eq!(m["1"].stamp().as_deref(), Some("2/3"));
+        assert!(matches!(m["2"].fetched(), Ok(Fetched::None)) && m["2"].stamp().is_some());
+        // Incomplete or unknown isn't "none".
+        for id in ["3", "4"] {
+            assert!(m[id].fetched().is_err() && m[id].stamp().is_none());
+        }
+        assert_eq!(m.len(), 4);
     }
 }

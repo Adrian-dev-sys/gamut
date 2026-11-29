@@ -210,7 +210,7 @@ fn body(ui: &mut Ui, st: &mut Stats, games: &[Game], open: &mut Option<i64>) {
     let unlocks: Vec<(i64, i64, f32)> = st.unlocks.iter().filter(|u| names.contains_key(&u.0)).map(|&(g, d)| (g, d, 1.0)).collect();
     span_header(ui, "Achievements unlocked", &mut st.ach_span);
     if unlocks.is_empty() {
-        empty(ui, "No achievements yet. Add a Steam or RetroAchievements key in Settings.");
+        empty(ui, "No achievements yet. Add a Steam or RetroAchievements key in Settings, or import GOG, Xbox or PlayStation games there.");
     } else {
         let count = |v: f32| format!("{}", v as i64);
         column_chart(ui, "ach", &buckets(&unlocks, st.ach_span, st.today, &names, &count), &count);

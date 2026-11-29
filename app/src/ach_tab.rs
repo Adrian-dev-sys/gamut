@@ -58,7 +58,7 @@ pub fn show(ui: &mut Ui, ov: &mut Overview, games: &[Game], thumbs: &mut crate::
             ui.label(RichText::new("No achievements yet").size(18.0).color(TEXT()));
             ui.add_space(6.0);
             ui.label(
-                RichText::new("Add a Steam Web API key or a RetroAchievements login in Settings. Played games are checked in the background.")
+                RichText::new("Add a Steam Web API key or a RetroAchievements login in Settings, or import GOG, Xbox or PlayStation games there. Games are checked in the background.")
                     .color(TEXT_DIM()),
             );
             if busy {
@@ -136,7 +136,7 @@ fn body(
                         let extra = if rare {
                             a.percent.map_or(String::new(), |p| format!("{p:.1}% of players"))
                         } else {
-                            crate::util::date(a.unlocked)
+                            crate::achievements::unlock_date(a.unlocked)
                         };
                         if unlock_row(ui, a, &by_id[gid].name, &extra) {
                             *open = Some(*gid);
@@ -269,7 +269,7 @@ fn game_row(ui: &mut Ui, g: &Game, r: &Row, thumbs: &mut crate::thumbs::ThumbCac
     text(g.name.clone(), 15.5, TEXT(), 36.0);
     let sub = match g.source {
         gamut_core::Source::Steam => "Steam".to_string(),
-        _ => g.platform.clone().unwrap_or_default(),
+        _ => [g.store.as_deref(), g.platform.as_deref()].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "),
     };
     text(sub, 12.5, TEXT_DIM(), 60.0);
     p.rect_filled(bar, 3.0, theme::CARD_HI());

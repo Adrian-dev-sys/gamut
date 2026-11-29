@@ -16,7 +16,16 @@ const COLS: &str = "id, source, source_id, name, installed, install_dir, exe, ar
     playnite_id, platform, store, completion, play_count, critic_score, community_score, tags, series, specialk, reshade, auto_hdr, ra_id, \
     sort_name, user_score, notes, links, actions, script_before, script_after, install_size, save_dir, display";
 
-const ACH_COLS: &str = "key, name, description, icon, icon_locked, hidden, unlocked, percent, points";
+/// A game whose achievements come from a store (`Library::store_achievement_games`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoreAch {
+    pub game: i64,
+    pub store: crate::stores::Store,
+    pub store_id: String,
+    pub stamp: Option<String>,
+}
+
+const ACH_COLS: &str = "key, name, description, icon, icon_locked, hidden, unlocked, percent, points, trophy";
 
 /// Columns added after the first release: (name, SQL type).
 const ADDED_COLS: [(&str, &str); 23] = [
@@ -125,11 +134,17 @@ impl Library {
                 collection_id INTEGER NOT NULL, game_id INTEGER NOT NULL, PRIMARY KEY (collection_id, game_id)
              );",
         )?;
-        for col in ["steam", "sort"] {
-            let has = conn.query_row("SELECT count(*) FROM pragma_table_info('collections') WHERE name = ?1", [col], |r| r.get::<_, i64>(0))?;
+        for (table, col, ty) in [
+            ("collections", "steam", "TEXT"),
+            ("collections", "sort", "TEXT"),
+            ("achievements", "trophy", "TEXT NOT NULL DEFAULT ''"),
+            // What the store said last time (`stores::achievements::Reader::stamps`).
+            ("achievement_state", "stamp", "TEXT"),
+        ] {
+            let has = conn.query_row("SELECT count(*) FROM pragma_table_info(?1) WHERE name = ?2", [table, col], |r| r.get::<_, i64>(0))?;
             if has == 0 {
                 // Another handle may have added it meanwhile.
-                let _ = conn.execute(&format!("ALTER TABLE collections ADD COLUMN {col} TEXT"), []);
+                let _ = conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {col} {ty}"), []);
             }
         }
         let mut lib = Library { conn };
@@ -742,6 +757,7 @@ impl Library {
             unlocked: r.get(6)?,
             percent: r.get(7)?,
             points: r.get(8)?,
+            trophy: r.get(9)?,
         })
     }
 
@@ -751,7 +767,7 @@ impl Library {
         let mut st = self.conn.prepare(&format!(
             "SELECT {ACH_COLS}, game_id FROM achievements WHERE unlocked > 0 ORDER BY {order} LIMIT ?1"
         ))?;
-        let rows = st.query_map([limit as i64], |r| Ok((r.get(9)?, Self::ach_row(r)?)))?;
+        let rows = st.query_map([limit as i64], |r| Ok((r.get(10)?, Self::ach_row(r)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -791,9 +807,9 @@ impl Library {
                 tx.execute("DELETE FROM achievements WHERE game_id = ?1", [id])?;
                 for (i, a) in items.iter().enumerate() {
                     tx.execute(
-                        "INSERT OR REPLACE INTO achievements (game_id, key, ord, name, description, icon, icon_locked, hidden, unlocked, percent, points)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                        params![id, a.key, i as i64, a.name, a.description, a.icon, a.icon_locked, a.hidden, a.unlocked, a.percent, a.points],
+                        "INSERT OR REPLACE INTO achievements (game_id, key, ord, name, description, icon, icon_locked, hidden, unlocked, percent, points, trophy)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                        params![id, a.key, i as i64, a.name, a.description, a.icon, a.icon_locked, a.hidden, a.unlocked, a.percent, a.points, a.trophy],
                     )?;
                 }
                 now
@@ -840,12 +856,41 @@ impl Library {
             "SELECT {COLS} FROM games g LEFT JOIN achievement_state s ON s.game_id = g.id
              WHERE (?1 AND g.source = 'steam' AND (g.playtime_min > 0 OR g.last_played > 0)
                     AND (s.game_id IS NULL OR g.last_played > s.fetched))
-                OR (?2 AND g.source = 'custom' AND g.platform IS NOT NULL AND (g.ra_id IS NULL
+                OR (?2 AND g.source = 'custom' AND g.platform IS NOT NULL AND (g.ra_id IS NULL AND NOT EXISTS
+                        (SELECT 1 FROM store_links l WHERE l.game_id = g.id AND l.store IN ('GOG', 'Xbox', 'PlayStation'))
                     OR (g.ra_id > 0 AND (g.playtime_min > 0 OR g.last_played > 0)
                         AND (s.game_id IS NULL OR g.last_played > s.fetched))))
              ORDER BY g.ra_id IS NOT NULL, g.last_played DESC LIMIT 1"
         );
         Ok(self.conn.query_row(&sql, params![steam, ra], Self::row).optional()?)
+    }
+
+    /// Games whose achievements come from a store (all, or only `id`): linked ones without a RetroAchievements match.
+    /// One link each, the game's own store first.
+    pub fn store_achievement_games(&self, id: Option<i64>) -> Result<Vec<StoreAch>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT g.id, l.store, l.store_id, s.stamp FROM store_links l JOIN games g ON g.id = l.game_id
+             LEFT JOIN achievement_state s ON s.game_id = g.id
+             WHERE l.store IN ('GOG', 'Xbox', 'PlayStation') AND g.source = 'custom' AND COALESCE(g.ra_id, 0) <= 0
+                AND (?1 IS NULL OR g.id = ?1)
+             ORDER BY g.id, l.store = COALESCE(g.store, '') DESC, l.store, l.store_id",
+        )?;
+        let rows = st.query_map([id], |r| Ok((r.get(0)?, r.get::<_, String>(1)?, r.get(2)?, r.get(3)?)))?;
+        let mut out: Vec<StoreAch> = Vec::new();
+        for r in rows {
+            let (game, store, store_id, stamp) = r?;
+            let Some(store) = crate::stores::Store::from_name(&store) else { continue };
+            if out.last().is_none_or(|l| l.game != game) {
+                out.push(StoreAch { game, store, store_id, stamp });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Remembers what the store said when the game's achievements were saved (any later save clears it).
+    pub fn set_achievement_stamp(&self, id: i64, stamp: &str) -> Result<()> {
+        self.conn.execute("UPDATE achievement_state SET stamp = ?2 WHERE game_id = ?1", params![id, stamp])?;
+        Ok(())
     }
 
     /// Sets the RetroAchievements game; a different game's cached achievements are dropped.
@@ -1473,6 +1518,43 @@ world"));
         drop(lib);
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn store_games_skip_retroachievements() {
+        use crate::achievements::{Achievement, Fetched};
+        use crate::stores::Store;
+        let dir = std::env::temp_dir().join(format!("gamut-store-ach-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut lib = Library::open(&dir.join("t.db")).unwrap();
+        let add = |name: &str| {
+            let g = Game { platform: Some("PC (Windows)".into()), ..Game::new_custom(name.into(), None) };
+            let id = lib.add_custom(&g).unwrap();
+            lib.update_user_fields(&Game { id, ..g }).unwrap();
+            id
+        };
+        let (a, b, epic) = (add("A"), add("B"), add("Epic"));
+        for (store, id, g) in [("Xbox", "x", a), ("GOG", "1", a), ("PlayStation", "CUSA1", b), ("Epic", "e", epic)] {
+            lib.link_store(store, id, g).unwrap();
+        }
+        assert_eq!(lib.achievements_due(false, true).unwrap().map(|g| g.id), Some(epic));
+        let got = lib.store_achievement_games(None).unwrap();
+        assert_eq!(got.iter().map(|s| (s.game, s.store)).collect::<Vec<_>>(), [(a, Store::Gog), (b, Store::PlayStation)]);
+
+        let list = || Fetched::List { items: vec![Achievement { key: "k".into(), trophy: "gold".into(), ..Default::default() }], full: true };
+        lib.save_achievements(b, &list()).unwrap();
+        lib.set_achievement_stamp(b, "s1").unwrap();
+        lib.save_achievement_error(b, "offline").unwrap();
+        assert_eq!(lib.store_achievement_games(Some(b)).unwrap()[0].stamp.as_deref(), Some("s1"));
+        assert_eq!(lib.achievements(b).unwrap()[0].trophy, "gold");
+        lib.save_achievements(b, &list()).unwrap();
+        assert_eq!(lib.store_achievement_games(Some(b)).unwrap()[0].stamp, None);
+
+        // A RetroAchievements match stays in charge.
+        lib.set_ra_id(b, 5).unwrap();
+        assert!(lib.store_achievement_games(Some(b)).unwrap().is_empty());
+        drop(lib);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn igdb_match_and_requeue() {
         let dir = std::env::temp_dir().join(format!("gamut-igdb-{}", std::process::id()));

@@ -1,10 +1,10 @@
 # Achievements
 
-Per-game achievements on the details page, cached in the library DB. Steam games use the Steam Web API; custom (emulated) games use RetroAchievements.
+Per-game achievements on the details page, cached in the library DB. Steam games use the Steam Web API; custom (emulated) games use RetroAchievements, and games linked to GOG, Xbox or PlayStation use that store.
 
 ## Storage (`core/src/db.rs`)
-- `achievements(game_id, key, ord, name, description, icon, icon_locked, hidden, unlocked, percent, points)`; `unlocked` is a unix time, 0 = locked.
-- `achievement_state(game_id, fetched, schema_at, total, unlocked, error)`: one row per fetched game. `total = 0` means "no achievements"; `error = 'private'` means Steam refused.
+- `achievements(game_id, key, ord, name, description, icon, icon_locked, hidden, unlocked, percent, points, trophy)`; `unlocked` is a unix time, 0 = locked, 1 = unlocked at an unknown time. `points` is RetroAchievements only (the tab adds them up as RA points); `trophy` is a PlayStation grade.
+- `achievement_state(game_id, fetched, schema_at, total, unlocked, error, stamp)`: one row per fetched game; `stamp` is for stores. `total = 0` means "no achievements"; `error = 'private'` means Steam refused.
 - Both are a cache: `delete` clears them with the game (ids get reused), a DB salvage doesn't copy them.
 
 ## Steam (`core/src/achievements.rs`)
@@ -28,6 +28,18 @@ Per-game achievements on the details page, cached in the library DB. Steam games
 - Popup (`app/src/popup.rs`): while such a game runs, `watch_unlocks` polls the files' mtime every 2 s and shows each new key in a topmost, click-through, no-focus Win32 window (top right of the foreground window's monitor, 5 s, queued). Not visible over exclusive fullscreen. Off with `no_ach_popup`; Settings has a Preview button.
 - The worker keeps `Workers::local_ach` (game id → appid), rebuilt at start and when the sweep resumes after a scan. `gamut-cli local-ach` prints the matches and counts.
 
+## Stores (`core/src/stores/achievements.rs`)
+- Which games: `store_achievement_games`: custom rows in `store_links` for GOG, Xbox or PlayStation. Local emulator files and a RetroAchievements match (`ra_id > 0`) come first; otherwise they're never looked up on RA. One link per game, its own store first.
+- `Reader` is one session: `stamps` gives a text per game that changes with new unlocks, `fetch` reads one game's full list. `Fetched::None` only when the store clearly says there are none; anything missing or partial is an error, so cached lists stay. A store that had a list for that store id and now sends none is an error too.
+- Own worker thread (`spawn_store_achievements`): 45 s after start and every 6 h (30 min after a failure to open a store or 3 failed games in a row), each signed-in store's stamps are read once and only changed games are fetched. Playtime doesn't matter (Xbox 360 has none). Opening a game (over 6 h old) and game exits go first. New links or sign-ins start a pass early. Signed-out and expired stores are skipped without saving an error; only opening a game saves one.
+- The saved stamp includes the store id and is always older than the list, so nothing in between is missed. Sessions are reused for up to 10 minutes, never across accounts.
+- Rarity and names only update when a game is fetched again.
+- GOG: all from a copy of Galaxy's database (`Achievements`, `LocalizedAchievements`, `UserAchievements`; `myAchievementsCount` tells "none" from "not loaded"), so it's as new as Galaxy's last sync. English names first, then untranslated ones, then any language. `unlockTime` is text (UTC) or unix. Checked against a real database, but one without unlocks.
+- Xbox: title history with the `achievement` decoration gives the title id and stamp (unlocked count, gamerscore, last played). One, Series and PC: contract version 2. 360: version 1, `titleachievements` (all) plus `achievements` (unlocked). The kind the title's console suggests is tried first, then the other. No rarity. Icons from the image service are scaled down (`w=128`). Only games the account has played.
+- PlayStation: `users/me/titles/trophyTitles?npTitleIds=` (5 at a time) gives each title's sets, their `npServiceName` and the stamp (last update and earned counts). Each set needs its trophies and the account's progress; a trophy without progress is an error. Keys are `<set>:<trophy id>`, as a title can have several sets. A PS4 and a PS5 game that share a set each count it.
+- Xbox and PlayStation come from reference code and unit tests; their answers haven't been checked with a real account. The log has one line per store and pass with counts.
+- Epic: not supported. Its achievement server answers Gamut with a CAPTCHA check; plugins get past it by posing as Epic's launcher, which Gamut doesn't do.
+
 ## When it fetches (`app/src/workers.rs`, one thread)
 - Opening a game's details: when never fetched or older than 6 h (RA: also when not looked up yet). Errors from these show in the section.
 - 15 s after a launched game exits (Steam games are watched via the registry's RunningAppID; custom games via their process).
@@ -40,7 +52,7 @@ CLI: `gamut-cli --data <dir> achievements APPID` prints what Steam returns, with
 
 ## Achievements tab (`app/src/ach_tab.rs`)
 - Switch next to the logo (Library / Achievements). Reads only the cache: `achievement_progress` (per-game totals) and `unlocked_achievements` (recent / rarest).
-- Totals (unlocked, perfect games, average completion over started games, RA points), recent and rarest unlocks, "Almost there" (60%+), and every game with a sort. Hidden games are left out; clicking opens the game.
+- Covers every source. Totals (unlocked, perfect games, average completion over started games, RA points), recent and rarest unlocks, "Almost there" (60%+), and every game with a sort. Hidden games are left out; clicking opens the game.
 - Worker updates mark it dirty; it rereads at most every 3 s.
 
 ## Details page and Settings

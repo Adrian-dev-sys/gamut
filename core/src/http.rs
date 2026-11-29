@@ -24,6 +24,8 @@ fn min_gap(host: &str) -> Duration {
         "api.vndb.org" => Duration::from_millis(1500),
         // Rate limited, number undocumented.
         "retroachievements.org" => Duration::from_millis(700),
+        // Achievement passes make hundreds of requests.
+        "achievements.xboxlive.com" | "m.np.playstation.com" => Duration::from_millis(400),
         // 4 requests per second.
         "api.igdb.com" => Duration::from_millis(300),
         // Unofficial / community sites: be gentle.

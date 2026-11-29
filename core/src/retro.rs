@@ -158,7 +158,7 @@ pub fn find(name: &str, games: &[(i64, String)]) -> Option<i64> {
 }
 
 /// "2023-01-31 18:04:05" (UTC) to unix seconds.
-fn unix(s: &str) -> Option<i64> {
+pub(crate) fn unix(s: &str) -> Option<i64> {
     let n: Vec<i64> = s.split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty()).filter_map(|p| p.parse().ok()).collect();
     let [y, m, d, hh, mm, ss, ..] = n[..] else { return None };
     // Days from civil date (Howard Hinnant's algorithm).
@@ -205,6 +205,7 @@ fn parse_progress(v: &Value) -> Option<Fetched> {
                 unlocked: earned,
                 percent: (players > 0.0).then(|| int(a, "NumAwarded") as f32 * 100.0 / players),
                 points: int(a, "Points"),
+                ..Default::default()
             }
         })
         .collect();

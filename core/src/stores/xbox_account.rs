@@ -1,6 +1,8 @@
 //! Xbox account: PC and console games it has played (Xbox has no list of owned ones) and their playtime, like Playnite's plugin.
 //! The sign-in window (app/src/signin.rs) gets the code; `<data>\xbox.json` keeps the refresh token, DPAPI-encrypted.
+use super::achievements::unlocked_at;
 use super::Account;
+use crate::achievements::{Achievement, Fetched};
 use crate::http::{agent, encode, throttle};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
@@ -235,11 +237,11 @@ pub fn cached(data: &Path) -> Vec<Title> {
     load(&cache_file(data)).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
 }
 
-fn fetch(data: &Path) -> Result<Vec<Title>> {
-    let x = session(data)?;
-    let url = format!("https://titlehub.xboxlive.com/users/xuid({})/titles/titlehistory/decoration/detail", x.xuid);
+/// The account's title history.
+fn history(x: &Xsts, decoration: &str) -> Result<Vec<Value>> {
+    let url = format!("https://titlehub.xboxlive.com/users/xuid({})/titles/titlehistory/decoration/{decoration}", x.xuid);
     throttle(&url);
-    let v: Value = agent()
+    let mut v: Value = agent()
         .get(&url)
         .header("x-xbl-contract-version", "2")
         .header("Authorization", &x.auth)
@@ -248,9 +250,17 @@ fn fetch(data: &Path) -> Result<Vec<Title>> {
         .context("reading the Xbox games")?
         .body_mut()
         .read_json()?;
-    let list = v["titles"].as_array().context("Xbox sent no game list")?;
+    match v["titles"].take() {
+        Value::Array(list) => Ok(list),
+        _ => bail!("Xbox sent no game list"),
+    }
+}
+
+fn fetch(data: &Path) -> Result<Vec<Title>> {
+    let x = session(data)?;
+    let list = history(&x, "detail")?;
     let total = list.len();
-    let mut games = games(list);
+    let mut games = games(&list);
     let console = games.iter().filter(|(_, g)| g.platform.is_some()).count();
     log::info!("Xbox account: {total} titles, {} PC games, {console} console games", games.len() - console);
     let ids: Vec<&str> = games.iter().map(|(t, _)| t.as_str()).collect();
@@ -316,6 +326,156 @@ fn parse_minutes(v: &Value) -> HashMap<String, i64> {
         .collect()
 }
 
+/// A session for reading achievements; only titles the account has played have any.
+pub struct Achievements {
+    x: Xsts,
+    /// Store id (lowercase) -> title.
+    titles: HashMap<String, AchTitle>,
+}
+
+struct AchTitle {
+    id: String,
+    is_360: bool,
+    stamp: String,
+}
+
+impl Achievements {
+    pub fn open(data: &Path) -> Result<Self> {
+        let x = session(data)?;
+        let titles = ach_titles(&history(&x, "achievement,detail")?);
+        Ok(Achievements { x, titles })
+    }
+
+    fn title(&self, id: &str) -> Option<&AchTitle> {
+        self.titles.get(&id.to_lowercase())
+    }
+
+    pub fn stamp(&self, id: &str) -> Option<String> {
+        Some(self.title(id)?.stamp.clone())
+    }
+
+    pub fn fetch(&self, id: &str) -> Result<Fetched> {
+        let t = self.title(id).context("Xbox only has them for games this account has played")?;
+        // Xbox keeps 360 and newer achievements apart, and the console doesn't always tell which a game has.
+        let mut known = false;
+        for old in [t.is_360, !t.is_360] {
+            let items = if old { self.old(&t.id)? } else { self.new(&t.id)? };
+            known |= items.is_some();
+            if let Some(items) = items.filter(|v| !v.is_empty()) {
+                return Ok(Fetched::List { items, full: true });
+            }
+        }
+        if !known {
+            bail!("Xbox doesn't know this title");
+        }
+        Ok(Fetched::None)
+    }
+
+    /// Xbox One, Series and PC.
+    fn new(&self, title: &str) -> Result<Option<Vec<Achievement>>> {
+        Ok(self.list("achievements", title, "2")?.map(|v| v.iter().filter_map(parse_new).collect()))
+    }
+
+    fn old(&self, title: &str) -> Result<Option<Vec<Achievement>>> {
+        let Some(all) = self.list("titleachievements", title, "1")? else { return Ok(None) };
+        if all.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let got = self.list("achievements", title, "1")?.context("Xbox didn't say which are unlocked")?;
+        Ok(Some(parse_old(title, &all, &got)))
+    }
+
+    /// All pages of a list; None = HTTP 404 (not this kind of title).
+    fn list(&self, kind: &str, title: &str, contract: &str) -> Result<Option<Vec<Value>>> {
+        let base = format!("https://achievements.xboxlive.com/users/xuid({})/{kind}?titleId={title}&maxItems=1000", self.x.xuid);
+        let (mut out, mut url) = (Vec::new(), base.clone());
+        for _ in 0..20 {
+            throttle(&url);
+            let req = agent().get(&url).config().http_status_as_error(false).build();
+            let req = req.header("x-xbl-contract-version", contract).header("Authorization", &self.x.auth).header("Accept-Language", "en-US");
+            let mut r = req.call().context("couldn't reach Xbox")?;
+            let v: Value = match r.status().as_u16() {
+                200 => r.body_mut().read_json().context("reading Xbox's answer")?,
+                404 => return Ok(None),
+                429 => bail!("Xbox is getting too many requests, try again later (HTTP 429)"),
+                s => bail!("Xbox answered HTTP {s}"),
+            };
+            out.extend(v["achievements"].as_array().context("Xbox sent no achievement list")?.iter().cloned());
+            match v["pagingInfo"]["continuationToken"].as_str() {
+                Some(t) if !t.is_empty() => url = format!("{base}&continuationToken={}", encode(t)),
+                _ => return Ok(Some(out)),
+            }
+        }
+        bail!("Xbox's achievement list doesn't end")
+    }
+}
+
+fn ach_titles(list: &[Value]) -> HashMap<String, AchTitle> {
+    let by_title: HashMap<&str, &Value> = list.iter().filter_map(|t| Some((t["titleId"].as_str()?, t))).collect();
+    games(list)
+        .into_iter()
+        // Also keeps anything odd out of the request.
+        .filter(|(id, _)| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+        .map(|(id, g)| {
+            let t = by_title[id.as_str()];
+            let a = &t["achievement"];
+            let stamp = format!("{}/{}/{}", a["currentAchievements"], a["currentGamerscore"], t["titleHistory"]["lastTimePlayed"]);
+            let is_360 = g.platform.as_deref() == Some(CONSOLES[0].1);
+            (g.id.to_lowercase(), AchTitle { id, is_360, stamp })
+        })
+        .collect()
+}
+
+fn text(v: &Value) -> Option<String> {
+    v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from)
+}
+
+fn parse_new(a: &Value) -> Option<Achievement> {
+    let time = a["progression"]["timeUnlocked"].as_str();
+    let done = a["progressState"] == "Achieved" || unlocked_at(time) > 1;
+    let media = a["mediaAssets"].as_array();
+    let icon = media.and_then(|m| m.iter().find(|x| x["type"] == "Icon").or(m.first())).and_then(|x| text(&x["url"]));
+    // These can be full-size art; the image service scales them down.
+    let icon = icon.map(|u| {
+        let small = u.starts_with("https://images-eds") && u.contains(".xboxlive.com/") && !u.contains("w=");
+        if small { format!("{u}{}w=128", if u.contains('?') { '&' } else { '?' }) } else { u }
+    });
+    Some(Achievement {
+        key: text(&a["id"]).or_else(|| a["id"].as_i64().map(|n| n.to_string()))?,
+        name: text(&a["name"])?,
+        description: text(&a["description"]).or_else(|| text(&a["lockedDescription"])).unwrap_or_default(),
+        icon: icon.unwrap_or_default(),
+        hidden: a["isSecret"] == true,
+        unlocked: if done { unlocked_at(time) } else { 0 },
+        ..Default::default()
+    })
+}
+
+/// Xbox 360: every achievement of the title, and the account's unlocked ones (which have the dates).
+fn parse_old(title: &str, all: &[Value], got: &[Value]) -> Vec<Achievement> {
+    let mut seen = std::collections::HashSet::new();
+    let title = title.parse::<u32>().unwrap_or(0);
+    got.iter()
+        .chain(all)
+        .filter_map(|a| {
+            let id = a["id"].as_i64().filter(|id| seen.insert(*id))?;
+            let done = a["unlocked"] == true || a["unlockedOnline"] == true;
+            let image = a["imageId"].as_i64();
+            Some((id, Achievement {
+                key: id.to_string(),
+                name: text(&a["name"])?,
+                description: text(&a["description"]).or_else(|| text(&a["lockedDescription"])).unwrap_or_default(),
+                icon: image.map_or(String::new(), |i| format!("https://image-ssl.xboxlive.com/global/t.{title:x}/ach/0/{i:x}")),
+                hidden: a["isSecret"] == true,
+                unlocked: if done { unlocked_at(a["timeUnlocked"].as_str()) } else { 0 },
+                ..Default::default()
+            }))
+        })
+        .collect::<std::collections::BTreeMap<_, _>>()
+        .into_values()
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,6 +522,41 @@ mod tests {
         let m = parse_minutes(&json!({"statlistscollection": [{"stats": [{"titleid": "1", "value": "90"}, {"titleid": "2"}]}]}));
         assert_eq!((m.len(), m.get("1")), (1, Some(&90)));
         assert!(parse_minutes(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn parses_achievements() {
+        let list = [
+            json!({"titleId": "10", "pfn": "A_x", "type": "Game", "name": "Forza", "devices": ["PC"],
+                "achievement": {"currentAchievements": 3, "currentGamerscore": 45}, "titleHistory": {"lastTimePlayed": "2024"}}),
+            json!({"titleId": "20", "type": "Game", "name": "Halo", "devices": ["XboxOne", "Xbox360"]}),
+            json!({"titleId": "3&x=", "type": "Game", "name": "Odd", "devices": ["XboxOne"]}),
+        ];
+        let t = ach_titles(&list);
+        assert_eq!((t.len(), t["a_x"].id.as_str(), t["a_x"].is_360), (2, "10", false));
+        assert_eq!(t["a_x"].stamp, "3/45/\"2024\"");
+        assert!(t["console_20"].is_360);
+
+        let a = parse_new(&json!({"id": "1", "name": "Win", "description": "D", "isSecret": true, "progressState": "Achieved",
+            "progression": {"timeUnlocked": "2020-01-02T03:04:05.1Z"},
+            "mediaAssets": [{"type": "Art", "url": "https://x/a"}, {"type": "Icon", "url": "https://images-eds-ssl.xboxlive.com/image?url=abc"}]}))
+        .unwrap();
+        assert_eq!((a.unlocked, a.hidden, a.points), (1577934245, true, 0));
+        assert_eq!(a.icon, "https://images-eds-ssl.xboxlive.com/image?url=abc&w=128");
+        let a = parse_new(&json!({"id": "2", "name": "N", "lockedDescription": "L", "progressState": "NotStarted",
+            "progression": {"timeUnlocked": "0001-01-01T00:00:00Z"}}))
+        .unwrap();
+        assert_eq!((a.unlocked, a.description.as_str()), (0, "L"));
+
+        let all = [json!({"id": 1, "name": "One", "imageId": 255}), json!({"id": 2, "name": "Two"}), json!({"id": 3, "name": "Three"})];
+        let got = [
+            json!({"id": 3, "name": "Three", "unlocked": true, "timeUnlocked": "1753-01-01T00:00:00Z"}),
+            json!({"id": 1, "name": "One", "imageId": 255, "unlockedOnline": true, "timeUnlocked": "2020-01-02T03:04:05Z"}),
+        ];
+        let v = parse_old("4096", &all, &got);
+        let keys: Vec<_> = v.iter().map(|a| (a.key.as_str(), a.unlocked)).collect();
+        assert_eq!(keys, [("1", 1577934245), ("2", 0), ("3", 1)]);
+        assert_eq!(v[0].icon, "https://image-ssl.xboxlive.com/global/t.1000/ach/0/ff");
     }
 
     #[test]

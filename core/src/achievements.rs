@@ -18,6 +18,8 @@ pub struct Achievement {
     /// Share of players who have it, 0–100.
     pub percent: Option<f32>,
     pub points: i64,
+    /// PlayStation trophies: "bronze", "silver", "gold" or "platinum".
+    pub trophy: String,
 }
 
 /// Cached fetch state for one game.

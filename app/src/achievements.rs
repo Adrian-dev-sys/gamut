@@ -2,6 +2,7 @@
 use crate::theme::{self, ACCENT, CARD, GOOD, TEXT, TEXT_DIM};
 use egui::{vec2, Color32, CornerRadius, RichText, Sense, Ui};
 use gamut_core::achievements::{Achievement, State, PRIVATE};
+use gamut_core::stores::{achievements::Access, Store};
 use gamut_core::Library;
 
 /// Cached achievements of the game on screen.
@@ -49,14 +50,40 @@ pub enum Source {
     Local { has_key: bool },
     /// RetroAchievements game id as stored on the game (see `retro::NOT_FOUND` / `UNSUPPORTED`).
     Retro { ra_id: Option<i64> },
+    /// The store the game is linked to (GOG, Xbox or PlayStation).
+    Store { store: Store, access: Access },
+}
+
+/// The store a game's achievements come from, if any, and whether it's signed in. Reads the library and a small file.
+pub fn store_of(lib: &Library, id: i64, data: &std::path::Path) -> Option<(Store, Access)> {
+    let store = lib.store_achievement_games(Some(id)).ok()?.pop()?.store;
+    Some((store, gamut_core::stores::achievements::access(store, data)))
+}
+
+pub fn trophy_color(trophy: &str) -> Color32 {
+    match trophy {
+        "platinum" => Color32::from_rgb(158, 190, 232),
+        "gold" => GOLD,
+        "silver" => Color32::from_rgb(190, 194, 200),
+        _ => Color32::from_rgb(200, 138, 92),
+    }
+}
+
+/// "Gold" for "gold".
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
 }
 
 impl Source {
     /// Which source a game uses; None when it has none (or RA isn't set up).
-    pub fn of(g: &gamut_core::Game, cfg: &gamut_core::Config, local: bool) -> Option<Source> {
+    pub fn of(g: &gamut_core::Game, cfg: &gamut_core::Config, local: bool, store: Option<(Store, Access)>) -> Option<Source> {
         use gamut_core::{retro, Source as S};
         if local {
             return Some(Source::Local { has_key: !cfg.steam_api_key.trim().is_empty() });
+        }
+        if let Some((store, access)) = store {
+            return Some(Source::Store { store, access });
         }
         match g.source {
             S::Steam if g.steam_appid().is_some() => Some(Source::Steam { has_key: !cfg.steam_api_key.trim().is_empty() }),
@@ -110,6 +137,12 @@ pub fn section(ui: &mut Ui, a: &mut GameAch, src: Source, busy: bool) -> Option<
         match (src, err) {
             (Source::Steam { has_key: false } | Source::Local { has_key: false }, _) => note(ui, "Add a Steam Web API key in Settings to see achievements."),
             (Source::Retro { ra_id: None }, _) if busy => spinner(ui, lookup),
+            (Source::Store { store, access: Access::SignedOut }, _) => {
+                note(ui, &format!("Sign in to {} in Settings → Stores to see achievements.", store.name()))
+            }
+            (Source::Store { store, access: Access::Expired }, _) => {
+                note(ui, &format!("Your {} sign-in expired. Sign in again in Settings → Stores.", store.name()))
+            }
             _ if busy => spinner(ui, "Loading achievements…"),
             (_, Some(PRIVATE)) => note(
                 ui,
@@ -118,6 +151,8 @@ pub fn section(ui: &mut Ui, a: &mut GameAch, src: Source, busy: bool) -> Option<
             (_, Some(e)) => note(ui, &format!("Couldn't load achievements: {e}")),
             (Source::Retro { ra_id: None }, _) => spinner(ui, lookup),
             _ if a.state.is_none() => spinner(ui, "Loading achievements…"),
+            // Sony can also send nothing for games the account never started.
+            (Source::Store { store: Store::PlayStation, .. }, _) => note(ui, "Your account has no trophy list for this game."),
             _ => note(ui, "This game has no achievements."),
         }
         return ask;
@@ -128,6 +163,12 @@ pub fn section(ui: &mut Ui, a: &mut GameAch, src: Source, busy: bool) -> Option<
     ui.horizontal(|ui| {
         ui.label(RichText::new(format!("{done} of {total} unlocked")).size(15.0).color(TEXT()));
         ui.label(RichText::new(format!("{:.0}%", pct * 100.0)).size(15.0).color(if done == total { GOLD } else { TEXT_DIM() }));
+        for t in ["platinum", "gold", "silver", "bronze"] {
+            let n = a.list.iter().filter(|x| x.unlocked > 0 && x.trophy == t).count();
+            if n > 0 {
+                ui.label(RichText::new(format!("{n} {t}")).size(13.0).color(trophy_color(t)));
+            }
+        }
         if busy {
             ui.add(egui::Spinner::new().size(13.0));
         }
@@ -170,6 +211,11 @@ pub fn section(ui: &mut Ui, a: &mut GameAch, src: Source, busy: bool) -> Option<
     ask
 }
 
+/// The unlock's date; 1 = unlocked at an unknown time.
+pub fn unlock_date(t: i64) -> String {
+    if t == 1 { "Unlocked".into() } else { crate::util::date(t) }
+}
+
 /// Mipmapped filtering so badges scaled to a non-native size stay smooth.
 pub const ICON_TEX: egui::TextureOptions =
     egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
@@ -207,8 +253,11 @@ fn card(ui: &mut Ui, a: &Achievement, w: f32) {
                     }
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
+                        if !a.trophy.is_empty() {
+                            ui.label(RichText::new(capital(&a.trophy)).size(11.5).color(trophy_color(&a.trophy)));
+                        }
                         if open {
-                            ui.label(RichText::new(crate::util::date(a.unlocked)).size(11.5).color(GOOD()));
+                            ui.label(RichText::new(unlock_date(a.unlocked)).size(11.5).color(GOOD()));
                         }
                         if a.points > 0 {
                             ui.label(RichText::new(format!("{} pts", a.points)).size(11.5).color(TEXT_DIM()));

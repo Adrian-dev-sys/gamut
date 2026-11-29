@@ -1,5 +1,6 @@
 //! Game stores besides Steam (GOG, ...): what they own and install, and syncing that into the library.
 //! Docs: docs/stores.md.
+pub mod achievements;
 pub mod epic;
 pub mod gog;
 pub mod playstation;
@@ -67,6 +68,10 @@ impl Store {
             Store::Xbox => "xbox",
             Store::PlayStation => "playstation",
         }
+    }
+
+    pub fn from_name(n: &str) -> Option<Store> {
+        Store::ALL.into_iter().find(|s| s.name() == n)
     }
 
     pub fn from_key(k: &str) -> Option<Store> {
