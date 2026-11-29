@@ -89,7 +89,7 @@ impl Store {
             Store::Epic => epic::scan(data),
             Store::Xbox => xbox::scan(data),
             Store::PlayStation => playstation::scan(data),
-            Store::Ubisoft => ubisoft::scan(),
+            Store::Ubisoft => ubisoft::scan(data),
         }
     }
 
@@ -120,7 +120,7 @@ impl Store {
             Store::Epic => epic::installed(),
             Store::Xbox => xbox::installed(&xbox_account::cached(data)),
             Store::PlayStation => Vec::new(),
-            Store::Ubisoft => ubisoft::installed(),
+            Store::Ubisoft => ubisoft::installed(data),
         }
     }
 

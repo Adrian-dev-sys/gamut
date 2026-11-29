@@ -999,6 +999,11 @@ impl Library {
         Ok(())
     }
 
+    /// Whether this is the first call with `key`, which is remembered.
+    pub fn first_time(&self, key: &str) -> Result<bool> {
+        Ok(self.conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES (?1, 1)", [key])? > 0)
+    }
+
     pub fn set_hidden(&self, id: i64, hidden: bool) -> Result<()> {
         self.conn.execute("UPDATE games SET hidden = ?2 WHERE id = ?1", params![id, hidden])?;
         Ok(())

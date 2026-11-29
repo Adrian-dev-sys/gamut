@@ -64,7 +64,8 @@ pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Lib
             Store::Epic => "Installed games are always found. Signing in adds the games you own and Epic's playtime. \
                             Games start and install through the Epic Games Launcher.",
             Store::Ubisoft => "Owned games come from Ubisoft Connect's list on this PC, which changes only when you open it; no sign-in needed here. \
-                               Copies bought on other stores, such as Steam, are left out. Games start and install through Ubisoft Connect.",
+                               Copies bought on other stores, such as Steam, are left out. When you also have a game on Steam, the Ubisoft copy \
+                               is hidden once (not the only installed one); show it again to keep both. Games start and install through Ubisoft Connect.",
             Store::Xbox => "Games installed with the Xbox app or the Microsoft Store are always found. Signing in adds the PC and console games \
                             you've played and Xbox's playtime; Xbox doesn't list owned games you never started. \
                             Syncing adds new console games only once you've imported some in Review. \
@@ -73,6 +74,12 @@ pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Lib
                                    Games from a Playnite import are matched by Sony's id. They can't be started or installed on this PC. \
                                    Syncing adds new games only once you've imported some in Review.",
         }));
+        if store == Store::Ubisoft && gamut_core::stores::ubisoft::encrypted() {
+            ui.label(theme::hint(
+                "This version of Ubisoft Connect encrypts its games list, which Gamut can't read. Games from the last list \
+                 Gamut saved keep working, but new purchases aren't found.",
+            ));
+        }
         if store == Store::Epic {
             epic_sign_in(ui, root, sign_in, workers);
         }
@@ -512,8 +519,15 @@ impl GamutApp {
             if !r.plus {
                 r.plan.retain(|p| !p.can_leave_out());
             }
-            match sync::apply(&mut self.lib, r.store, &r.plan, sync::decided(&r.choice)) {
-                Ok(a) => {
+            let applied = sync::apply(&mut self.lib, r.store, &r.plan, sync::decided(&r.choice)).and_then(|a| {
+                let chosen: Vec<String> = r.choice.iter().filter(|(_, d)| **d == Decision::Import).map(|(id, _)| id.clone()).collect();
+                Ok((a, sync::steam_first(&self.lib, r.store, &chosen)?))
+            });
+            match applied {
+                Ok((a, hid)) => {
+                    if hid > 0 {
+                        self.toasts.info(sync::hid_text(r.store, hid));
+                    }
                     self.workers.achievements(0);
                     self.workers.read_dlc();
                     self.toasts.success(format!("{}: {} imported, {} updated, {} not imported.", r.store.name(), a.added, a.updated, a.skipped));

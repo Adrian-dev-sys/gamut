@@ -316,6 +316,55 @@ pub fn missing(lib: &Library, store: Store, games: &[StoreGame]) -> Result<usize
     Ok(n)
 }
 
+/// Visible PC games on Steam by name (editions stay apart), and whether one is installed.
+fn on_steam(lib: &Library) -> Result<HashMap<String, bool>> {
+    let mut out = HashMap::new();
+    for g in lib.all()? {
+        let pc = g.platform.as_deref().is_none_or(|p| p.trim().is_empty() || p.contains("PC"));
+        let key = health::numeral_key(&g.name);
+        if pc && !g.hidden && health::store(&g) == "Steam" && !key.is_empty() {
+            *out.entry(key).or_default() |= g.installed;
+        }
+    }
+    Ok(out)
+}
+
+/// Ubisoft Connect only: new games that are also on Steam, which syncs leave alone (the review still offers them).
+pub fn leave_to_steam(lib: &Library, store: Store, plan: &mut Vec<Planned>) -> Result<()> {
+    if store == Store::Ubisoft {
+        let steam = on_steam(lib)?;
+        plan.retain(|p| p.m != Match::New || !steam.contains_key(&health::numeral_key(&p.game.name)));
+    }
+    Ok(())
+}
+
+/// Ubisoft Connect only: hides copies of games that are also on Steam, but not the only installed copy. Once per
+/// game, so one shown again stays; `chosen` (store ids the user just imported) stay too. Returns how many it hid.
+pub fn steam_first(lib: &Library, store: Store, chosen: &[String]) -> Result<usize> {
+    if store != Store::Ubisoft {
+        return Ok(0);
+    }
+    let (steam, mut n) = (on_steam(lib)?, 0);
+    for (sid, id) in lib.store_links(store.name())? {
+        let Some(g) = lib.get(id)? else { continue };
+        let Some(&installed) = steam.get(&health::numeral_key(&g.name)) else { continue };
+        let keep = g.hidden || chosen.contains(&sid);
+        if !keep && g.installed && !installed {
+            continue;
+        }
+        if lib.first_time(&format!("steam_first:{}:{sid}", store.key()))? && !keep {
+            lib.set_hidden(id, true)?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+pub fn hid_text(store: Store, n: usize) -> String {
+    let what = if n == 1 { "1 game" } else { &format!("{n} games") };
+    format!("{}: hid {what} you also have on Steam (see the Hidden filter).", store.name())
+}
+
 /// Decisions given in the review dialog, by store game id.
 pub fn decided(map: &HashMap<String, Decision>) -> impl Fn(&Planned) -> Option<Decision> + '_ {
     move |p| map.get(&p.game.id).copied()
@@ -324,6 +373,58 @@ pub fn decided(map: &HashMap<String, Decision>) -> impl Fn(&Planned) -> Option<D
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steam_comes_before_ubisoft() {
+        let (mut lib, dir) = tmp_lib("steam-first");
+        let steam = |lib: &mut Library, name: &str, installed: bool| {
+            let mut g = Game::new_custom(name.into(), None);
+            g.installed = installed;
+            let id = lib.add_custom(&g).unwrap();
+            lib.set_store_state(id, "Steam", installed, None, None).unwrap();
+            id
+        };
+        for (name, installed) in [("Watch_Dogs® 2", false), ("Chosen", false), ("Played Here", false), ("Both", true), ("Game Deluxe Edition", false)] {
+            steam(&mut lib, name, installed);
+        }
+        let sg = |id: &str, name: &str, installed: bool| StoreGame {
+            id: id.into(),
+            name: name.into(),
+            installed,
+            exe: installed.then(|| format!("uplay://launch/{id}/0")),
+            ..Default::default()
+        };
+        let games = [sg("1", "WATCH_DOGS 2", false), sg("2", "Chosen", false), sg("3", "Played Here", true), sg("4", "Both", true), sg("5", "Game", false)];
+
+        // A sync neither imports new ones that are on Steam nor reports them; other editions wait for the review.
+        let mut p = plan(&lib, Store::Ubisoft, &games).unwrap();
+        assert!(p.iter().all(|p| !p.is_clear()));
+        leave_to_steam(&lib, Store::Ubisoft, &mut p).unwrap();
+        assert_eq!(p.iter().map(|p| p.game.id.as_str()).collect::<Vec<_>>(), ["5"]);
+
+        // As if imported earlier, then found on Steam.
+        let p = plan(&lib, Store::Ubisoft, &games).unwrap();
+        apply(&mut lib, Store::Ubisoft, &p, |_| Some(Decision::Import)).unwrap();
+        let links = lib.store_links(Store::Ubisoft.name()).unwrap();
+        let hidden = |lib: &Library| {
+            let mut v: Vec<&str> = links.iter().filter(|(_, id)| lib.get(**id).unwrap().unwrap().hidden).map(|(s, _)| s.as_str()).collect();
+            v.sort_unstable();
+            v
+        };
+        assert_eq!(steam_first(&lib, Store::Ubisoft, &["2".into()]).unwrap(), 2);
+        assert_eq!(hidden(&lib), ["1", "4"]);
+        // Shown again by the user: stays, and so does the chosen one.
+        lib.set_hidden(links["1"], false).unwrap();
+        assert_eq!(steam_first(&lib, Store::Ubisoft, &[]).unwrap(), 0);
+        // No longer the only installed copy.
+        lib.set_store_state(links["3"], Store::Ubisoft.name(), false, None, None).unwrap();
+        assert_eq!(steam_first(&lib, Store::Ubisoft, &[]).unwrap(), 1);
+        assert_eq!(hidden(&lib), ["3", "4"]);
+        assert_eq!(steam_first(&lib, Store::Gog, &[]).unwrap(), 0);
+        assert!(lib.all().unwrap().iter().filter(|g| health::store(g) == "Steam").all(|g| !g.hidden));
+        drop(lib);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     fn tmp_lib(name: &str) -> (Library, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("gamut-stores-{name}-{}", std::process::id()));

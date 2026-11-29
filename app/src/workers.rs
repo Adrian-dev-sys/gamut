@@ -1552,14 +1552,19 @@ fn sync_store(paths: &Paths, store: Store, tx: &Sender<Event>, quiet: bool, cfg:
                 plan.retain(|p| p.m != Match::New);
             }
         }
+        sync::leave_to_steam(&lib, store, &mut plan)?;
         let mut a = sync::apply(&mut lib, store, &plan, |p| (on && p.is_clear()).then_some(Decision::Import))?;
         a.pending = if on { a.pending } else { 0 };
         a.updated += sync::missing(&lib, store, &games)?;
-        Ok(a)
+        let hid = sync::steam_first(&lib, store, &[])?;
+        Ok((a, hid))
     });
     match r {
-        Ok(a) => {
-            if a.added + a.updated > 0 {
+        Ok((a, hid)) => {
+            if hid > 0 {
+                let _ = tx.send(Event::Info(sync::hid_text(store, hid)));
+            }
+            if a.added + a.updated + hid > 0 {
                 let _ = tx.send(Event::LibraryChanged);
             }
             if !quiet || a.added + a.updated + a.pending > 0 {
