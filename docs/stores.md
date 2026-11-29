@@ -1,4 +1,4 @@
-# Stores (GOG, Epic, Ubisoft Connect, Xbox, PlayStation, …)
+# Stores (GOG, Epic, Ubisoft Connect, EA app, Xbox, PlayStation, …)
 
 `core/src/stores/` (one file per store + `sync.rs`), `app/src/ui/stores.rs` (Settings → Stores, review dialog), `workers.rs` (`store_review`, `sync_store`, `watch_install`).
 
@@ -49,6 +49,22 @@ First import goes through the review dialog (Settings → Stores → Import game
 - Play: `uplay://launch/<id>/0`, timed by watching the install folder. Install: `uplay://install/<id>` (Playnite's link). Uninstall: the Windows uninstaller for the folder, if there is one. DLC: `docs/dlc.md`; achievements: `docs/achievements.md`.
 - No playtime: the local files had none. `settings\<account>` can hold recently played games with a time (github.com/UplayDB/Protobufs), but that list wasn't there; `ulcf` looks encrypted and was left alone. Ubisoft's service has it (GraphQL `playTime` by `space_id`, github.com/JosefNemec/PlayniteExtensions/issues/491), but needs a sign-in and unofficial requests. Never use the client's `user.dat` or `ConnectSecureStorage.dat`.
 - Tested: the owned list and DLC against one PC's real cache; matching, the saved list and the Steam rule against a copied library. Installed games only with made-up data; Play, Install and Uninstall haven't been tried.
+
+## EA app (`stores/ea.rs`, window in `app/src/signin.rs`)
+- Follows Playnite's current plugin (Jeshibu/PlayniteExtensions, the Origin plugin's successor with the same plugin id) and Lutris' `ea_app.py`. The EA app's own files are encrypted and aren't read. Without an account there's nothing to scan, so Import is disabled.
+- Sign-in: `gamut.exe --signin ea` opens `www.ea.com/login` in a private window. It ends at `www.ea.com/login_check?code=…` (that page never loads) or the home page. The code isn't used: the sign-in is in the cookies of `accounts.ea.com`, printed as `code:{JSON}`. Cookies are read from winit's `user_event`, never in a WebView2 handler (it would deadlock).
+- Only cookies whose domain is exactly `accounts.ea.com` are kept (`keeps_cookie`): never `.ea.com`-wide ones or bot checks'. No source names the ones needed; if too few are kept, the error or the log lists cookie names (never values).
+- `<data>\ea.json`: name, DPAPI-encrypted cookies, `expired`, `problem`. Not in backups; sign out deletes it and `ea-games.json`. Each sync sends the cookies to `accounts.ea.com/connect/auth` (`ORIGIN_JS_SDK`, `prompt=none`) for an access token, which is never saved, and saves the cookies EA changes, one request at a time. Only EA's own `login_required` means expired.
+- GraphQL at `service-aggregation-layer.juno.ea.com`, with full queries instead of Playnite's saved ones (known by hash). EA checks a query before the sign-in: 400 = unknown query, 401 = only needs a sign-in, so `ea_knows_the_queries` (ignored, network) tests them without an account. curl hangs there (the server asks for a TLS renegotiation); Gamut's client works.
+- Owned: `ownedGameProducts`, storefront `EA` only, so copies on Steam or Epic come from there (Playnite asks for all three). Left out: trials, and anything that isn't a `BASE_GAME` (as Lutris does). Editions with their own offer id are separate games, as in Playnite. A list that doesn't end fails the scan.
+- EA Play / Game Pass (`StoreGame.subscription`): all `ownershipMethods` are `VAULT`-like ones. "Leave out EA Play games" works like PlayStation Plus's option, with its own setting (`Config::ea_play`).
+- Store id: the offer id, which is Playnite's `GameId`. Links take another id, the `contentId`, from `legacyOffers` (public; also gives `installCheckOverride`). Known ones are kept in `<data>\ea-games.json`, the last list, which also finds installs and is used when the account can't be read (`problem` says so).
+- Installed: `installCheckOverride` is `[registry value with the folder]file`; the 32-bit registry view comes first, and the file must exist. Steam's and Epic's copies write the same value, so folders under `steamapps` or with `.egstore` don't count.
+- Play and Install: `origin2://game/launch/?offerIds=<contentId>` for both, as in Playnite (the EA app offers to install); Play is timed by watching the install folder. Without a content id: `origin2://library/open`. Uninstall: the Windows uninstaller for the folder, if there is one.
+- Playtime: `recentGames` by `gameSlug`, one game at a time as Playnite does. Editions share a slug, so they get the same time. If it fails, only the times are missing.
+- The Steam rule (`steam_first`) is Ubisoft's only.
+- Not built yet: DLC (`ownedGameProducts` also takes `DIGITAL_EXTRA_CONTENT` and `PACKAGED_EXTRA_CONTENT`) and achievements (`achievements(offerId, playerPsd, …)`, no icons; see PlayniteAchievements). EA accepts the queries; the answers haven't been seen.
+- Tested: the queries' shape, `legacyOffers`, EA's answer without cookies, and matching (by Playnite's ids, including "Origin" rows) with a made-up list against a copied library. Installs only with made-up data. The sign-in and everything after it, Play, Install and Uninstall haven't been tried.
 
 ## Xbox / Microsoft Store (`stores/xbox.rs`)
 - Installed games (found without an account): packages under `HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages` (`PackageRootFolder`) that have a `MicrosoftGame.config`. Older UWP games without that file are found only if the account's cached list has them. The highest version of a package wins.

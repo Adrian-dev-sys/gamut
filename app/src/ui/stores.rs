@@ -1,7 +1,7 @@
 //! Settings → Stores, and the review dialog that matches a store's games to the library before importing.
 use super::*;
 use gamut_core::stores::sync::{self, Decision, Match, Planned};
-use gamut_core::stores::{playstation, xbox_account, Account, Store};
+use gamut_core::stores::{ea, playstation, xbox_account, Account, Store};
 use gamut_core::health;
 use std::collections::HashMap;
 
@@ -10,7 +10,7 @@ pub(super) struct Review {
     plan: Vec<Planned>,
     /// Doubts and new games: what to do with each (by store id).
     choice: HashMap<String, Decision>,
-    /// Also offer games only claimed with PlayStation Plus (`Config::psn_plus`, saved by Import).
+    /// Also offer subscription games (`Config::subscription_games`, saved by Import).
     plus: bool,
 }
 
@@ -66,6 +66,9 @@ pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Lib
             Store::Ubisoft => "Owned games come from Ubisoft Connect's list on this PC, which changes only when you open it; no sign-in needed here. \
                                Copies bought on other stores, such as Steam, are left out. When you also have a game on Steam, the Ubisoft copy \
                                is hidden once (not the only installed one); show it again to keep both. Games start and install through Ubisoft Connect.",
+            Store::Ea => "Adds the PC games your EA account owns and EA's playtime; copies from Steam or Epic are left out. \
+                          Review has an option for EA Play games. Games from a Playnite import are matched by EA's id. \
+                          Games start and install through the EA app.",
             Store::Xbox => "Games installed with the Xbox app or the Microsoft Store are always found. Signing in adds the PC and console games \
                             you've played and Xbox's playtime; Xbox doesn't list owned games you never started. \
                             Syncing adds new console games only once you've imported some in Review. \
@@ -84,12 +87,19 @@ pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Lib
             epic_sign_in(ui, root, sign_in, workers);
         }
         if store == Store::Xbox {
-            xbox_sign_in(ui, root, sign_in, workers);
+            window_sign_in(ui, store, root, sign_in, workers);
         }
-        // Nothing of PlayStation's is on this PC, so it needs the account.
-        let ready = store != Store::PlayStation || {
-            playstation_sign_in(ui, root, sign_in, workers);
-            sign_in.account(store, root).is_some_and(|a| !a.expired)
+        // Their games are only known from the account.
+        let ready = match store {
+            Store::PlayStation => {
+                playstation_sign_in(ui, root, sign_in, workers);
+                sign_in.account(store, root).is_some_and(|a| !a.expired)
+            }
+            Store::Ea => {
+                window_sign_in(ui, store, root, sign_in, workers);
+                sign_in.account(store, root).is_some_and(|a| !a.expired)
+            }
+            _ => true,
         };
         ui.horizontal(|ui| {
             let label = if on { "Review…" } else { "Import games…" };
@@ -99,7 +109,7 @@ pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Lib
                 review = Some(Ask::Review(store));
             }
             // Not while signing in: that has its own message.
-            if busy && !(store == Store::Xbox && sign_in.waiting) {
+            if busy && !sign_in.waiting.contains(&store) {
                 ui.spinner();
             }
             if on {
@@ -137,8 +147,8 @@ pub(super) struct SignInUi {
     npsso: String,
     /// Each store's account and when it was read (a sync can find it expired).
     accounts: HashMap<&'static str, (std::time::Instant, Option<Account>)>,
-    /// Microsoft's window is open.
-    waiting: bool,
+    /// Stores whose sign-in window is open.
+    waiting: Vec<Store>,
 }
 
 impl SignInUi {
@@ -156,30 +166,40 @@ fn account_label(a: &Account) -> String {
     if a.expired { format!("Sign-in expired for {}", a.name) } else { format!("Signed in as {}", a.name) }
 }
 
-/// Who's signed in to Xbox and Sign out, or the button that opens Microsoft's sign-in window.
-fn xbox_sign_in(ui: &mut Ui, root: &std::path::Path, st: &mut SignInUi, workers: &crate::workers::Workers) {
-    let account = st.account(Store::Xbox, root);
-    let busy = workers.store_busy(Store::Xbox);
+/// Who's signed in to Xbox or EA and Sign out, or the button that opens the store's sign-in window.
+fn window_sign_in(ui: &mut Ui, store: Store, root: &std::path::Path, st: &mut SignInUi, workers: &crate::workers::Workers) {
+    let owner = if store == Store::Ea { "EA" } else { "Microsoft" };
+    let account = st.account(store, root);
+    let busy = workers.store_busy(store);
     ui.horizontal(|ui| {
         if let Some(a) = &account {
             ui.label(account_label(a));
         }
-        if account.as_ref().is_none_or(|a| a.expired) && ui.add_enabled(!busy, egui::Button::new("Sign in with Microsoft…")).clicked() {
-            workers.xbox_login();
-            st.waiting = true;
+        if account.as_ref().is_none_or(|a| a.expired) && ui.add_enabled(!busy, egui::Button::new(format!("Sign in with {owner}…"))).clicked() {
+            workers.window_login(store);
+            st.waiting.push(store);
         } else if !busy {
-            st.waiting = false;
+            st.waiting.retain(|s| *s != store);
         }
-        if st.waiting {
-            ui.weak("Finish in the Microsoft window, or close it to cancel.");
+        if st.waiting.contains(&store) {
+            ui.weak(format!("Finish in the {owner} window, or close it to cancel."));
         }
         if account.is_some() && ui.small_button("Sign out").clicked() {
-            xbox_account::logout(root);
+            if store == Store::Ea { ea::logout(root) } else { xbox_account::logout(root) }
             workers.read_dlc();
             st.accounts.clear();
         }
     });
-    if account.is_none() {
+    if let Some(p) = account.as_ref().filter(|a| store == Store::Ea && !a.expired).and_then(|a| a.problem.as_ref()) {
+        ui.label(theme::hint(&format!("Last time, Gamut {p}")));
+    }
+    if account.is_none() && store == Store::Ea {
+        ui.label(theme::hint(
+            "Opens EA's own sign-in page in a separate private window; Gamut never sees your password. If the page offers to remember \
+             you, tick it so the sign-in can last longer. Gamut keeps that sign-in's cookies, encrypted for your Windows account. EA has no \
+             official way for other apps to do this, so it could stop working.",
+        ));
+    } else if account.is_none() {
         ui.label(theme::hint(
             "Opens Microsoft's own sign-in page in a separate private window; Gamut never sees your password. It uses Playnite's \
              app registration, so Microsoft may show that name. Gamut keeps a sign-in token, encrypted for your Windows account.",
@@ -344,7 +364,7 @@ impl GamutApp {
     /// Shows what the account owns; syncing stays off until that review is applied, so nothing imports unasked.
     pub(super) fn store_signed_in(&mut self, store: Store, name: String) {
         self.sign_in.accounts.clear();
-        self.sign_in.waiting = false;
+        self.sign_in.waiting.retain(|s| *s != store);
         // The open game and the background check can use it now.
         (self.ach, self.ach_store) = (None, None);
         self.workers.achievements(0);
@@ -399,9 +419,9 @@ impl GamutApp {
                 also.len(),
                 new.len()
             ));
-            if r.store == Store::PlayStation {
-                ui.checkbox(&mut leave_out, format!("Leave out PlayStation Plus games ({plus_games})"))
-                    .on_hover_text("Games claimed with PlayStation Plus, not bought. Also applies to syncs. Games already in your library stay.");
+            if let Some(s) = r.store.subscription() {
+                ui.checkbox(&mut leave_out, format!("Leave out {s} games ({plus_games})"))
+                    .on_hover_text(format!("Games you only have with {s}, not bought. Also applies to syncs. Games already in your library stay."));
             }
             ui.add_space(6.0);
             ScrollArea::vertical().max_height(ui.available_height() - 52.0).auto_shrink([false, false]).show(ui, |ui| {
@@ -485,7 +505,7 @@ impl GamutApp {
                     ui.add_space(10.0);
                 }
                 if !left_out.is_empty() {
-                    egui::CollapsingHeader::new(format!("Left out: PlayStation Plus ({})", left_out.len())).show(ui, |ui| {
+                    egui::CollapsingHeader::new(format!("Left out: {} ({})", r.store.subscription().unwrap_or("Subscription"), left_out.len())).show(ui, |ui| {
                         ui.label(theme::hint("If you own one of these (on disc, say), untick the option above and pick it from the list."));
                         left_out.iter().for_each(|p| _ = ui.label(full(p)));
                     });
@@ -497,7 +517,10 @@ impl GamutApp {
                             let lib_name = name(*id);
                             let same = sync::norm(&lib_name) == sync::norm(&p.game.name);
                             let label = if same { p.game.name.clone() } else { format!("{}  →  {lib_name}", p.game.name) };
-                            ui.label(if p.game.subscription { format!("{label}  ·  PlayStation Plus") } else { label });
+                            ui.label(match r.store.subscription().filter(|_| p.game.subscription) {
+                                Some(s) => format!("{label}  ·  {s}"),
+                                None => label,
+                            });
                         }
                     });
                 }
@@ -536,10 +559,9 @@ impl GamutApp {
                     if added {
                         cfg.stores.push(r.store.key().into());
                     }
-                    if added || cfg.psn_plus != r.plus {
-                        cfg.psn_plus = r.plus;
+                    if cfg.set_subscription_games(r.store, r.plus) | added {
                         if let Some(s) = self.settings.as_mut() {
-                            (s.stores, s.psn_plus) = (cfg.stores.clone(), cfg.psn_plus);
+                            (s.stores, s.psn_plus, s.ea_play) = (cfg.stores.clone(), cfg.psn_plus, cfg.ea_play);
                         }
                         if let Err(e) = cfg.save(&self.paths.config) {
                             self.toasts.error(format!("Saving settings failed: {e:#}"));

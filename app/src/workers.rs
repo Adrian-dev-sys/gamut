@@ -429,17 +429,19 @@ impl Workers {
         });
     }
 
-    /// Opens Microsoft's sign-in window and finishes the sign-in; closing the window does nothing.
-    pub fn xbox_login(&self) {
-        let Some(busy) = self.start_store(Store::Xbox) else { return };
+    /// Opens a store's sign-in window (Xbox or EA) and finishes the sign-in; closing the window does nothing.
+    pub fn window_login(&self, store: Store) {
+        use gamut_core::stores::{ea, xbox_account};
+        let Some(busy) = self.start_store(store) else { return };
         let (root, tx, ctx) = (self.paths.root.clone(), self.tx.clone(), self.ctx.clone());
         std::thread::spawn(move || {
-            let r = crate::signin::ask(Store::Xbox).and_then(|code| code.map(|c| gamut_core::stores::xbox_account::login(&root, &c)).transpose());
+            let login = if store == Store::Ea { ea::login } else { xbox_account::login };
+            let r = crate::signin::ask(store).and_then(|code| code.map(|c| login(&root, &c)).transpose());
             busy.store(false, Ordering::SeqCst);
             match r {
-                Ok(Some(name)) => _ = tx.send(Event::SignedIn(Store::Xbox, name)),
+                Ok(Some(name)) => _ = tx.send(Event::SignedIn(store, name)),
                 Ok(None) => {}
-                Err(e) => _ = tx.send(Event::Error(format!("Xbox sign-in failed: {e:#}"))),
+                Err(e) => _ = tx.send(Event::Error(format!("{} sign-in failed: {e:#}", store.name()))),
             }
             ctx.request_repaint();
         });
@@ -1545,9 +1547,9 @@ fn sync_store(paths: &Paths, store: Store, tx: &Sender<Event>, quiet: bool, cfg:
             games.retain(|g| g.platform.is_none());
         }
         let mut plan = sync::plan(&lib, store, &games)?;
-        if !cfg.read().unwrap().psn_plus {
+        if !cfg.read().unwrap().subscription_games(store) {
             plan.retain(|p| !p.can_leave_out());
-            // Without all lists, new games could be PlayStation Plus ones: they wait for a full read.
+            // Without all lists, new games could be subscription ones: they wait for a full read.
             if store.account(&paths.root).is_some_and(|a| a.problem.is_some()) {
                 plan.retain(|p| p.m != Match::New);
             }

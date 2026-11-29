@@ -1,6 +1,6 @@
 //! Store sign-in window (WebView2), for stores whose sign-in only works in an embedded browser. It runs as its own
-//! process (`gamut.exe --signin <store>`) and prints one line: "code:<code>" or "error:<why>" (nothing = closed).
-use gamut_core::stores::{xbox_account, Store};
+//! process (`gamut.exe --signin <store>`) and prints one line: "code:<code or cookies>" or "error:<why>" (nothing = closed).
+use gamut_core::stores::{ea, xbox_account, Store};
 use std::io::{BufRead, Read, Write};
 use std::process::{Command, Stdio};
 use winit::application::ApplicationHandler;
@@ -37,6 +37,32 @@ fn parse(line: &str) -> anyhow::Result<Option<String>> {
     }
 }
 
+/// The store's sign-in page, for stores that have a window.
+fn start(store: Store) -> Option<String> {
+    match store {
+        Store::Xbox => Some(xbox_account::login_url()),
+        Store::Ea => Some(ea::LOGIN_URL.into()),
+        _ => None,
+    }
+}
+
+/// What a page means: None = keep going, Ok = signed in (with Xbox's code; EA's sign-in is in its cookies).
+fn result(store: Store, url: &str) -> Option<Result<String, String>> {
+    match store {
+        Store::Ea => ea::redirect_result(url).map(|r| r.map(|()| String::new())),
+        _ => xbox_account::redirect_result(url),
+    }
+}
+
+/// EA's sign-in cookies as JSON. Never call this from WebView2's own handlers: it waits for WebView2.
+fn cookies(view: &WebView) -> Result<String, String> {
+    let all = view.cookies_for_url(ea::COOKIE_URL).map_err(|e| format!("couldn't read the sign-in: {e}"))?;
+    ea::pick_cookies(all.iter().map(|c| (c.name(), c.value(), c.domain().unwrap_or("")))).ok_or_else(|| {
+        let names: Vec<String> = all.iter().map(|c| format!("{} on {}", c.name(), c.domain().unwrap_or("?"))).collect();
+        format!("EA's page left no sign-in (cookies: {})", names.join(", "))
+    })
+}
+
 enum Msg {
     Done(Result<String, String>),
     /// The page's address, for the title (there's no address bar).
@@ -50,6 +76,7 @@ struct App {
     url: String,
     profile: std::path::PathBuf,
     proxy: EventLoopProxy<Msg>,
+    done: bool,
     // Dropped in this order.
     view: Option<WebView>,
     window: Option<Window>,
@@ -58,13 +85,13 @@ struct App {
 
 /// The `--signin` process. Only known sign-in pages can be opened, never a given address.
 pub fn run(store: &str) {
-    let Some(store) = Store::from_key(store).filter(|s| *s == Store::Xbox) else { return };
+    let Some((store, url)) = Store::from_key(store).and_then(|s| Some((s, start(s)?))) else { return };
     // Its own throwaway profile, so nothing of the sign-in stays on disk.
     let profile = std::env::temp_dir().join(format!("gamut-signin-{}", std::process::id()));
     let r = (|| -> anyhow::Result<()> {
         let events = EventLoop::<Msg>::with_user_event().build()?;
         events.set_control_flow(ControlFlow::Wait);
-        let (proxy, url) = (events.create_proxy(), xbox_account::login_url());
+        let proxy = events.create_proxy();
         let close = events.create_proxy();
         std::thread::spawn(move || {
             let _ = std::io::stdin().read(&mut [0u8; 1]);
@@ -73,7 +100,7 @@ pub fn run(store: &str) {
             std::thread::sleep(std::time::Duration::from_secs(8));
             std::process::exit(0);
         });
-        let mut app = App { store, url, profile: profile.clone(), proxy, view: None, window: None, context: None };
+        let mut app = App { store, url, profile: profile.clone(), proxy, done: false, view: None, window: None, context: None };
         Ok(events.run_app(&mut app)?)
     })();
     if let Err(e) = r {
@@ -106,13 +133,13 @@ impl App {
         let title = format!("Sign in to {}", self.store.name());
         let window = el.create_window(Window::default_attributes().with_title(title).with_inner_size(size))?;
         let mut context = WebContext::new(Some(self.profile.clone()));
-        let (nav, page) = (self.proxy.clone(), self.proxy.clone());
+        let (nav, page, store) = (self.proxy.clone(), self.proxy.clone(), self.store);
         let view = WebViewBuilder::new_with_web_context(&mut context)
             .with_url(&self.url)
             .with_incognito(true)
             .with_devtools(false)
             // Sees the final page before it loads (it would remove the code).
-            .with_navigation_handler(move |url| match xbox_account::redirect_result(&url) {
+            .with_navigation_handler(move |url| match result(store, &url) {
                 Some(r) => {
                     let _ = nav.send_event(Msg::Done(r));
                     false
@@ -121,7 +148,7 @@ impl App {
             })
             // Second chance, should the navigation above not show a server redirect.
             .with_on_page_load_handler(move |_, url| {
-                let msg = xbox_account::redirect_result(&url).map_or(Msg::Page(url), Msg::Done);
+                let msg = result(store, &url).map_or(Msg::Page(url), Msg::Done);
                 let _ = page.send_event(msg);
             })
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
@@ -145,8 +172,11 @@ impl ApplicationHandler<Msg> for App {
 
     fn user_event(&mut self, el: &ActiveEventLoop, msg: Msg) {
         match msg {
-            Msg::Done(r) if !el.exiting() => {
-                report(&r);
+            Msg::Done(r) if !el.exiting() && !self.done => {
+                // Reading cookies runs waiting events too: only the first result counts.
+                self.done = true;
+                let read = || self.view.as_ref().map_or(Err("the window closed".into()), cookies);
+                report(&r.and_then(|code| if self.store == Store::Ea { read() } else { Ok(code) }));
                 el.exit();
             }
             Msg::Done(_) => {}

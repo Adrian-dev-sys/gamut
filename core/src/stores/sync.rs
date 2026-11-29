@@ -34,7 +34,7 @@ impl Planned {
         self.m == Match::New && self.also.is_empty() && !self.twin
     }
 
-    /// A subscription game (PlayStation Plus) that isn't in the library yet, so it can be left out.
+    /// A subscription game (PlayStation Plus, EA Play) that isn't in the library yet, so it can be left out.
     /// Ones already there keep following the store.
     pub fn can_leave_out(&self) -> bool {
         self.game.subscription && matches!(self.m, Match::New | Match::Doubt(_))

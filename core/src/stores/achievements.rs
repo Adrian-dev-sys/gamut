@@ -36,7 +36,7 @@ impl Reader {
             Store::Gog => Reader::Gog(gog::achievements()?),
             Store::Xbox => Reader::Xbox(xbox_account::Achievements::open(data)?),
             Store::PlayStation => Reader::PlayStation(playstation::Trophies::open(data)?),
-            Store::Epic | Store::Ubisoft => bail!("{} achievements aren't supported", store.name()),
+            Store::Epic | Store::Ubisoft | Store::Ea => bail!("{} achievements aren't supported", store.name()),
         })
     }
 

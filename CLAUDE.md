@@ -3,7 +3,7 @@
 Native Windows game library (Playnite alternative). Rust workspace: `core/` (lib + `gamut-cli`), `app/` (egui UI).
 
 ## Rules
-- No Electron/web UI. Only exception: store sign-in windows (WebView2, `app/src/signin.rs`), in their own process and only while signing in. eframe uses the `glow` backend (smaller/lighter than wgpu); keep it unless there's a reason.
+- Don't build Gamut's UI on Electron or another web framework (bloat, RAM). Browser windows (WebView2, `app/src/signin.rs`) are fine for signing in to or syncing a store: in their own process, closed when done. eframe uses the `glow` backend (smaller/lighter than wgpu); keep it unless there's a reason.
 - UI thread never blocks: network, disk scans and image decoding run on worker threads (`app/src/workers.rs`, `thumbs.rs`).
 - Grid must stay virtualized (`ScrollArea::show_rows`) and use pre-scaled thumbnails only.
 - One SQLite handle per thread (`Library::open`), rollback journal (WAL got corrupted twice by a second process). Never open the live `library.db` from another process (Python, sqlite3, a second Gamut) while Gamut runs; the CLI refuses to. Scraped metadata never overwrites user edits (`COALESCE`).
@@ -30,7 +30,7 @@ Long checkout paths break MSVC linking (LNK1104): set `CARGO_TARGET_DIR` to a sh
 - `docs/backups.md` – backups: DB snapshot zip + settings, art mirror, rotation, schedule, staged restore on restart; data folder storage and clearing.
 - `docs/themes.md` – theme.toml: palette, corner radius, spacing, text size, fonts, hot reload.
 - `docs/security.md` – API key encryption (DPAPI), download checks, link/launch trust.
-- `docs/stores.md` – store imports (GOG, Epic, Ubisoft Connect, Xbox, PlayStation, …): links table, matching/review, install button, sync, per-store notes.
+- `docs/stores.md` – store imports (GOG, Epic, Ubisoft Connect, EA app, Xbox, PlayStation, …): links table, matching/review, install button, sync, per-store notes.
 - `docs/dlc.md` – DLC tab: owned DLC from Steam's, GOG Galaxy's, Epic's, Ubisoft Connect's, Xbox's and PlayStation's data.
 - `docs/collections.md` – Collections tab: hand-filled and dynamic (filter) collections, storage, tiles.
 - `docs/scanners.md` – folder scanners: finding game folders/collections, main exe guess, name cleanup, review and import.

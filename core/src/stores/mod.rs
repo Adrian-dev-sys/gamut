@@ -1,6 +1,7 @@
 //! Game stores besides Steam (GOG, ...): what they own and install, and syncing that into the library.
 //! Docs: docs/stores.md.
 pub mod achievements;
+pub mod ea;
 pub mod epic;
 pub mod gog;
 pub mod playstation;
@@ -26,7 +27,7 @@ pub struct StoreGame {
     pub playtime_min: Option<i64>,
     /// The console of a console-only game (None = PC); those can't be started or installed here.
     pub platform: Option<String>,
-    /// Only claimed with a subscription (PlayStation Plus), not bought.
+    /// Only there with a subscription (PlayStation Plus, EA Play), not bought.
     pub subscription: bool,
 }
 
@@ -48,10 +49,11 @@ pub enum Store {
     Xbox,
     PlayStation,
     Ubisoft,
+    Ea,
 }
 
 impl Store {
-    pub const ALL: [Store; 5] = [Store::Gog, Store::Epic, Store::Ubisoft, Store::Xbox, Store::PlayStation];
+    pub const ALL: [Store; 6] = [Store::Gog, Store::Epic, Store::Ubisoft, Store::Ea, Store::Xbox, Store::PlayStation];
 
     /// Also Playnite's source name, so imported rows already carry it.
     pub fn name(self) -> &'static str {
@@ -61,6 +63,7 @@ impl Store {
             Store::Xbox => "Xbox",
             Store::PlayStation => "PlayStation",
             Store::Ubisoft => "Ubisoft Connect",
+            Store::Ea => "EA app",
         }
     }
 
@@ -71,6 +74,7 @@ impl Store {
             Store::Xbox => "xbox",
             Store::PlayStation => "playstation",
             Store::Ubisoft => "ubisoft",
+            Store::Ea => "ea",
         }
     }
 
@@ -90,6 +94,7 @@ impl Store {
             Store::Xbox => xbox::scan(data),
             Store::PlayStation => playstation::scan(data),
             Store::Ubisoft => ubisoft::scan(data),
+            Store::Ea => ea::scan(data),
         }
     }
 
@@ -100,12 +105,26 @@ impl Store {
             Store::Epic => epic::account(data),
             Store::Xbox => xbox_account::account(data),
             Store::PlayStation => playstation::account(data),
+            Store::Ea => ea::account(data),
+        }
+    }
+
+    /// The subscription some of its games come with (`StoreGame::subscription`).
+    pub fn subscription(self) -> Option<&'static str> {
+        match self {
+            Store::PlayStation => Some("PlayStation Plus"),
+            Store::Ea => Some("EA Play"),
+            _ => None,
         }
     }
 
     /// Playnite's plugin for this store, when its game ids are this store's ids: they link its imported rows exactly.
     pub fn playnite_plugin(self) -> Option<&'static str> {
-        (self == Store::PlayStation).then_some("e4ac81cb-1b1a-4ec9-8639-9a9633989a71")
+        match self {
+            Store::PlayStation => Some("e4ac81cb-1b1a-4ec9-8639-9a9633989a71"),
+            Store::Ea => Some("85dd7072-2f20-4e76-a007-41035e390724"),
+            _ => None,
+        }
     }
 
     /// Whether a store id is a console-only game's.
@@ -121,6 +140,7 @@ impl Store {
             Store::Xbox => xbox::installed(&xbox_account::cached(data)),
             Store::PlayStation => Vec::new(),
             Store::Ubisoft => ubisoft::installed(data),
+            Store::Ea => ea::installed(data),
         }
     }
 
@@ -138,6 +158,8 @@ impl Store {
             // Never saved: console games have no launch.
             Store::PlayStation => "https://library.playstation.com/".into(),
             Store::Ubisoft => ubisoft::install_link(id),
+            // Games have their own link, with another id.
+            Store::Ea => ea::LIBRARY.into(),
         }
     }
 
@@ -153,7 +175,7 @@ impl Store {
             Store::Gog => format!("opengameview/{id}"),
             // Playnite: com.epicgames.launcher://apps/<ns>%3A<item>%3A<AppName>?action=launch
             Store::Epic if l.contains("com.epicgames.launcher://apps/") => format!("%3a{}?", id.to_lowercase()),
-            Store::Epic | Store::PlayStation => return false,
+            Store::Epic | Store::PlayStation | Store::Ea => return false,
             Store::Ubisoft => return ubisoft::launches(id, &l),
             Store::Xbox => format!("appsfolder\\{}!", id.to_lowercase()),
         };

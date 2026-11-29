@@ -63,6 +63,8 @@ pub struct Config {
     pub stores: Vec<String>,
     /// PlayStation: also import games only claimed with PlayStation Plus.
     pub psn_plus: bool,
+    /// EA app: also import games only there with EA Play or Game Pass.
+    pub ea_play: bool,
     /// Folder scanners don't run when Gamut starts.
     pub no_auto_scan: bool,
     /// Folder scanners (arrays of tables come last in TOML).
@@ -80,6 +82,21 @@ pub struct WindowState {
 }
 
 impl Config {
+    /// Whether to import games a store only has by subscription.
+    pub fn subscription_games(&self, store: crate::stores::Store) -> bool {
+        if store == crate::stores::Store::Ea { self.ea_play } else { self.psn_plus }
+    }
+
+    /// Returns whether it changed. Stores without a subscription have nothing to set.
+    pub fn set_subscription_games(&mut self, store: crate::stores::Store, on: bool) -> bool {
+        let v = match store {
+            crate::stores::Store::Ea => &mut self.ea_play,
+            crate::stores::Store::PlayStation => &mut self.psn_plus,
+            _ => return false,
+        };
+        std::mem::replace(v, on) != on
+    }
+
     pub fn load(path: &Path) -> Config {
         let mut c: Config = std::fs::read_to_string(path)
             .ok()
