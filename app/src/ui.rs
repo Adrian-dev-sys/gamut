@@ -3114,7 +3114,9 @@ fn close_button(ui: &mut Ui, c: egui::Pos2, selected: &mut Option<i64>) {
 
 /// How bright the cover shine gets (0–1) and how long its sweep takes.
 const SHINE_STRENGTH: f32 = 0.28;
-const SHINE_SECS: f32 = 0.5;
+const SHINE_SECS: f32 = 0.32;
+/// Where the band stops along the cover's diagonal (0 = top left, 1 = bottom right).
+const SHINE_REST: f32 = 0.6;
 /// The shown part of the shine texture, and half the band's width as a share of the cover's diagonal.
 const SHINE_VIEW: f32 = 0.3;
 const SHINE_HALF: f32 = 0.35;
@@ -3132,9 +3134,9 @@ fn shine_image() -> egui::ColorImage {
     egui::ColorImage::new([N, N], px.collect())
 }
 
-/// Texture window for a sweep (0–1): the band enters past the bottom right and rests near the top left.
+/// Texture window for a sweep (0–1): the band enters past the bottom right and stops at `SHINE_REST`.
 fn shine_uv(sweep: f32) -> Rect {
-    let band = egui::lerp(1.0 + SHINE_HALF..=0.15, sweep);
+    let band = egui::lerp(1.0 + SHINE_HALF..=SHINE_REST, sweep);
     Rect::from_min_size(egui::Pos2::ZERO + egui::Vec2::splat(0.5 - SHINE_VIEW * band), egui::Vec2::splat(SHINE_VIEW))
 }
 
@@ -4028,8 +4030,8 @@ mod tests {
             assert!(at(0.0, x, y) < 5, "hidden before it starts");
         }
         assert!((0..=20).any(|i| at(i as f32 / 20.0, 0.9, 0.9) > 240));
-        assert!((0..=20).any(|i| at(i as f32 / 20.0, 0.5, 0.5) > 240));
-        assert!(at(1.0, 0.15, 0.15) > 240 && at(1.0, 0.6, 0.6) < 5, "rests near the top left");
+        assert!(at(1.0, super::SHINE_REST, super::SHINE_REST) > 240);
+        assert!((0..=20).all(|i| at(i as f32 / 20.0, 0.2, 0.2) < 5), "never reaches the top left");
     }
 
     #[test]
