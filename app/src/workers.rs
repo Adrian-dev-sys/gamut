@@ -1225,8 +1225,8 @@ fn sync_store(paths: &Paths, store: Store, tx: &Sender<Event>, quiet: bool, cfg:
         // Checked after the scan: an Epic sign-in meanwhile turns it off until its games are reviewed.
         let on = cfg.read().unwrap().stores.iter().any(|k| k == store.key());
         let mut lib = Library::open(&paths.db)?;
-        // Console games wait for the user's first review of them.
-        if !sync::consoles_reviewed(&lib, store)? {
+        // Console games wait until the user takes some from the review.
+        if !sync::consoles_wanted(&lib, store)? {
             games.retain(|g| g.platform.is_none());
         }
         let plan = sync::plan(&lib, store, &games)?;

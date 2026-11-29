@@ -72,10 +72,9 @@ fn plain_name<'a>(name: &'a str, platform: &str) -> &'a str {
     }
 }
 
-/// Whether console games were decided on once in the review; until then syncs leave them out.
-pub fn consoles_reviewed(lib: &Library, store: Store) -> Result<bool> {
-    let (links, skipped) = (lib.store_links(store.name())?, lib.store_skipped(store.name())?);
-    Ok(links.keys().chain(&skipped).any(|id| store.console_id(id)))
+/// Whether the user took any console game from the review (skipping them all isn't a yes); until then syncs leave them out.
+pub fn consoles_wanted(lib: &Library, store: Store) -> Result<bool> {
+    Ok(lib.store_links(store.name())?.keys().any(|id| store.console_id(id)))
 }
 
 /// What each store game is in the library. Games the user skipped are left out.
@@ -442,9 +441,10 @@ mod tests {
         let doubt = |id| (Match::Doubt(vec![id]), vec![]);
         assert_eq!(got, [doubt(forza), doubt(banjo), doubt(halo), (Match::New, vec![]), (Match::New, vec![forza])]);
 
-        assert!(!consoles_reviewed(&lib, Store::Xbox).unwrap());
+        lib.skip_store_game("Xbox", "CONSOLE_9").unwrap();
+        assert!(!consoles_wanted(&lib, Store::Xbox).unwrap());
         apply(&mut lib, Store::Xbox, &p[..4], |p| Some(if let Match::Doubt(v) = &p.m { Decision::Link(v[0]) } else { Decision::Import })).unwrap();
-        assert!(consoles_reviewed(&lib, Store::Xbox).unwrap());
+        assert!(consoles_wanted(&lib, Store::Xbox).unwrap());
         let links = lib.store_links("Xbox").unwrap();
         let row = |id| lib.get(id).unwrap().unwrap();
         let f = row(forza);

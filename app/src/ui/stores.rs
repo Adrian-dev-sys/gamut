@@ -63,7 +63,7 @@ pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Lib
                             Games start and install through the Epic Games Launcher.",
             Store::Xbox => "Games installed with the Xbox app or the Microsoft Store are always found. Signing in adds the PC and console games \
                             you've played and Xbox's playtime; Xbox doesn't list owned games you never started. \
-                            Syncing adds new console games only once you've imported or skipped some in Review. \
+                            Syncing adds new console games only once you've imported some in Review. \
                             Install opens a game's Microsoft Store page; Game Pass games need an active subscription.",
         }));
         if store == Store::Epic {

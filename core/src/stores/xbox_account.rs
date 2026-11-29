@@ -249,14 +249,17 @@ fn fetch(data: &Path) -> Result<Vec<Title>> {
         .body_mut()
         .read_json()?;
     let list = v["titles"].as_array().context("Xbox sent no game list")?;
+    let total = list.len();
     let mut games = games(list);
+    let console = games.iter().filter(|(_, g)| g.platform.is_some()).count();
+    log::info!("Xbox account: {total} titles, {} PC games, {console} console games", games.len() - console);
     let ids: Vec<&str> = games.iter().map(|(t, _)| t.as_str()).collect();
     let m = minutes(&x, &ids);
     games.iter_mut().for_each(|(t, g)| g.minutes = m.get(t).copied());
     Ok(games.into_iter().map(|(_, g)| g).collect())
 }
 
-/// (title id, game) of the history's games, PC ones first; apps are left out. Games on both count as PC games.
+/// (title id, game) of the history's games, PC ones first; apps are left out. Games on both count as PC games if they have a PC package.
 fn games(list: &[Value]) -> Vec<(String, Title)> {
     let mut out: Vec<(String, Title)> = list
         .iter()
@@ -344,10 +347,15 @@ mod tests {
             json!({"titleId": "2", "pfn": "B_x", "type": "Game", "name": "Halo® 3", "devices": ["XboxSeries", "XboxOne", "Xbox360"]}),
             json!({"titleId": "3", "pfn": "C_x", "type": "App", "name": "Movies", "devices": ["PC"]}),
             json!({"titleId": "4", "pfn": null, "type": "Game", "name": "Win32", "devices": ["PC"]}),
+            json!({"titleId": "6", "pfn": null, "type": "Game", "name": "Both", "devices": ["PC", "XboxOne"]}),
             json!({"titleId": "5", "pfn": "D_x", "type": "Application", "name": "TV", "devices": ["XboxOne"]}),
         ];
         let got: Vec<_> = games(&list).into_iter().map(|(_, g)| (g.id, g.name, g.platform)).collect();
-        let want = [("A_x", "Forza", None), ("CONSOLE_2", "Halo 3", Some("Microsoft Xbox 360"))];
+        let want = [
+            ("A_x", "Forza", None),
+            ("CONSOLE_2", "Halo 3", Some("Microsoft Xbox 360")),
+            ("CONSOLE_6", "Both", Some("Microsoft Xbox One")),
+        ];
         assert_eq!(got, want.map(|(i, n, p)| (i.to_string(), n.to_string(), p.map(String::from))));
         // Saved by an older version.
         assert_eq!(serde_json::from_value::<Title>(json!({"id": "A", "name": "B", "minutes": null})).unwrap().platform, None);

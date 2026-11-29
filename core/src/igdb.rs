@@ -253,6 +253,7 @@ fn platform_variants(p: &str) -> Vec<String> {
         ("nes", "nintendo entertainment system"),
         ("psp", "playstation portable"),
         ("genesis", "mega drive"),
+        ("xbox series x s", "xbox series"),
     ];
     let full = plain(p);
     if full.is_empty() {
@@ -371,6 +372,7 @@ mod tests {
         assert_eq!(id("Pokémon FireRed", Some("Nintendo Game Boy Advance")), Some(9));
         assert_eq!(id("Pocket Monsters FireRed", Some("Nintendo Game Boy Advance")), Some(9));
         assert!(platform_variants("PC (Windows)").contains(&"pc".to_string()));
+        assert!(platform_variants("Xbox Series X|S").contains(&platform_variants("Microsoft Xbox Series")[1]));
         assert!(platform_variants("Sony PSP").contains(&"playstation portable".to_string()));
         assert_eq!(search_name("Ben 10 (USA) [!]"), "Ben 10");
     }
