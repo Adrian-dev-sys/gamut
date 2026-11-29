@@ -1,4 +1,4 @@
-# Stores (GOG, Epic, Xbox, PlayStation, …)
+# Stores (GOG, Epic, Ubisoft Connect, Xbox, PlayStation, …)
 
 `core/src/stores/` (one file per store + `sync.rs`), `app/src/ui/stores.rs` (Settings → Stores, review dialog), `workers.rs` (`store_review`, `sync_store`, `watch_install`).
 
@@ -37,6 +37,15 @@ First import goes through the review dialog (Settings → Stores → Import game
 - Installed: `%ProgramData%\Epic\EpicGamesLauncher\Data\Manifests\*.item`; incomplete installs, add-ons and plugins skipped. The store id is the `AppName`.
 - Play: `com.epicgames.launcher://apps/<ns>%3A<item>%3A<app>?action=launch&silent=true`, timed by watching the install folder. Install: same link with `?action=install` (undocumented; Playnite opens `com.epicgames.launcher://store/library`, the fallback in `Store::open_uri`).
 - A failed sync (offline, expired sign-in) changes nothing; only manual actions show the error, the rest log it. A refused refresh (HTTP 400–403) adds `expired: true` to `epic.json` and keeps the token; the next refresh that works clears it.
+
+## Ubisoft Connect (`stores/ubisoft.rs`)
+- No sign-in: everything comes from the client's files, which change only when it runs. Cache: `%LOCALAPPDATA%\Ubisoft Game Launcher\cache`, else the one in the client's folder (older versions; a stale copy can stay there).
+- `configuration\configurations` (protobuf): field 1 = product (1 id, 2 install id, 3 YAML). `product` reads only the needed YAML keys, by indentation. Playnite's rules: needs `start_game`; no `third_party_platform` (Steam's copies etc.), `is_ulc` (rewards) or another product's `addons`. A name can be a key of `localizations.default`; placeholder keys without their text are never used as names.
+- That file can also list games that aren't owned (Playnite doesn't check), so the id must be in `ownership\<account>` too, the newest file there: u32 + signature, u32 + body, field 1 = owned product (1 id). If either file can't be read, the scan fails and nothing changes: never the unchecked list, or folders that could be DLC or another id (only `installed`, which polls linked games, works without them). The file's name is the account's id: never log it.
+- Store id: the product id, also in links and Playnite's `GameId`, so imported rows (`uplay://launch/<id>/0`) match exactly.
+- Installed: `HKLM\SOFTWARE\ubisoft\Launcher\Installs\<id>` (32-bit view first), `InstallDir` with forward slashes. The key can also be an owned game's install id. Skipped: folders under `steamapps`, products that aren't games, and a `uplay_install.state` that doesn't start with 0x0A (still installing, as GOG's Ubisoft plugin checks; no such file = installed). Installed games that aren't in the owned list are kept, as in Playnite.
+- Play: `uplay://launch/<id>/0`, timed by watching the install folder. Install: `uplay://install/<id>` (Playnite's link). Uninstall: the Windows uninstaller for the folder, if there is one. No playtime, achievements or DLC.
+- Tested: the owned list against one PC's real cache, and matching against a copied library. Installed games only with made-up data; Play, Install and Uninstall haven't been tried.
 
 ## Xbox / Microsoft Store (`stores/xbox.rs`)
 - Installed games (found without an account): packages under `HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages` (`PackageRootFolder`) that have a `MicrosoftGame.config`. Older UWP games without that file are found only if the account's cached list has them. The highest version of a package wins.

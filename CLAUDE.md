@@ -30,7 +30,7 @@ Long checkout paths break MSVC linking (LNK1104): set `CARGO_TARGET_DIR` to a sh
 - `docs/backups.md` – backups: DB snapshot zip + settings, art mirror, rotation, schedule, staged restore on restart; data folder storage and clearing.
 - `docs/themes.md` – theme.toml: palette, corner radius, spacing, text size, fonts, hot reload.
 - `docs/security.md` – API key encryption (DPAPI), download checks, link/launch trust.
-- `docs/stores.md` – store imports (GOG, Epic, Xbox, PlayStation, …): links table, matching/review, install button, sync, per-store notes.
+- `docs/stores.md` – store imports (GOG, Epic, Ubisoft Connect, Xbox, PlayStation, …): links table, matching/review, install button, sync, per-store notes.
 - `docs/dlc.md` – DLC tab: owned DLC from Steam's, GOG Galaxy's, Epic's, Xbox's and PlayStation's data.
 - `docs/collections.md` – Collections tab: hand-filled and dynamic (filter) collections, storage, tiles.
 - `docs/scanners.md` – folder scanners: finding game folders/collections, main exe guess, name cleanup, review and import.

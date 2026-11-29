@@ -5,6 +5,7 @@ pub mod epic;
 pub mod gog;
 pub mod playstation;
 pub mod sync;
+pub mod ubisoft;
 pub mod xbox;
 pub mod xbox_account;
 
@@ -46,10 +47,11 @@ pub enum Store {
     Epic,
     Xbox,
     PlayStation,
+    Ubisoft,
 }
 
 impl Store {
-    pub const ALL: [Store; 4] = [Store::Gog, Store::Epic, Store::Xbox, Store::PlayStation];
+    pub const ALL: [Store; 5] = [Store::Gog, Store::Epic, Store::Ubisoft, Store::Xbox, Store::PlayStation];
 
     /// Also Playnite's source name, so imported rows already carry it.
     pub fn name(self) -> &'static str {
@@ -58,6 +60,7 @@ impl Store {
             Store::Epic => "Epic",
             Store::Xbox => "Xbox",
             Store::PlayStation => "PlayStation",
+            Store::Ubisoft => "Ubisoft Connect",
         }
     }
 
@@ -67,6 +70,7 @@ impl Store {
             Store::Epic => "epic",
             Store::Xbox => "xbox",
             Store::PlayStation => "playstation",
+            Store::Ubisoft => "ubisoft",
         }
     }
 
@@ -85,13 +89,14 @@ impl Store {
             Store::Epic => epic::scan(data),
             Store::Xbox => xbox::scan(data),
             Store::PlayStation => playstation::scan(data),
+            Store::Ubisoft => ubisoft::scan(),
         }
     }
 
     /// The signed-in account (read from its file, not checked online).
     pub fn account(self, data: &std::path::Path) -> Option<Account> {
         match self {
-            Store::Gog => None,
+            Store::Gog | Store::Ubisoft => None,
             Store::Epic => epic::account(data),
             Store::Xbox => xbox_account::account(data),
             Store::PlayStation => playstation::account(data),
@@ -115,6 +120,7 @@ impl Store {
             Store::Epic => epic::installed(),
             Store::Xbox => xbox::installed(&xbox_account::cached(data)),
             Store::PlayStation => Vec::new(),
+            Store::Ubisoft => ubisoft::installed(),
         }
     }
 
@@ -131,6 +137,7 @@ impl Store {
             Store::Xbox => format!("ms-windows-store://pdp/?PFN={id}"),
             // Never saved: console games have no launch.
             Store::PlayStation => "https://library.playstation.com/".into(),
+            Store::Ubisoft => ubisoft::install_link(id),
         }
     }
 
@@ -147,6 +154,7 @@ impl Store {
             // Playnite: com.epicgames.launcher://apps/<ns>%3A<item>%3A<AppName>?action=launch
             Store::Epic if l.contains("com.epicgames.launcher://apps/") => format!("%3a{}?", id.to_lowercase()),
             Store::Epic | Store::PlayStation => return false,
+            Store::Ubisoft => return ubisoft::launches(id, &l),
             Store::Xbox => format!("appsfolder\\{}!", id.to_lowercase()),
         };
         if self == Store::Xbox {

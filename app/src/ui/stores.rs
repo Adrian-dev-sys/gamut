@@ -63,6 +63,8 @@ pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Lib
                            Games that aren't installed get Install, which opens them in GOG Galaxy.",
             Store::Epic => "Installed games are always found. Signing in adds the games you own and Epic's playtime. \
                             Games start and install through the Epic Games Launcher.",
+            Store::Ubisoft => "Owned games come from Ubisoft Connect's list on this PC, which changes only when you open it; no sign-in needed here. \
+                               Copies bought on other stores, such as Steam, are left out. Games start and install through Ubisoft Connect.",
             Store::Xbox => "Games installed with the Xbox app or the Microsoft Store are always found. Signing in adds the PC and console games \
                             you've played and Xbox's playtime; Xbox doesn't list owned games you never started. \
                             Syncing adds new console games only once you've imported some in Review. \
