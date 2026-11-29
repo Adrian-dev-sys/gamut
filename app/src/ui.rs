@@ -3113,7 +3113,7 @@ fn close_button(ui: &mut Ui, c: egui::Pos2, selected: &mut Option<i64>) {
 }
 
 /// How bright the cover shine gets (0–1) and how long its sweep takes.
-const SHINE_STRENGTH: f32 = 0.28;
+const SHINE_STRENGTH: f32 = 0.18;
 const SHINE_SECS: f32 = 0.45;
 /// Where the band stops along the cover's diagonal (0 = top left, 1 = bottom right).
 const SHINE_REST: f32 = 0.85;
