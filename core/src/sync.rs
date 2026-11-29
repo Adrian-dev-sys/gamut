@@ -163,7 +163,7 @@ fn console(g: &Game) -> bool {
 }
 
 /// Year from "YYYY-MM-DD", "DD/MM/YYYY" or Steam's "9 Jun, 2009".
-fn release_year(d: &str) -> Option<i32> {
+pub fn release_year(d: &str) -> Option<i32> {
     d.split(|c: char| !c.is_ascii_digit()).filter(|p| p.len() == 4).find_map(|p| p.parse().ok())
 }
 

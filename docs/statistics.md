@@ -1,7 +1,8 @@
 # Statistics
 
-Statistics tab (`app/src/stats_tab.rs`), next to Library and Achievements. Everything is computed on open and
-reread (at most every 5 s) when the library, a game or achievements change.
+Statistics tab (`app/src/stats_tab.rs`), next to Library and Achievements. Everything is computed on open,
+when the period changes, and again (at most every 5 s) when the library, a game or achievements change; drawing only reads the results.
+Hidden games don't count.
 
 ## Data
 - `sessions(game_id, start, minutes, kind)` in the library DB, deleted with the game.
@@ -21,11 +22,29 @@ reread (at most every 5 s) when the library, a game or achievements change.
   when session logging did.
 - Days and months are local time (`gamut_core::utc_offset`, today's offset for all dates).
 
-## Charts
-- Single-hue (accent) columns and bars, quiet grid, a tooltip on every bar (value + top 3 games).
-- Playtime and achievements: 30 days / 12 months / years. Most played: all time or last 30 days (rows open the game).
-- Playtime by platform (Steam games as "Steam") and genre, completion status, weekday, games added per month.
-- Tiles: total playtime, games played, never played, this month, play streak (days in a row with a session).
+## Views
+- **Overview** (all time): total playtime, games played, median/average per played game, this month, play streak; most played
+  (covers, then the next 10 on the same scale), playtime by platform and genre, completion status, games by playtime.
+  Last month is shown only if it was recorded from its first day. The current streak keeps counting until today ends.
+- **Activity**: one period (30 days / 12 months / all years, 20 at most) for its tiles, playtime, achievements, most played and
+  weekday × hour (sessions are split over the hours they cover). The day-by-day calendar always shows the last year.
+- **Your games**: installed count and size (known sizes only), best rated not played yet, stores, biggest games, release years
+  (40 at most, older ones share the first bar), playtime by series, games added per month.
+
+## Counting
+- Display only; the library isn't changed. `genre()` joins names that Steam and IGDB write differently; a genre counts once per game.
+- Platform is the first one listed; Steam games without one count as PC (Windows). Stores come from `health::store`.
+- Best rated (`best_unplayed`): no playtime, a status of none / Not Played / Plan to Play, and both scores (one alone is often a
+  few votes). Titles played on another platform are left out and copies shown once, both by `loose_key`.
+- Left out: developers (several names for the same one), user scores and HowLongToBeat totals (few games have them), and what the
+  Achievements tab shows.
+
+## Look
+- `theme::card` (title strip, edge, shadow), raised tiles (`CARD_HI`), sunken tracks and empty cells (`theme::well`). Text follows
+  the theme's body size. Two cards side by side get the same height (measured in the last frame); narrow windows stack them.
+- One hue (accent). Heatmap steps split the non-zero values into four groups, so one huge day doesn't hide the rest.
+  Every bar and cell has a tooltip; rows and covers of games open them.
+- Covers use the Achievements tab's small-cover cache at `COVER_W`; its width is set while each tab is shown.
 
 ## Game page
 - Sessions tab (`app/src/sessions_view.rs`, `Library::game_sessions`): tiles (count, recorded, average, longest, last 30 days)

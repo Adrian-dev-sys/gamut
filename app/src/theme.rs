@@ -274,15 +274,54 @@ pub fn hint(t: &str) -> RichText {
     RichText::new(t).size(12.5).color(TEXT_DIM())
 }
 
+/// The theme's body text size.
+pub fn body() -> f32 {
+    f32::from_bits(BODY.load(Ordering::Relaxed))
+}
+
+/// Edge of raised boxes: clearer than BORDER, which nearly disappears on cards.
+pub fn edge() -> Color32 {
+    BORDER().lerp_to_gamma(TEXT_DIM(), 0.3)
+}
+
+/// Sunken areas inside cards, such as bar tracks and empty heatmap cells.
+pub fn well() -> Color32 {
+    CARD().lerp_to_gamma(BG(), 0.75)
+}
+
+pub fn card_shadow() -> Shadow {
+    Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha(130) }
+}
+
+/// A raised box with a title strip on top.
+pub fn card<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let frame = egui::Frame::new().fill(CARD()).stroke(Stroke::new(1.0, edge())).corner_radius(10).shadow(card_shadow());
+    let content = |ui: &mut egui::Ui| {
+        let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing, egui::Vec2::ZERO);
+        let top = CornerRadius { nw: 9, ne: 9, sw: 0, se: 0 };
+        egui::Frame::new().fill(CARD_HI()).corner_radius(top).inner_margin(Margin::symmetric(18, 10)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(title).font(bold(body() + 3.0)).color(TEXT()));
+        });
+        let inner = egui::Frame::new().inner_margin(Margin::symmetric(18, 14)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing = spacing;
+            add(ui)
+        });
+        inner.inner
+    };
+    frame.show(ui, content).inner
+}
+
 /// Longer explanations, such as in Settings: body size, with room between the lines.
 pub fn note(t: &str) -> RichText {
-    let size = f32::from_bits(BODY.load(Ordering::Relaxed));
+    let size = body();
     RichText::new(t).size(size).line_height(Some((size * 1.45).round())).color(TEXT_DIM())
 }
 
 /// A title for part of a page, such as in Settings.
 pub fn heading(ui: &mut egui::Ui, title: &str) {
-    let size = f32::from_bits(BODY.load(Ordering::Relaxed)) + 3.0;
+    let size = body() + 3.0;
     ui.add_space(8.0);
     ui.label(RichText::new(title).font(bold(size)).color(TEXT()));
     ui.add_space(2.0);

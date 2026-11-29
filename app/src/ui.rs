@@ -546,6 +546,9 @@ impl GamutApp {
         if let Some(h) = self.health.as_mut() {
             h.stale = true;
         }
+        if let Some(st) = self.stats_tab.as_mut() {
+            st.dirty = true;
+        }
     }
 
     fn reload_one(&mut self, id: i64) {
@@ -557,6 +560,9 @@ impl GamutApp {
             }
             self.view_key = None;
             self.coll_stats = None;
+        }
+        if let Some(st) = self.stats_tab.as_mut() {
+            st.dirty = true;
         }
         self.thumbs.invalidate(id);
         self.small_thumbs.invalidate(id);
@@ -832,7 +838,7 @@ impl GamutApp {
                 (self.ach_tab, self.stats_tab, self.shots_tab, self.coll_tab) = (Some(crate::ach_tab::Overview::load(&self.lib, now)), None, false, false);
             }
             if tab(ui, self.stats_tab.is_some(), "Statistics") && self.stats_tab.is_none() {
-                (self.ach_tab, self.stats_tab, self.shots_tab, self.coll_tab) = (None, Some(crate::stats_tab::Stats::load(&self.lib, now)), false, false);
+                (self.ach_tab, self.stats_tab, self.shots_tab, self.coll_tab) = (None, Some(crate::stats_tab::Stats::load(&self.lib, &self.games, now)), false, false);
             }
             if tab(ui, self.shots_tab, "Screenshots") {
                 (self.ach_tab, self.stats_tab, self.shots_tab, self.coll_tab) = (None, None, true, false);
@@ -1067,7 +1073,7 @@ impl GamutApp {
                     match (i + d) % 5 {
                         1 => self.coll_tab = true,
                         2 => self.ach_tab = Some(crate::ach_tab::Overview::load(&self.lib, now)),
-                        3 => self.stats_tab = Some(crate::stats_tab::Stats::load(&self.lib, now)),
+                        3 => self.stats_tab = Some(crate::stats_tab::Stats::load(&self.lib, &self.games, now)),
                         4 => self.shots_tab = true,
                         _ => {}
                     }
@@ -3609,7 +3615,7 @@ impl eframe::App for GamutApp {
         if let Some(st) = self.stats_tab.as_mut().filter(|s| s.dirty) {
             let now = ctx.input(|i| i.time);
             if now - st.loaded > 5.0 {
-                st.refresh(&self.lib, now);
+                st.refresh(&self.lib, &self.games, now);
             } else {
                 ctx.request_repaint_after(std::time::Duration::from_secs(5));
             }
@@ -3683,7 +3689,7 @@ impl eframe::App for GamutApp {
                         let busy = !self.workers.ach_busy.lock().unwrap().is_empty();
                         crate::ach_tab::show(ui, ov, &self.games, &mut self.small_thumbs, busy)
                     }
-                    (_, Some(st)) => crate::stats_tab::show(ui, st, &self.games),
+                    (_, Some(st)) => crate::stats_tab::show(ui, st, &self.games, &mut self.small_thumbs),
                     _ if self.coll_tab => {
                         self.collections_home(ui);
                         None

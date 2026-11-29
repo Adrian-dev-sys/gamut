@@ -45,7 +45,7 @@
 - [x] Playtime for custom games (tracked while the launched process runs)
 - [x] Per-game play sessions tab; play count; editable playtime/play count
 - [x] Track the real game process when a custom entry starts a launcher that exits immediately (follow child processes / watch the install folder)
-- [x] **Statistics** – total/recent playtime, most played, per-platform and per-genre breakdowns, completion status
+- [x] **Statistics** – total/recent playtime, most played, per-platform and per-genre breakdowns, completion status, activity heatmaps, release years, stores, best rated unplayed
 
 ## Integrations (later, once the core UI and basics are solid)
 - [x] **Special K** – optionally inject Special K automatically when launching a game (like Playnite's Special K Helper), with per-game on/off
