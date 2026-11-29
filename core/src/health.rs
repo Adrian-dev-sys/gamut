@@ -158,15 +158,10 @@ pub fn check_with(games: &[Game], s: &Settings, exists: impl Fn(&Path) -> bool) 
     }
     for ((plat, name), gs) in groups.into_iter().filter(|(_, gs)| gs.len() > 1) {
         // Bought on several stores (Steam + GOG) isn't a problem (see `several_stores`); a store copy plus a scanned exe isn't.
-        // Neither is an emulator's copy next to a store's (a ROM of a game also owned on the console).
         // Each Steam appid is its own product (GTA III 12100 and 12230); Steam re-adds removed ones every scan.
         let stores: Vec<String> = gs
             .iter()
-            .map(|g| match store(g) {
-                _ if g.source == Source::Steam => format!("steam:{}", g.source_id),
-                "" if g.emulator().is_some() => "emulator".into(),
-                s => s.to_lowercase(),
-            })
+            .map(|g| if g.source == Source::Steam { format!("steam:{}", g.source_id) } else { store(g).to_lowercase() })
             .collect();
         if stores.iter().all(|x| !x.is_empty()) && stores.iter().enumerate().all(|(i, x)| !stores[..i].contains(x)) {
             continue;
@@ -466,7 +461,7 @@ mod tests {
         let got = check_with(&[mc.clone(), scanned], &Settings::default(), |_| true);
         assert_eq!((got.len(), &got[0].ids, store(&mc)), (1, &vec![9, 10], "Xbox"));
         assert!(!is_inside(r"D:\Games2\x.exe", r"D:\Games") && !is_inside(r"D:\x.exe", r"D:\"));
-        // A ROM and the console copy are different copies; two ROMs, or an entry that's neither, aren't.
+        // A ROM next to the console copy: `sync::take_over` can merge them from here.
         let x360 = |id, exe: Option<&str>, store: Option<&str>| {
             let mut g = game(id, "Forza 2", "Microsoft Xbox 360", exe, exe.map(|_| r#""D:\f.xex""#));
             (g.installed, g.store) = (exe.is_some(), store.map(Into::into));
@@ -475,9 +470,7 @@ mod tests {
         let (rom, owned) = (x360(20, Some(r"D:\Xenia\xenia_canary.exe"), None), x360(21, None, Some("Xbox")));
         assert_eq!((rom.emulator().as_deref(), owned.emulator()), (Some("Xenia"), None));
         let dups = |v: &[Game]| check_with(v, &Settings::default(), |_| true).iter().filter(|i| i.problem == Problem::Duplicate).count();
-        assert_eq!(dups(&[rom.clone(), owned.clone()]), 0);
-        assert_eq!(dups(&[rom.clone(), x360(22, Some(r"D:\Xenia\xenia.exe"), None)]), 1);
-        assert_eq!(dups(&[owned, x360(23, None, None)]), 1);
+        assert_eq!(dups(&[rom, owned]), 1);
         let named = |exe: &str| game(24, "x", "Sony PlayStation 2", Some(exe), Some("-x")).emulator();
         assert_eq!(named(r"D:\PCSX2\pcsx2-qt.exe").as_deref(), Some("PCSX2"));
         assert_eq!(named("D:/Cemu Reshade.exe").as_deref(), Some("Cemu"));
