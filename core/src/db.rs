@@ -21,7 +21,8 @@ const COLS: &str = "id, source, source_id, name, installed, install_dir, exe, ar
 pub struct StoreAch {
     pub game: i64,
     pub store: crate::stores::Store,
-    pub store_id: String,
+    /// Its ids there: usually one, more for several editions or regions.
+    pub store_ids: Vec<String>,
     pub stamp: Option<String>,
 }
 
@@ -866,7 +867,7 @@ impl Library {
     }
 
     /// Games whose achievements come from a store (all, or only `id`): linked ones without a RetroAchievements match.
-    /// One link each, the game's own store first.
+    /// One store each: the game's own one if it's linked to several.
     pub fn store_achievement_games(&self, id: Option<i64>) -> Result<Vec<StoreAch>> {
         let mut st = self.conn.prepare_cached(
             "SELECT g.id, l.store, l.store_id, s.stamp FROM store_links l JOIN games g ON g.id = l.game_id
@@ -880,8 +881,10 @@ impl Library {
         for r in rows {
             let (game, store, store_id, stamp) = r?;
             let Some(store) = crate::stores::Store::from_name(&store) else { continue };
-            if out.last().is_none_or(|l| l.game != game) {
-                out.push(StoreAch { game, store, store_id, stamp });
+            match out.last_mut().filter(|l| l.game == game) {
+                Some(l) if l.store == store => l.store_ids.push(store_id),
+                Some(_) => {}
+                None => out.push(StoreAch { game, store, store_ids: vec![store_id], stamp }),
             }
         }
         Ok(out)
@@ -1532,12 +1535,13 @@ world"));
             id
         };
         let (a, b, epic) = (add("A"), add("B"), add("Epic"));
-        for (store, id, g) in [("Xbox", "x", a), ("GOG", "1", a), ("PlayStation", "CUSA1", b), ("Epic", "e", epic)] {
+        for (store, id, g) in [("Xbox", "x", a), ("GOG", "1", a), ("PlayStation", "CUSA2", b), ("PlayStation", "CUSA1", b), ("Epic", "e", epic)] {
             lib.link_store(store, id, g).unwrap();
         }
         assert_eq!(lib.achievements_due(false, true).unwrap().map(|g| g.id), Some(epic));
         let got = lib.store_achievement_games(None).unwrap();
         assert_eq!(got.iter().map(|s| (s.game, s.store)).collect::<Vec<_>>(), [(a, Store::Gog), (b, Store::PlayStation)]);
+        assert_eq!((got[0].store_ids.as_slice(), got[1].store_ids.as_slice()), (&["1".to_string()][..], &["CUSA1".into(), "CUSA2".into()][..]));
 
         let list = || Fetched::List { items: vec![Achievement { key: "k".into(), trophy: "gold".into(), ..Default::default() }], full: true };
         lib.save_achievements(b, &list()).unwrap();

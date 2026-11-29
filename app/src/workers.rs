@@ -726,7 +726,7 @@ impl Workers {
     /// Its own thread, so a store that fails never holds up Steam or RetroAchievements.
     fn spawn_store_achievements(&self, rx: Receiver<i64>) {
         use crossbeam_channel::RecvTimeoutError;
-        use gamut_core::stores::achievements::{access, Access};
+        use gamut_core::stores::achievements::{access, trouble, Access, Trouble};
         let (root, db, tx, ctx) = (self.paths.root.clone(), self.paths.db.clone(), self.tx.clone(), self.ctx.clone());
         let (busy, local) = (self.ach_busy.clone(), self.local_ach.clone());
         std::thread::spawn(move || {
@@ -739,10 +739,12 @@ impl Workers {
                 v.retain(|g| !local.contains_key(&g.game) && ready(g.store));
                 v
             };
-            let links = |lib: &Library| games(lib).into_iter().map(|g| (g.game, g.store_id)).collect::<Vec<_>>();
+            let links = |lib: &Library| games(lib).into_iter().map(|g| (g.game, g.store_ids)).collect::<Vec<_>>();
             let mut readers = StoreReaders::default();
             let mut queue = std::collections::VecDeque::new();
             let mut seen = Vec::new();
+            // Games that failed go last, so they can't keep others from being read.
+            let mut bad = HashSet::new();
             let mut failed = [0; Store::ALL.len()];
             let mut pass_at = Instant::now() + Duration::from_secs(45);
             loop {
@@ -757,7 +759,7 @@ impl Workers {
                     Ok(id) => (id, None),
                     Err(RecvTimeoutError::Disconnected) => return,
                     Err(RecvTimeoutError::Timeout) => match queue.pop_front() {
-                        Some((id, store_id, stamp)) => (id, Some((store_id, stamp))),
+                        Some((id, ids, stamps)) => (id, Some((ids, stamps))),
                         None => {
                             pass_at = Instant::now() + Duration::from_secs(6 * 3600);
                             seen = links(&lib);
@@ -768,33 +770,39 @@ impl Workers {
                                 if mine.is_empty() {
                                     continue;
                                 }
-                                let ids: Vec<String> = mine.iter().map(|g| g.store_id.clone()).collect();
+                                let ids: Vec<String> = mine.iter().flat_map(|g| g.store_ids.clone()).collect();
                                 match readers.get(store, &root, Duration::ZERO).and_then(|r| r.stamps(&ids)) {
-                                    Ok(mut stamps) => {
-                                        let found = stamps.len();
-                                        let before = queue.len();
-                                        queue.extend(mine.iter().filter_map(|g| {
-                                            let stamp = full_stamp(g, &stamps.remove(&g.store_id)?);
-                                            (g.stamp.as_ref() != Some(&stamp)).then(|| (g.game, g.store_id.clone(), stamp))
-                                        }));
+                                    Ok(stamps) => {
+                                        let (mut found, before) = (0, queue.len());
+                                        for g in &mine {
+                                            let own = own_stamps(g, &stamps);
+                                            found += usize::from(!own.is_empty());
+                                            if !own.is_empty() && g.stamp.as_ref() != Some(&full_stamp(g, &own)) {
+                                                queue.push_back((g.game, g.store_ids.clone(), own));
+                                            }
+                                        }
                                         let n = queue.len() - before;
-                                        log::info!("{} achievements: {} games, {found} known to the store, {n} to read", store.name(), ids.len());
+                                        log::info!("{} achievements: {} games, {found} known to the store, {n} to read", store.name(), mine.len());
                                     }
                                     Err(e) => {
                                         log::warn!("{} achievements not checked: {e:#}", store.name());
                                         readers.forget(store);
                                         sign_in_expired(store, &root, &tx, false);
-                                        pass_at = pass_at.min(Instant::now() + RETRY);
+                                        if trouble(&e) == Trouble::Offline {
+                                            pass_at = pass_at.min(Instant::now() + RETRY);
+                                        }
                                     }
                                 }
                             }
+                            queue.make_contiguous().sort_by_key(|q| bad.contains(&q.0));
+                            bad.clear();
                             continue;
                         }
                     },
                 };
                 // The links or sign-ins may have changed since it was asked for or queued.
                 let Some(g) = lib.store_achievement_games(Some(id)).ok().and_then(|mut v| v.pop()) else { continue };
-                if queued.as_ref().is_some_and(|(sid, _)| *sid != g.store_id) {
+                if queued.as_ref().is_some_and(|(ids, _)| *ids != g.store_ids) {
                     continue;
                 }
                 let asked = queued.is_none();
@@ -808,18 +816,32 @@ impl Workers {
                         Ok(()) => *n = 0,
                         Err(e) => {
                             log::warn!("{} achievements of game {id} failed: {e:#}", g.store.name());
-                            readers.forget(g.store);
-                            sign_in_expired(g.store, &root, &tx, false);
+                            let t = trouble(&e);
+                            *n = if t == Trouble::Maybe { *n + 1 } else { 0 };
+                            // No session left means it couldn't be opened.
+                            let stop = !readers.has(g.store) || matches!(t, Trouble::Offline | Trouble::Store) || *n >= 5;
+                            if stop {
+                                readers.forget(g.store);
+                                sign_in_expired(g.store, &root, &tx, false);
+                            }
                             // Only for the page that asked: the next pass tries the others again.
                             if asked && ready(g.store) {
                                 let _ = lib.save_achievement_error(id, &format!("{e:#}"));
                             } else if !asked {
-                                *n += 1;
-                                if *n >= 3 {
-                                    log::warn!("{} achievements paused after 3 failures in a row", g.store.name());
-                                    let stop: HashSet<i64> = games(&lib).into_iter().filter(|x| x.store == g.store).map(|x| x.game).collect();
-                                    queue.retain(|q| !stop.contains(&q.0));
-                                    pass_at = pass_at.min(Instant::now() + RETRY);
+                                bad.insert(id);
+                                if stop {
+                                    log::warn!("{} achievements stopped until the next check", g.store.name());
+                                    let theirs: HashSet<i64> = lib
+                                        .store_achievement_games(None)
+                                        .unwrap_or_default()
+                                        .into_iter()
+                                        .filter(|x| x.store == g.store)
+                                        .map(|x| x.game)
+                                        .collect();
+                                    queue.retain(|q| !theirs.contains(&q.0));
+                                    if t == Trouble::Offline {
+                                        pass_at = pass_at.min(Instant::now() + RETRY);
+                                    }
                                 }
                             }
                         }
@@ -1101,10 +1123,15 @@ impl StoreReaders {
     fn get(&mut self, store: Store, root: &std::path::Path, age: Duration) -> anyhow::Result<&gamut_core::stores::achievements::Reader> {
         let name = account_name(store, root);
         if self.0.get(store.key()).is_none_or(|r| r.0.elapsed() >= age || r.1 != name) {
+            self.forget(store);
             let r = gamut_core::stores::achievements::Reader::open(store, root)?;
             self.0.insert(store.key(), (Instant::now(), name, r));
         }
         Ok(&self.0[store.key()].2)
+    }
+
+    fn has(&self, store: Store) -> bool {
+        self.0.contains_key(store.key())
     }
 
     fn forget(&mut self, store: Store) {
@@ -1116,39 +1143,49 @@ fn account_name(store: Store, root: &std::path::Path) -> Option<String> {
     store.account(root).map(|a| a.name)
 }
 
-/// The store's stamp with the store game it's for, so a game linked to another one is read again.
-fn full_stamp(g: &gamut_core::db::StoreAch, stamp: &str) -> String {
-    format!("{}:{} {stamp}", g.store.key(), g.store_id)
+/// The game's (id, stamp) pairs, for its ids the store knows something about.
+fn own_stamps(g: &gamut_core::db::StoreAch, all: &HashMap<String, String>) -> Vec<(String, String)> {
+    g.store_ids.iter().filter_map(|id| Some((id.clone(), all.get(id)?.clone()))).collect()
 }
 
-/// `stamp`: from the pass that queued the game, else it's asked for. It's always older than the list, so changes in between are read again.
+/// Starts with the store games it's for, so a game linked to others is read again.
+fn full_stamp(g: &gamut_core::db::StoreAch, own: &[(String, String)]) -> String {
+    let stamps: Vec<String> = own.iter().map(|(id, s)| format!("{id}={s}")).collect();
+    format!("{}:{} {}", g.store.key(), g.store_ids.join(","), stamps.join("|"))
+}
+
+/// `own`: from the pass that queued the game, else asked for. Stamps are always older than the list, so changes in between are read again.
 fn fetch_store_achievements(
     lib: &mut Library,
     g: &gamut_core::db::StoreAch,
-    stamp: Option<String>,
+    own: Option<Vec<(String, String)>>,
     readers: &mut StoreReaders,
     root: &std::path::Path,
 ) -> anyhow::Result<()> {
     // Galaxy's database is local: a page asks for what it has now.
-    let age = if stamp.is_none() && g.store == Store::Gog { Duration::ZERO } else { Duration::from_secs(600) };
+    let age = if own.is_none() && g.store == Store::Gog { Duration::ZERO } else { Duration::from_secs(600) };
     let name = account_name(g.store, root);
     let r = readers.get(g.store, root, age)?;
-    let stamp = match stamp {
-        Some(s) => Some(s),
-        None => r.stamps(std::slice::from_ref(&g.store_id))?.get(&g.store_id).map(|s| full_stamp(g, s)),
+    let own = match own {
+        Some(o) => o,
+        None => own_stamps(g, &r.stamps(&g.store_ids)?),
     };
-    let f = r.fetch(&g.store_id)?;
+    let f = if own.is_empty() {
+        r.fetch(&g.store_ids[0])?
+    } else {
+        gamut_core::stores::achievements::best(own.iter().map(|(id, _)| r.fetch(id)).collect::<anyhow::Result<_>>()?)
+    };
     if account_name(g.store, root) != name {
         anyhow::bail!("the {} account changed meanwhile", g.store.name());
     }
     // This store had a list for this game before: more likely a bad answer.
-    let had = g.stamp.as_ref().is_some_and(|s| s.starts_with(&full_stamp(g, ""))) && !lib.achievements(g.game)?.is_empty();
+    let had = g.stamp.as_ref().is_some_and(|s| s.starts_with(&full_stamp(g, &[]))) && !lib.achievements(g.game)?.is_empty();
     if had && matches!(f, achievements::Fetched::None) {
         anyhow::bail!("{} sent an empty list", g.store.name());
     }
     lib.save_achievements(g.game, &f)?;
-    if let Some(s) = stamp {
-        lib.set_achievement_stamp(g.game, &s)?;
+    if !own.is_empty() {
+        lib.set_achievement_stamp(g.game, &full_stamp(g, &own))?;
     }
     Ok(())
 }

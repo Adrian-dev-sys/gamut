@@ -2,7 +2,7 @@
 //! The user signs in in their own browser and pastes the NPSSO token Sony shows there. It's only used to get
 //! Gamut's own refresh token, kept DPAPI-encrypted in `<data>\playstation.json`, and never saved.
 use super::{Account, StoreGame};
-use super::achievements::unlocked_at;
+use super::achievements::{trouble, unlocked_at, HttpError, Trouble};
 use crate::achievements::{Achievement, Fetched};
 use crate::http::{agent, encode, throttle};
 use anyhow::{bail, Context, Result};
@@ -135,10 +135,11 @@ fn code_from(to: &str) -> Result<String, Option<anyhow::Error>> {
 }
 
 fn status_error(status: u16) -> anyhow::Error {
-    match status {
-        429 => anyhow::anyhow!("Sony is getting too many requests, try again later (HTTP 429)"),
-        s => anyhow::anyhow!("Sony answered HTTP {s}"),
-    }
+    let text = match status {
+        429 => "Sony is getting too many requests, try again later (HTTP 429)".into(),
+        s => format!("Sony answered HTTP {s}"),
+    };
+    HttpError(status, text).into()
 }
 
 /// (access, refresh) tokens; None when Sony says the code or refresh token is no longer valid.
@@ -201,6 +202,8 @@ fn get(url: &str, access: &str) -> Result<Value> {
 /// A session for reading trophies.
 pub struct Trophies {
     access: String,
+    /// Sets `stamps` read, for the `fetch` that follows.
+    known: Mutex<HashMap<String, Vec<Set>>>,
 }
 
 const TROPHY_URL: &str = "https://m.np.playstation.com/api/trophy/v1";
@@ -215,30 +218,32 @@ struct Set {
 
 impl Trophies {
     pub fn open(data: &Path) -> Result<Self> {
-        Ok(Trophies { access: session(data)? })
+        Ok(Trophies { access: session(data)?, known: Default::default() })
     }
 
-    /// Stamps of the PS4 and PS5 titles that have trophies. Some failed requests only lose their own games.
+    /// Stamps of the PS4 and PS5 titles that have trophies. Titles Sony refuses only lose themselves.
     pub fn stamps(&self, ids: &[String]) -> Result<HashMap<String, String>> {
         let ids: Vec<&str> = ids.iter().map(String::as_str).filter(|i| i.starts_with("CUSA") || i.starts_with("PPSA")).collect();
-        let (mut out, mut failed) = (HashMap::new(), 0);
+        let mut known = HashMap::new();
         for part in ids.chunks(5) {
             match self.sets(part) {
-                Ok(m) => {
-                    failed = 0;
-                    for (id, sets) in m.into_iter().filter(|(_, s)| !s.is_empty()) {
-                        out.insert(id, sets.into_iter().map(|s| s.stamp).collect::<Vec<_>>().join(";"));
+                Ok(m) => known.extend(m),
+                Err(e) if trouble(&e) != Trouble::Game => return Err(e),
+                // One bad title can fail all five.
+                Err(_) => {
+                    for id in part {
+                        match self.sets(&[id]) {
+                            Ok(m) => known.extend(m),
+                            Err(e) if trouble(&e) != Trouble::Game => return Err(e),
+                            Err(e) => log::warn!("PlayStation trophy sets of {id} not read: {e:#}"),
+                        }
                     }
-                }
-                Err(e) => {
-                    failed += 1;
-                    if failed >= 3 {
-                        return Err(e);
-                    }
-                    log::warn!("PlayStation trophy sets not read for {} games: {e:#}", part.len());
                 }
             }
         }
+        let stamp = |sets: &[Set]| sets.iter().map(|s| s.stamp.as_str()).collect::<Vec<_>>().join(";");
+        let out = known.iter().filter(|(_, s)| !s.is_empty()).map(|(id, s)| (id.clone(), stamp(s))).collect();
+        self.known.lock().unwrap_or_else(|e| e.into_inner()).extend(known);
         Ok(out)
     }
 
@@ -248,7 +253,11 @@ impl Trophies {
     }
 
     pub fn fetch(&self, id: &str) -> Result<Fetched> {
-        let sets = self.sets(&[id])?.remove(id).context("Sony doesn't list this title's trophies")?;
+        let known = self.known.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        let sets = match known {
+            Some(s) => s,
+            None => self.sets(&[id])?.remove(id).context("Sony doesn't list this title's trophies")?,
+        };
         let mut items = Vec::new();
         for s in sets {
             let path = format!("npCommunicationIds/{}/trophyGroups/all/trophies?npServiceName={}", s.id, s.service);

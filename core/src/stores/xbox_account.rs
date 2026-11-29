@@ -1,6 +1,6 @@
 //! Xbox account: PC and console games it has played (Xbox has no list of owned ones) and their playtime, like Playnite's plugin.
 //! The sign-in window (app/src/signin.rs) gets the code; `<data>\xbox.json` keeps the refresh token, DPAPI-encrypted.
-use super::achievements::unlocked_at;
+use super::achievements::{unlocked_at, HttpError};
 use super::Account;
 use crate::achievements::{Achievement, Fetched};
 use crate::http::{agent, encode, throttle};
@@ -397,8 +397,8 @@ impl Achievements {
             let v: Value = match r.status().as_u16() {
                 200 => r.body_mut().read_json().context("reading Xbox's answer")?,
                 404 => return Ok(None),
-                429 => bail!("Xbox is getting too many requests, try again later (HTTP 429)"),
-                s => bail!("Xbox answered HTTP {s}"),
+                429 => return Err(HttpError(429, "Xbox is getting too many requests, try again later (HTTP 429)".into()).into()),
+                s => return Err(HttpError(s, format!("Xbox answered HTTP {s}")).into()),
             };
             out.extend(v["achievements"].as_array().context("Xbox sent no achievement list")?.iter().cloned());
             match v["pagingInfo"]["continuationToken"].as_str() {

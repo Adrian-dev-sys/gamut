@@ -62,6 +62,60 @@ impl Reader {
     }
 }
 
+/// A store's HTTP error, with its message.
+#[derive(Debug)]
+pub struct HttpError(pub u16, pub String);
+
+impl std::fmt::Display for HttpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.1)
+    }
+}
+
+impl std::error::Error for HttpError {}
+
+/// What a failed read says about the store's other games.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trouble {
+    /// No connection.
+    Offline,
+    /// They'd fail too: the session isn't valid, or too many requests.
+    Store,
+    /// Unclear (HTTP 403 and 5xx): they'd fail too if it keeps happening.
+    Maybe,
+    /// Only this game.
+    Game,
+}
+
+pub fn trouble(e: &anyhow::Error) -> Trouble {
+    let status = |s: u16| match s {
+        401 | 429 => Trouble::Store,
+        403 | 500.. => Trouble::Maybe,
+        _ => Trouble::Game,
+    };
+    e.chain()
+        .find_map(|c| match c.downcast_ref::<HttpError>() {
+            Some(h) => Some(status(h.0)),
+            None => c.downcast_ref::<ureq::Error>().map(|u| match u {
+                ureq::Error::StatusCode(s) => status(*s),
+                ureq::Error::Json(_) => Trouble::Game,
+                _ => Trouble::Offline,
+            }),
+        })
+        .unwrap_or(Trouble::Game)
+}
+
+/// Of a game's lists (several editions or regions), the one with the most unlocks. They're never merged: the same
+/// achievements would count twice.
+pub fn best(lists: Vec<Fetched>) -> Fetched {
+    let score = |f: &Fetched| match f {
+        Fetched::None => (0, 0),
+        Fetched::List { items, .. } => (1, items.iter().filter(|a| a.unlocked > 0).count()),
+    };
+    // `max_by_key` keeps the last of equals: the first id wins.
+    lists.into_iter().rev().max_by_key(score).unwrap_or(Fetched::None)
+}
+
 /// A store's unlock date as unix time; 1 = unlocked at an unknown time (stores send years like 1 or 1753).
 pub(super) fn unlocked_at(date: Option<&str>) -> i64 {
     date.and_then(crate::retro::unix).filter(|t| *t > 1).unwrap_or(1)
@@ -70,6 +124,36 @@ pub(super) fn unlocked_at(date: Option<&str>) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tells_whose_trouble_it_is() {
+        use anyhow::Context;
+        let http = |s| trouble(&anyhow::Error::new(HttpError(s, "x".into())).context("a").context("b"));
+        assert_eq!([400, 401, 403, 404, 429, 503].map(http), {
+            use Trouble::*;
+            [Game, Store, Maybe, Game, Store, Maybe]
+        });
+        let offline: Result<()> = Err(ureq::Error::HostNotFound).context("couldn't reach Sony");
+        assert_eq!(trouble(&offline.unwrap_err()), Trouble::Offline);
+        assert_eq!(trouble(&anyhow::anyhow!("Sony sent only part of it")), Trouble::Game);
+    }
+
+    #[test]
+    fn picks_the_edition_with_most_unlocks() {
+        use crate::achievements::Achievement;
+        let list = |key: &str, unlocked: &[i64]| Fetched::List {
+            items: unlocked.iter().map(|&u| Achievement { key: key.into(), unlocked: u, ..Default::default() }).collect(),
+            full: true,
+        };
+        let key = |f: Fetched| match f {
+            Fetched::None => String::new(),
+            Fetched::List { items, .. } => items[0].key.clone(),
+        };
+        assert_eq!(key(best(vec![list("a", &[0, 0]), list("b", &[5, 0])])), "b");
+        assert_eq!(key(best(vec![list("a", &[0]), list("b", &[0])])), "a");
+        assert_eq!(key(best(vec![Fetched::None, list("b", &[0])])), "b");
+        assert_eq!(key(best(vec![Fetched::None])), "");
+    }
 
     #[test]
     fn reads_unlock_dates() {
