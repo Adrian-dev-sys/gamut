@@ -36,6 +36,10 @@ pub fn launch_with(g: &Game, env: &[(String, String)]) -> Result<Launched> {
                 Command::new("explorer.exe").arg(exe.trim()).spawn()?;
                 return Ok(Launched::External);
             }
+            if let Some(id) = crate::stores::battlenet::link_id(exe) {
+                crate::stores::battlenet::start(id, g.installed)?;
+                return Ok(Launched::External);
+            }
             let is_exe = path
                 .extension()
                 .map(|e| ["exe", "bat", "cmd"].iter().any(|x| e.eq_ignore_ascii_case(x)))
@@ -112,6 +116,7 @@ fn launcher_name(scheme: &str) -> &str {
         "ms-windows-store" => "the Microsoft Store",
         "uplay" => "Ubisoft Connect",
         "origin2" => "the EA App",
+        "battlenet" => "Battle.net",
         "com.epicgames.launcher" => "the Epic Games Launcher",
         _ => "its launcher",
     }

@@ -1,6 +1,7 @@
 //! Game stores besides Steam (GOG, ...): what they own and install, and syncing that into the library.
 //! Docs: docs/stores.md.
 pub mod achievements;
+pub mod battlenet;
 pub mod ea;
 pub mod epic;
 pub mod gog;
@@ -50,10 +51,11 @@ pub enum Store {
     PlayStation,
     Ubisoft,
     Ea,
+    BattleNet,
 }
 
 impl Store {
-    pub const ALL: [Store; 6] = [Store::Gog, Store::Epic, Store::Ubisoft, Store::Ea, Store::Xbox, Store::PlayStation];
+    pub const ALL: [Store; 7] = [Store::Gog, Store::Epic, Store::Ubisoft, Store::Ea, Store::BattleNet, Store::Xbox, Store::PlayStation];
 
     /// Also Playnite's source name, so imported rows already carry it.
     pub fn name(self) -> &'static str {
@@ -64,6 +66,7 @@ impl Store {
             Store::PlayStation => "PlayStation",
             Store::Ubisoft => "Ubisoft Connect",
             Store::Ea => "EA App",
+            Store::BattleNet => "Battle.net",
         }
     }
 
@@ -75,6 +78,7 @@ impl Store {
             Store::PlayStation => "playstation",
             Store::Ubisoft => "ubisoft",
             Store::Ea => "ea",
+            Store::BattleNet => "battlenet",
         }
     }
 
@@ -95,13 +99,15 @@ impl Store {
             Store::PlayStation => playstation::scan(data),
             Store::Ubisoft => ubisoft::scan(data),
             Store::Ea => ea::scan(data),
+            Store::BattleNet => battlenet::scan(data),
         }
     }
 
     /// The signed-in account (read from its file, not checked online).
     pub fn account(self, data: &std::path::Path) -> Option<Account> {
         match self {
-            Store::Gog | Store::Ubisoft => None,
+            // Battle.net's sign-in isn't kept.
+            Store::Gog | Store::Ubisoft | Store::BattleNet => None,
             Store::Epic => epic::account(data),
             Store::Xbox => xbox_account::account(data),
             Store::PlayStation => playstation::account(data),
@@ -123,6 +129,7 @@ impl Store {
         match self {
             Store::PlayStation => Some("e4ac81cb-1b1a-4ec9-8639-9a9633989a71"),
             Store::Ea => Some("85dd7072-2f20-4e76-a007-41035e390724"),
+            Store::BattleNet => Some("e3c26a3d-d695-4cb7-a769-5ff7612c7edd"),
             _ => None,
         }
     }
@@ -141,12 +148,13 @@ impl Store {
             Store::PlayStation => Vec::new(),
             Store::Ubisoft => ubisoft::installed(data),
             Store::Ea => ea::installed(data),
+            Store::BattleNet => battlenet::installed(data),
         }
     }
 
-    /// Whether two store ids are the same game (Windows package names ignore case).
+    /// Whether two store ids are the same game (Windows package names and Battle.net codes ignore case).
     pub fn same_id(self, a: &str, b: &str) -> bool {
-        a == b || (self == Store::Xbox && a.eq_ignore_ascii_case(b))
+        a == b || (matches!(self, Store::Xbox | Store::BattleNet) && a.eq_ignore_ascii_case(b))
     }
 
     /// The link that opens the game in its launcher (where Install is).
@@ -160,6 +168,7 @@ impl Store {
             Store::Ubisoft => ubisoft::install_link(id),
             // Games have their own link, with another id.
             Store::Ea => ea::LIBRARY.into(),
+            Store::BattleNet => battlenet::link(id),
         }
     }
 
@@ -177,6 +186,7 @@ impl Store {
             Store::Epic if l.contains("com.epicgames.launcher://apps/") => format!("%3a{}?", id.to_lowercase()),
             Store::Epic | Store::PlayStation | Store::Ea => return false,
             Store::Ubisoft => return ubisoft::launches(id, &l),
+            Store::BattleNet => return battlenet::launches(id, &l),
             Store::Xbox => format!("appsfolder\\{}!", id.to_lowercase()),
         };
         if self == Store::Xbox {

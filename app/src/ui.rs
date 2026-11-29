@@ -579,6 +579,7 @@ impl GamutApp {
                 Event::Dlc(m) => self.dlc = m,
                 Event::ShotTaken => self.workers.index_shots(),
                 Event::SignedIn(store, name) => self.store_signed_in(store, name),
+                Event::GamesRead(store, n) => self.store_games_read(store, n),
                 Event::StoreReview(store, r) => match r.inspect(|_| self.workers.read_dlc()) {
                     Ok(_) if self.store_review.is_some() => self.reviews_next.push(store),
                     Ok(plan) => self.store_review = Some(stores::Review::new(store, plan, self.cfg.read().unwrap().subscription_games(store))),

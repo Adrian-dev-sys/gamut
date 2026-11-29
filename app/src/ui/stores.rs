@@ -1,7 +1,7 @@
 //! Settings → Stores, and the review dialog that matches a store's games to the library before importing.
 use super::*;
 use gamut_core::stores::sync::{self, Decision, Match, Planned};
-use gamut_core::stores::{ea, playstation, xbox_account, Account, Store};
+use gamut_core::stores::{battlenet, ea, playstation, xbox_account, Account, Store};
 use gamut_core::health;
 use std::collections::HashMap;
 
@@ -69,6 +69,9 @@ pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Lib
             Store::Ea => "Adds the PC games your EA account owns and EA's playtime; copies from Steam or Epic are left out. \
                           Review has an option for EA Play games. Games from a Playnite import are matched by EA's id. \
                           Games start and install through the EA App.",
+            Store::BattleNet => "Installed games are always found. Reading your games from your Battle.net account adds the ones you own \
+                                 (not the old CD-key versions). Games from a Playnite import are matched by its ids. \
+                                 Games start and install through Battle.net.",
             Store::Xbox => "Games installed with the Xbox app or the Microsoft Store are always found. Signing in adds the PC and console games \
                             you've played and Xbox's playtime; Xbox doesn't list owned games you never started. \
                             Syncing adds new console games only once you've imported some in Review. \
@@ -88,6 +91,9 @@ pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Lib
         }
         if store == Store::Xbox {
             window_sign_in(ui, store, root, sign_in, workers);
+        }
+        if store == Store::BattleNet {
+            battlenet_games(ui, root, sign_in, workers);
         }
         // Their games are only known from the account.
         let ready = match store {
@@ -149,6 +155,8 @@ pub(super) struct SignInUi {
     accounts: HashMap<&'static str, (std::time::Instant, Option<Account>)>,
     /// Stores whose sign-in window is open.
     waiting: Vec<Store>,
+    /// When Battle.net's games were last read, once looked up.
+    battlenet: Option<Option<i64>>,
 }
 
 impl SignInUi {
@@ -205,6 +213,36 @@ fn window_sign_in(ui: &mut Ui, store: Store, root: &std::path::Path, st: &mut Si
              app registration, so Microsoft may show that name. Gamut keeps a sign-in token, encrypted for your Windows account.",
         ));
     }
+}
+
+/// When Battle.net's games were read, and the button that opens its sign-in window to read them.
+fn battlenet_games(ui: &mut Ui, root: &std::path::Path, st: &mut SignInUi, workers: &crate::workers::Workers) {
+    let store = Store::BattleNet;
+    let busy = workers.store_busy(store);
+    let read = st.battlenet.get_or_insert_with(|| battlenet::last_read(root)).to_owned();
+    ui.horizontal(|ui| {
+        if let Some(t) = read {
+            ui.label(format!("Games read on {}", crate::util::date(t)));
+        }
+        let label = if read.is_some() { "Read again…" } else { "Sign in and read my games…" };
+        if ui.add_enabled(!busy, egui::Button::new(label)).clicked() {
+            workers.window_login(store);
+            st.waiting.push(store);
+        } else if !busy {
+            st.waiting.retain(|s| *s != store);
+        }
+        if st.waiting.contains(&store) {
+            ui.weak("Finish in the Battle.net window, or close it to cancel.");
+        }
+        if read.is_some() && ui.add_enabled(!busy, egui::Button::new("Forget").small()).on_hover_text("Games in your library stay").clicked() {
+            battlenet::forget(root);
+            st.battlenet = None;
+        }
+    });
+    ui.label(theme::hint(
+        "Opens Blizzard's own sign-in page in a separate private window, reads your games list there and closes it. Gamut never sees \
+         your password and doesn't keep the sign-in, so read again after buying something. Installs are noticed without it.",
+    ));
 }
 
 /// Signed in: who, and sign out. Else: open Epic's page, paste the code it shows.
@@ -381,6 +419,14 @@ impl GamutApp {
         if let Some(s) = self.settings.as_mut() {
             s.stores.retain(|k| k != key);
         }
+        self.workers.store_review(store);
+    }
+
+    /// Unlike a sign-in, this can't change what syncs may import: the review shows what's new.
+    pub(super) fn store_games_read(&mut self, store: Store, n: usize) {
+        self.sign_in.battlenet = None;
+        self.sign_in.waiting.retain(|s| *s != store);
+        self.toasts.success(format!("Read {n} games from {}.", store.name()));
         self.workers.store_review(store);
     }
 

@@ -28,6 +28,8 @@ pub enum Event {
     /// A store's games matched to the library, for the review dialog.
     StoreReview(Store, Result<Vec<Planned>, String>),
     SignedIn(Store, String),
+    /// Owned games read in a sign-in window that doesn't stay signed in: how many.
+    GamesRead(Store, usize),
 }
 
 pub struct Workers {
@@ -429,17 +431,21 @@ impl Workers {
         });
     }
 
-    /// Opens a store's sign-in window (Xbox or EA) and finishes the sign-in; closing the window does nothing.
+    /// Opens a store's sign-in window (Xbox, EA or Battle.net) and finishes the sign-in; closing the window does nothing.
     pub fn window_login(&self, store: Store) {
-        use gamut_core::stores::{ea, xbox_account};
+        use gamut_core::stores::{battlenet, ea, xbox_account};
         let Some(busy) = self.start_store(store) else { return };
         let (root, tx, ctx) = (self.paths.root.clone(), self.tx.clone(), self.ctx.clone());
         std::thread::spawn(move || {
-            let login = if store == Store::Ea { ea::login } else { xbox_account::login };
-            let r = crate::signin::ask(store).and_then(|code| code.map(|c| login(&root, &c)).transpose());
+            let finish = |c: String| match store {
+                Store::BattleNet => battlenet::save(&root, &c).map(|n| Event::GamesRead(store, n)),
+                Store::Ea => ea::login(&root, &c).map(|name| Event::SignedIn(store, name)),
+                _ => xbox_account::login(&root, &c).map(|name| Event::SignedIn(store, name)),
+            };
+            let r = crate::signin::ask(store).and_then(|code| code.map(finish).transpose());
             busy.store(false, Ordering::SeqCst);
             match r {
-                Ok(Some(name)) => _ = tx.send(Event::SignedIn(store, name)),
+                Ok(Some(done)) => _ = tx.send(done),
                 Ok(None) => {}
                 Err(e) => _ = tx.send(Event::Error(format!("{} sign-in failed: {e:#}", store.name()))),
             }

@@ -18,7 +18,7 @@
 - [x] Ubisoft Connect (owned and installed games from its files, DLC)
 - [x] EA App: owned games and playtime from the account (sign-in window), installed games
 - [x] EA App: DLC and achievements
-- [ ] Battle.net
+- [x] Battle.net: owned games (read in a sign-in window, sign-in not kept), installed games
 
 ## Library & UI
 - [x] Keyboard navigation in the grid (arrow keys, Home/End, PageUp/PageDown)

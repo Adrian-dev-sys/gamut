@@ -1,13 +1,13 @@
 //! Store sign-in window (WebView2), for stores whose sign-in only works in an embedded browser. It runs as its own
-//! process (`gamut.exe --signin <store>`) and prints one line: "code:<code or cookies>" or "error:<why>" (nothing = closed).
-use gamut_core::stores::{ea, xbox_account, Store};
+//! process (`gamut.exe --signin <store>`) and prints one line: "code:<code, cookies or games list>" or "error:<why>" (nothing = closed).
+use gamut_core::stores::{battlenet, ea, xbox_account, Store};
 use std::io::{BufRead, Read, Write};
 use std::process::{Command, Stdio};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowId};
-use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder};
+use wry::{NewWindowResponse, PageLoadEvent, WebContext, WebView, WebViewBuilder};
 
 /// Opens the window and waits for it (call from a worker thread). None = closed or cancelled.
 pub fn ask(store: Store) -> anyhow::Result<Option<String>> {
@@ -42,6 +42,7 @@ fn start(store: Store) -> Option<String> {
     match store {
         Store::Xbox => Some(xbox_account::login_url()),
         Store::Ea => Some(ea::LOGIN_URL.into()),
+        Store::BattleNet => Some(battlenet::LOGIN_URL.into()),
         _ => None,
     }
 }
@@ -50,6 +51,8 @@ fn start(store: Store) -> Option<String> {
 fn result(store: Store, url: &str) -> Option<Result<String, String>> {
     match store {
         Store::Ea => ea::redirect_result(url).map(|r| r.map(|()| String::new())),
+        // Its games are read on the page instead (`Msg::Read`).
+        Store::BattleNet => None,
         _ => xbox_account::redirect_result(url),
     }
 }
@@ -67,6 +70,8 @@ enum Msg {
     Done(Result<String, String>),
     /// The page's address, for the title (there's no address bar).
     Page(String),
+    /// Battle.net's account page loaded; true = the sign-in ends here.
+    Read(bool),
     /// Gamut exited.
     Close,
 }
@@ -147,7 +152,10 @@ impl App {
                 None => url.starts_with("https://") || url == "about:blank",
             })
             // Second chance, should the navigation above not show a server redirect.
-            .with_on_page_load_handler(move |_, url| {
+            .with_on_page_load_handler(move |event, url| {
+                if let (Store::BattleNet, PageLoadEvent::Finished, Some(end)) = (store, event, battlenet::account_page(&url)) {
+                    let _ = page.send_event(Msg::Read(end));
+                }
                 let msg = result(store, &url).map_or(Msg::Page(url), Msg::Done);
                 let _ = page.send_event(msg);
             })
@@ -180,6 +188,17 @@ impl ApplicationHandler<Msg> for App {
                 el.exit();
             }
             Msg::Done(_) => {}
+            Msg::Read(end) => {
+                let (Some(view), done) = (&self.view, self.proxy.clone()) else { return };
+                // Before the end, a failure only means there are more steps to go.
+                let read = view.evaluate_script_with_callback(battlenet::READ_GAMES, move |r| match battlenet::pick_games(&r) {
+                    Err(_) if !end => {}
+                    r => _ = done.send_event(Msg::Done(r)),
+                });
+                if let (Err(e), true) = (read, end) {
+                    let _ = self.proxy.send_event(Msg::Done(Err(format!("couldn't read the games list: {e}"))));
+                }
+            }
             Msg::Close => el.exit(),
             Msg::Page(url) => {
                 let host = url.strip_prefix("https://").and_then(|u| u.split(['/', '?', '#']).next()).unwrap_or("");

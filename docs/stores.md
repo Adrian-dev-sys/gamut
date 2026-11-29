@@ -1,4 +1,4 @@
-# Stores (GOG, Epic, Ubisoft Connect, EA App, Xbox, PlayStation, …)
+# Stores (GOG, Epic, Ubisoft Connect, EA App, Battle.net, Xbox, PlayStation, …)
 
 `core/src/stores/` (one file per store + `sync.rs`), `app/src/ui/stores.rs` (Settings → Stores, review dialog), `workers.rs` (`store_review`, `sync_store`, `watch_install`).
 
@@ -65,6 +65,15 @@ First import goes through the review dialog (Settings → Stores → Import game
 - The Steam rule (`steam_first`) is Ubisoft's only.
 - DLC: see `docs/dlc.md`. Achievements: see `docs/achievements.md`.
 - Tested: the queries' shape, `legacyOffers`, EA's answer without cookies, and matching (by Playnite's ids, including "Origin" rows) with a made-up list against a copied library. Installs only with made-up data. Sign-in, import and playtime worked with a real account. Play, Install and Uninstall haven't been tried.
+
+## Battle.net (`stores/battlenet.rs`, window in `app/src/signin.rs`)
+- Owned: Playnite's `account.battle.net/api/games-and-subs`. Its session lasts 30 minutes, and renewing it would need Battle.net's main sign-in (full account and payment rights), so no sign-in is kept. The window (`gamut.exe --signin battlenet`) starts at `LOGIN_URL`; each time a page of `account.battle.net` itself has loaded, `READ_GAMES` asks for the list there. The first good answer closes the window. A failed one is an error only on the site's start page or `/overview`; on other pages more sign-in steps may follow. Only id numbers, names and statuses leave the window.
+- `<data>\battlenet-games.json`: the list and when it was read. "Read again…" replaces it and opens the review (it doesn't change "Keep in sync"); "Forget" deletes it. Not in backups: after a restore on another PC, read the games again. Syncs use it with the installed games, so they never need a sign-in. `Store::account` is always None.
+- Store id: Playnite's `ProductId`, also what the launcher starts. A `titleId` is that code's letters as a number (17459 = "D3"), except for D1, W1 and W2 (`product_id`), so games missing from `KNOWN` work too, named by the account; the log names them. Playnite's number for Modern Warfare III is Modern Warfare II's by mistake. All statuses count, as in Playnite (free games and trials too); the log counts them. Case is ignored.
+- Installed: `C:\ProgramData\Battle.net\Agent\product.db` (protobuf, fields in `parse_products`), matched by uid or product code (`KNOWN`, from Playnite's and Lutris' lists), installed or playable, with an existing folder. Test versions have other codes. WoW Classic isn't found, and neither are games missing from `KNOWN`. No file = nothing installed; an unreadable one fails the scan, so rows stay as they are.
+- Play and Install: rows hold `battlenet://<id>`, so they go back to Install like other links. Gamut never opens that link: `launch.rs` runs the launcher (from the `battlenet` link handler) with Playnite's commands, `--exec="launch <id>"` or `--game=<uid>` (only the launcher for unknown games). If the launcher isn't running, it's started first and the game follows in the background once it's ready (5 processes, at most 60 s, plus 5 s). Ids must be plain letters and digits. Play is timed by watching the install folder. Uninstall: the Windows uninstaller for the folder.
+- Not included: old CD-key games (`classic-games`; their Install would only be a support page), playtime, DLC and achievements (Playnite's plugin doesn't read those either).
+- Tested: the sign-in redirects and the API's refusal without a sign-in, matching (by Playnite's ids) with a made-up list against a copied library, and Install → Play → Install with made-up states. Reading `product.db` only with made-up games and one that has only the launcher. Signing in, the real list, Play, Install and Uninstall haven't been tried.
 
 ## Xbox / Microsoft Store (`stores/xbox.rs`)
 - Installed games (found without an account): packages under `HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages` (`PackageRootFolder`) that have a `MicrosoftGame.config`. Older UWP games without that file are found only if the account's cached list has them. The highest version of a package wins.

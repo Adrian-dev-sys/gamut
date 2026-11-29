@@ -38,7 +38,7 @@ impl Reader {
             Store::Xbox => Reader::Xbox(xbox_account::Achievements::open(data)?),
             Store::PlayStation => Reader::PlayStation(playstation::Trophies::open(data)?),
             Store::Ea => Reader::Ea(ea::Achievements::open(data)?),
-            Store::Epic | Store::Ubisoft => bail!("{} achievements aren't supported", store.name()),
+            Store::Epic | Store::Ubisoft | Store::BattleNet => bail!("{} achievements aren't supported", store.name()),
         })
     }
 

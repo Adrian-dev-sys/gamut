@@ -276,7 +276,7 @@ fn owned(b: &[u8]) -> Result<HashMap<u64, Owned>> {
     Ok(out)
 }
 
-enum Value<'a> {
+pub(super) enum Value<'a> {
     Int(u64),
     Bytes(&'a [u8]),
 }
@@ -305,7 +305,7 @@ fn int(b: &mut &[u8]) -> Result<u64> {
 }
 
 /// A protobuf message's fields (fixed-size numbers are left out).
-fn fields(mut b: &[u8]) -> Result<Vec<(u64, Value<'_>)>> {
+pub(super) fn fields(mut b: &[u8]) -> Result<Vec<(u64, Value<'_>)>> {
     let mut out = Vec::new();
     while !b.is_empty() {
         let tag = int(&mut b)?;
