@@ -13,7 +13,7 @@ pub(super) struct BackupList {
 
 /// The Backups tab of Settings; `restore` is set when one is picked.
 pub(super) fn tab(ui: &mut Ui, s: &mut Settings, paths: &gamut_core::Paths, workers: &crate::workers::Workers, list: &mut BackupList, restore: &mut Option<PathBuf>) {
-    theme::section(ui, "Backups");
+    theme::heading(ui, "Backups");
     ui.checkbox(&mut s.auto, "Back up automatically");
     ui.add_enabled_ui(s.auto, |ui| {
         ui.horizontal(|ui| {
@@ -36,7 +36,7 @@ pub(super) fn tab(ui: &mut Ui, s: &mut Settings, paths: &gamut_core::Paths, work
             }
         }
     });
-    ui.label(theme::hint(
+    ui.label(theme::note(
         "The library, settings and local achievements go into a dated zip. API keys stay encrypted for your Windows \
          account: after restoring on another PC or account, enter them again. \
          A folder on another drive also survives a failing disk. Screenshots (Pictures\\Gamut) aren't included.",
@@ -49,7 +49,7 @@ pub(super) fn tab(ui: &mut Ui, s: &mut Settings, paths: &gamut_core::Paths, work
         }
         if busy {
             ui.spinner();
-            ui.label(theme::hint("Backing up…"));
+            ui.label(theme::note("Backing up…"));
         }
         if ui.add_enabled(dir.is_dir(), egui::Button::new("Open folder")).clicked() {
             let _ = open::that(&dir);
@@ -62,22 +62,22 @@ pub(super) fn tab(ui: &mut Ui, s: &mut Settings, paths: &gamut_core::Paths, work
     }
     ui.add_space(12.0);
     ui.separator();
-    theme::section(ui, "Restore");
+    theme::heading(ui, "Restore");
     if list.items.is_empty() {
-        ui.label(theme::hint("No backups in this folder yet."));
+        ui.label(theme::note("No backups in this folder yet."));
         return;
     }
     egui::Grid::new("backups").num_columns(3).spacing([18.0, 6.0]).show(ui, |ui| {
         for b in &list.items {
             ui.label(label(b));
-            ui.label(theme::hint(&format!("{:.1} MB", b.size as f64 / 1_048_576.0)));
+            ui.label(theme::note(&format!("{:.1} MB", b.size as f64 / 1_048_576.0)));
             if ui.button("Restore…").clicked() {
                 *restore = Some(b.path.clone());
             }
             ui.end_row();
         }
     });
-    ui.label(theme::hint("Restoring restarts Gamut. The current library and settings are kept next to the restored ones."));
+    ui.label(theme::note("Restoring restarts Gamut. The current library and settings are kept next to the restored ones."));
 }
 
 /// "2026-11-28 15:30" from the file name.

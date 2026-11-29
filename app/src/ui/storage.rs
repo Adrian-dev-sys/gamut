@@ -39,7 +39,7 @@ impl StorageView {
 }
 
 pub(super) fn section(ui: &mut Ui, v: &mut StorageView, paths: &gamut_core::Paths, backups: std::path::PathBuf) -> bool {
-    theme::section(ui, "Storage");
+    theme::heading(ui, "Storage");
     if !v.started {
         v.refresh(ui.ctx(), paths, backups.clone());
     }
@@ -47,7 +47,7 @@ pub(super) fn section(ui: &mut Ui, v: &mut StorageView, paths: &gamut_core::Path
     let Some(usage) = usage else {
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label(theme::hint("Measuring…"));
+            ui.label(theme::note("Measuring…"));
         });
         return false;
     };
@@ -58,7 +58,7 @@ pub(super) fn section(ui: &mut Ui, v: &mut StorageView, paths: &gamut_core::Path
     egui::Grid::new("storage").num_columns(3).spacing([16.0, 6.0]).show(ui, |ui| {
         for u in usage.iter().filter(|u| u.bytes > 0 || u.clearable) {
             ui.label(u.label).on_hover_text(u.hint);
-            ui.label(theme::hint(&format!("{}  ·  {} files", mb(u.bytes), u.files)));
+            ui.label(theme::note(&format!("{}  ·  {} files", mb(u.bytes), u.files)));
             if u.clearable {
                 let armed = v.armed == Some(u.kind);
                 let label = match (armed, u.kind) {
@@ -85,7 +85,7 @@ pub(super) fn section(ui: &mut Ui, v: &mut StorageView, paths: &gamut_core::Path
     });
     if let Some((k, b)) = freed {
         let what = usage.iter().find(|u| u.kind == k).map_or("", |u| u.label);
-        ui.label(theme::hint(&format!("{what}: freed {}.", mb(b))));
+        ui.label(theme::note(&format!("{what}: freed {}.", mb(b))));
     }
     if let Some(kind) = clear {
         v.armed = None;

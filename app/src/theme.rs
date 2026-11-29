@@ -63,6 +63,8 @@ struct ThemeFile {
 static STYLE: std::sync::RwLock<Option<Style>> = std::sync::RwLock::new(None);
 /// Whether a bold font was loaded.
 static BOLD: AtomicBool = AtomicBool::new(false);
+/// Body text size, as f32 bits.
+static BODY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(14.0_f32.to_bits());
 
 pub fn file(root: &std::path::Path) -> std::path::PathBuf {
     root.join("theme.toml")
@@ -234,6 +236,7 @@ pub fn apply(ctx: &Context) {
 
     // One wheel notch scrolls ~100 px (egui's default of 40 feels sluggish for a cover grid).
     ctx.options_mut(|o| o.input_options.line_scroll_speed = 100.0);
+    BODY.store(ts.to_bits(), Ordering::Relaxed);
     ctx.all_styles_mut(|s| {
         s.text_styles = [
             (TextStyle::Small, FontId::proportional(ts - 2.0)),
@@ -269,6 +272,20 @@ pub fn caption(t: &str) -> RichText {
 /// Secondary explanatory text.
 pub fn hint(t: &str) -> RichText {
     RichText::new(t).size(12.5).color(TEXT_DIM())
+}
+
+/// Longer explanations, such as in Settings: body size, with room between the lines.
+pub fn note(t: &str) -> RichText {
+    let size = f32::from_bits(BODY.load(Ordering::Relaxed));
+    RichText::new(t).size(size).line_height(Some((size * 1.45).round())).color(TEXT_DIM())
+}
+
+/// A title for part of a page, such as in Settings.
+pub fn heading(ui: &mut egui::Ui, title: &str) {
+    let size = f32::from_bits(BODY.load(Ordering::Relaxed)) + 3.0;
+    ui.add_space(8.0);
+    ui.label(RichText::new(title).font(bold(size)).color(TEXT()));
+    ui.add_space(2.0);
 }
 
 /// Caption with consistent spacing around it.

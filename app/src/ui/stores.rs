@@ -49,39 +49,64 @@ impl Several {
     }
 }
 
+/// What importing a store does, and the details.
+fn about(store: Store) -> (&'static str, &'static str) {
+    match store {
+        Store::Gog => (
+            "Adds the games you own from GOG Galaxy. Without Galaxy, only installed games are found.",
+            "Games installed with GOG's own installers are found too. Install opens the game in GOG Galaxy.",
+        ),
+        Store::Epic => (
+            "Installed games are always found. Sign in to add the games you own and their playtime.",
+            "Games start and install through the Epic Games Launcher.",
+        ),
+        Store::Ubisoft => (
+            "Adds the games in Ubisoft Connect's list on this PC; no sign-in needed. If you also have a game on Steam, the Ubisoft copy is hidden.",
+            "The list only changes when you open Ubisoft Connect. Copies bought on other stores, such as Steam, are left out.\n\n\
+             The Ubisoft copy is hidden once, unless it's the only installed one; show it again to keep both.\n\n\
+             Games start and install through Ubisoft Connect.",
+        ),
+        Store::Ea => (
+            "Adds the PC games you own and their playtime. Copies from Steam or Epic are left out.",
+            "Review has an option for EA Play games. Games from a Playnite import are matched by EA's id.\n\n\
+             Games start and install through the EA App.",
+        ),
+        Store::BattleNet => (
+            "Installed games are always found. Read your games list to add the ones you own.",
+            "Old CD-key games aren't included. Games from a Playnite import are matched by Battle.net's id.\n\n\
+             Games start and install through Battle.net.",
+        ),
+        Store::Xbox => (
+            "Installed games are always found. Sign in to add the PC and console games you've played and their playtime.",
+            "Installed means with the Xbox app or the Microsoft Store. Xbox doesn't list games you own but never started.\n\n\
+             Syncing adds new console games only once you've imported some in Review.\n\n\
+             Install opens a game's Microsoft Store page; Game Pass games need an active subscription.",
+        ),
+        Store::PlayStation => (
+            "Adds the games you've bought or played, and PS4 and PS5 playtime. They can't be started or installed on this PC.",
+            "Review has an option for PlayStation Plus games. Games from a Playnite import are matched by Sony's id.\n\n\
+             Syncing adds new games only once you've imported some in Review.",
+        ),
+    }
+}
+
 /// The Stores tab.
 pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Library, workers: &crate::workers::Workers, root: &std::path::Path, sign_in: &mut SignInUi) -> Option<Ask> {
     let mut review = None;
     for store in Store::ALL {
         let busy = workers.store_busy(store);
-        theme::section(ui, store.name());
+        if store != Store::ALL[0] {
+            ui.separator();
+        }
+        let (about, more) = about(store);
+        theme::heading(ui, store.name());
+        ui.label(theme::note(about));
+        ui.label(RichText::new("More info").underline().color(theme::TEXT_DIM())).on_hover_text(more);
         let on = s.stores.iter().any(|k| k == store.key());
         let linked = lib.store_links(store.name()).map(|l| l.len()).unwrap_or(0);
         let skipped = lib.store_skipped(store.name()).map(|l| l.len()).unwrap_or(0);
-        ui.label(theme::hint(&match store {
-            Store::Gog => "Owned games come from GOG Galaxy; without it, only games installed with GOG's installers are found. \
-                           Games that aren't installed get Install, which opens them in GOG Galaxy.",
-            Store::Epic => "Installed games are always found. Signing in adds the games you own and Epic's playtime. \
-                            Games start and install through the Epic Games Launcher.",
-            Store::Ubisoft => "Owned games come from Ubisoft Connect's list on this PC, which changes only when you open it; no sign-in needed here. \
-                               Copies bought on other stores, such as Steam, are left out. When you also have a game on Steam, the Ubisoft copy \
-                               is hidden once (not the only installed one); show it again to keep both. Games start and install through Ubisoft Connect.",
-            Store::Ea => "Adds the PC games your EA account owns and EA's playtime; copies from Steam or Epic are left out. \
-                          Review has an option for EA Play games. Games from a Playnite import are matched by EA's id. \
-                          Games start and install through the EA App.",
-            Store::BattleNet => "Installed games are always found. Reading your games from your Battle.net account adds the ones you own \
-                                 (not the old CD-key versions). Games from a Playnite import are matched by its ids. \
-                                 Games start and install through Battle.net.",
-            Store::Xbox => "Games installed with the Xbox app or the Microsoft Store are always found. Signing in adds the PC and console games \
-                            you've played and Xbox's playtime; Xbox doesn't list owned games you never started. \
-                            Syncing adds new console games only once you've imported some in Review. \
-                            Install opens a game's Microsoft Store page; Game Pass games need an active subscription.",
-            Store::PlayStation => "Adds the games you've bought or played, and PS4 and PS5 playtime; Review has an option for PlayStation Plus games. \
-                                   Games from a Playnite import are matched by Sony's id. They can't be started or installed on this PC. \
-                                   Syncing adds new games only once you've imported some in Review.",
-        }));
         if store == Store::Ubisoft && gamut_core::stores::ubisoft::encrypted() {
-            ui.label(theme::hint(
+            ui.label(theme::note(
                 "This version of Ubisoft Connect encrypts its games list, which Gamut can't read. Games from the last list \
                  Gamut saved keep working, but new purchases aren't found.",
             ));
@@ -107,7 +132,7 @@ pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Lib
             }
             _ => true,
         };
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let label = if on { "Review…" } else { "Import games…" };
             let import = ui.add_enabled(!busy && ready, egui::Button::new(label));
             let import = if ready { import } else { import.on_disabled_hover_text("Sign in first") };
@@ -124,21 +149,20 @@ pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Lib
                     s.stores.retain(|k| k != store.key());
                 }
             }
-        });
-        let mut status = format!("{linked} games linked");
-        if skipped > 0 {
-            status += &format!(", {skipped} not imported");
-        }
-        ui.horizontal(|ui| {
-            ui.label(theme::hint(&status));
-            if skipped > 0 && ui.small_button("Offer them again").clicked() {
+            let mut status = format!("{linked} games linked");
+            if skipped > 0 {
+                status += &format!(", {skipped} not imported");
+            }
+            ui.weak(status);
+            if skipped > 0 && ui.button("Offer them again").clicked() {
                 let _ = lib.unskip_store(store.name());
             }
         });
         ui.add_space(10.0);
     }
-    theme::section(ui, "Games on several stores");
-    ui.label(theme::hint("Optional: if you own a game on more than one store, hide the copies you don't want to see."));
+    ui.separator();
+    theme::heading(ui, "Games on several stores");
+    ui.label(theme::note("Optional: if you own a game on more than one store, hide the copies you don't want to see."));
     if ui.button("Choose copies…").clicked() {
         review = Some(Ask::Several);
     }
@@ -192,24 +216,24 @@ fn window_sign_in(ui: &mut Ui, store: Store, root: &std::path::Path, st: &mut Si
         if st.waiting.contains(&store) {
             ui.weak(format!("Finish in the {owner} window, or close it to cancel."));
         }
-        if account.is_some() && ui.small_button("Sign out").clicked() {
+        if account.is_some() && ui.button("Sign out").clicked() {
             if store == Store::Ea { ea::logout(root) } else { xbox_account::logout(root) }
             workers.read_dlc();
             st.accounts.clear();
         }
     });
     if let Some(p) = account.as_ref().filter(|a| store == Store::Ea && !a.expired).and_then(|a| a.problem.as_ref()) {
-        ui.label(theme::hint(&format!("Last time, Gamut {p}")));
+        ui.label(theme::note(&format!("Last time, Gamut {p}")));
     }
     if account.is_none() && store == Store::Ea {
-        ui.label(theme::hint(
-            "Opens EA's own sign-in page in a separate private window; Gamut never sees your password. If the page offers to remember \
-             you, tick it so the sign-in can last longer. Gamut keeps that sign-in's cookies, encrypted for your Windows account. EA has no \
-             official way for other apps to do this, so it could stop working.",
+        ui.label(theme::note(
+            "Opens EA's own sign-in page in a private window; Gamut never sees your password. If it offers to remember you, tick that so the \
+             sign-in lasts longer. Gamut keeps the sign-in's cookies, encrypted for your Windows account. EA has no official way for \
+             other apps to do this, so it could stop working.",
         ));
     } else if account.is_none() {
-        ui.label(theme::hint(
-            "Opens Microsoft's own sign-in page in a separate private window; Gamut never sees your password. It uses Playnite's \
+        ui.label(theme::note(
+            "Opens Microsoft's own sign-in page in a private window; Gamut never sees your password. It uses Playnite's \
              app registration, so Microsoft may show that name. Gamut keeps a sign-in token, encrypted for your Windows account.",
         ));
     }
@@ -225,7 +249,8 @@ fn battlenet_games(ui: &mut Ui, root: &std::path::Path, st: &mut SignInUi, worke
             ui.label(format!("Games read on {}", crate::util::date(t)));
         }
         let label = if read.is_some() { "Read again…" } else { "Sign in and read my games…" };
-        if ui.add_enabled(!busy, egui::Button::new(label)).clicked() {
+        let button = ui.add_enabled(!busy, egui::Button::new(label));
+        if button.on_hover_text("Gamut doesn't keep the sign-in, so you sign in each time. Only needed after getting new games; installs are noticed without it.").clicked() {
             workers.window_login(store);
             st.waiting.push(store);
         } else if !busy {
@@ -234,15 +259,17 @@ fn battlenet_games(ui: &mut Ui, root: &std::path::Path, st: &mut SignInUi, worke
         if st.waiting.contains(&store) {
             ui.weak("Finish in the Battle.net window, or close it to cancel.");
         }
-        if read.is_some() && ui.add_enabled(!busy, egui::Button::new("Forget").small()).on_hover_text("Games in your library stay").clicked() {
+        if read.is_some() && ui.add_enabled(!busy, egui::Button::new("Forget")).on_hover_text("Games in your library stay").clicked() {
             battlenet::forget(root);
             st.battlenet = None;
         }
     });
-    ui.label(theme::hint(
-        "Opens Blizzard's own sign-in page in a separate private window, reads your games list there and closes it. Gamut never sees \
-         your password and doesn't keep the sign-in, so read again after buying something. Installs are noticed without it.",
-    ));
+    if read.is_none() {
+        ui.label(theme::note(
+            "Opens Blizzard's own sign-in page in a private window, reads your games list there and closes it. Gamut never sees your \
+             password and doesn't keep the sign-in, so read again after getting new games.",
+        ));
+    }
 }
 
 /// Signed in: who, and sign out. Else: open Epic's page, paste the code it shows.
@@ -251,7 +278,7 @@ fn epic_sign_in(ui: &mut Ui, root: &std::path::Path, st: &mut SignInUi, workers:
     if let Some(a) = st.account(Store::Epic, root) {
         ui.horizontal(|ui| {
             ui.label(account_label(&a));
-            if ui.small_button("Sign out").clicked() {
+            if ui.button("Sign out").clicked() {
                 epic::logout(root);
                 workers.read_dlc();
                 st.accounts.clear();
@@ -271,7 +298,7 @@ fn epic_sign_in(ui: &mut Ui, root: &std::path::Path, st: &mut SignInUi, workers:
             workers.paste_login(Store::Epic, std::mem::take(&mut st.code));
         }
     });
-    ui.label(theme::hint("The code works once, for a few minutes. Gamut keeps a sign-in token, encrypted for your Windows account."));
+    ui.label(theme::note("The code works once, for a few minutes. Gamut keeps a sign-in token, encrypted for your Windows account."));
 }
 
 /// Signed in: who, and sign out. Else: sign in on Sony's site, paste the token its other page shows.
@@ -280,7 +307,7 @@ fn playstation_sign_in(ui: &mut Ui, root: &std::path::Path, st: &mut SignInUi, w
     if let Some(a) = st.account(store, root) {
         ui.horizontal(|ui| {
             ui.label(account_label(&a));
-            if ui.small_button("Sign out").clicked() {
+            if ui.button("Sign out").clicked() {
                 playstation::logout(root);
                 workers.read_dlc();
                 st.accounts.clear();
@@ -288,7 +315,7 @@ fn playstation_sign_in(ui: &mut Ui, root: &std::path::Path, st: &mut SignInUi, w
         });
         if !a.expired {
             if let Some(p) = &a.problem {
-                ui.label(theme::hint(&format!("Last time, Gamut {p}")));
+                ui.label(theme::note(&format!("Last time, Gamut {p}")));
             }
             return;
         }
@@ -307,7 +334,7 @@ fn playstation_sign_in(ui: &mut Ui, root: &std::path::Path, st: &mut SignInUi, w
             workers.paste_login(store, std::mem::take(&mut st.npsso));
         }
     });
-    ui.label(theme::hint(
+    ui.label(theme::note(
         "That token is like a password for your PlayStation account: never share it. Gamut uses it once to sign in and doesn't save it; \
          it keeps its own sign-in token, encrypted for your Windows account. Sony needs a new sign-in about every two months.",
     ));

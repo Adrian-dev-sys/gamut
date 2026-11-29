@@ -2123,7 +2123,7 @@ impl GamutApp {
         self.key_checks.update(s, ctx);
         let checks = &self.key_checks;
         let screen = ctx.content_rect();
-        let size = vec2(680.0_f32.min(screen.width() - 80.0), 600.0_f32.min(screen.height() - 120.0));
+        let size = vec2(760.0_f32.min(screen.width() - 80.0), 700.0_f32.min(screen.height() - 120.0));
         theme::dialog(ctx, "Settings", false, |ui| {
                 ui.set_min_size(size);
                 ui.set_max_size(size);
@@ -2138,7 +2138,7 @@ impl GamutApp {
                 egui::ScrollArea::vertical().id_salt("settings_body").max_height(body_h).auto_shrink([false, false]).show(ui, |ui| {
                     match tab {
                         0 => {
-                        theme::section(ui, "Steam");
+                        theme::heading(ui, "Steam");
                         egui::Grid::new("st").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
                             ui.label("Web API key");
                             ui.add(egui::TextEdit::singleline(&mut s.steam_api_key).password(true).desired_width(420.0));
@@ -2153,34 +2153,34 @@ impl GamutApp {
                             checks.row(ui, crate::keycheck::STEAM);
                         });
                         ui.hyperlink_to("Get a Steam Web API key", "https://steamcommunity.com/dev/apikey");
-                        ui.label(theme::hint("Your profile's game details must be public, or the key must belong to this account."));
+                        ui.label(theme::note("Your profile's game details must be public, or the key must belong to this account."));
                         let mut sync = !s.no_steam_collections;
                         if ui.checkbox(&mut sync, "Sync collections from Steam").changed() {
                             s.no_steam_collections = !sync;
                         }
                         if !s.steam_collections_ignored.is_empty() {
                             ui.horizontal(|ui| {
-                                ui.label(theme::hint(&format!("{} deleted in Gamut, not synced.", s.steam_collections_ignored.len())));
+                                ui.label(theme::note(&format!("{} deleted in Gamut, not synced.", s.steam_collections_ignored.len())));
                                 if ui.button("Sync them again").clicked() {
                                     s.steam_collections_ignored.clear();
                                 }
                             });
                         }
-                        ui.label(theme::hint("Steam's Favorites (as \"To play\") and your own Steam collections, updated on every scan. Steam decides which Steam games are in them; games from elsewhere you add in Gamut stay."));
+                        ui.label(theme::note("Steam's Favorites (as \"To play\") and your own Steam collections, updated on every scan. Steam decides which Steam games are in them; games from elsewhere you add in Gamut stay."));
                         ui.add_space(12.0);
                         ui.separator();
-                        theme::section(ui, "Folder scanners");
+                        theme::heading(ui, "Folder scanners");
                         let mut auto = !s.no_auto_scan;
                         if ui.checkbox(&mut auto, "Scan folders when Gamut starts").changed() {
                             s.no_auto_scan = !auto;
                         }
-                        ui.label(theme::hint(
+                        ui.label(theme::note(
                             "After the Steam and store sync, each scanner (top bar → Scan folders) adds new games on its own. \
                              Turn it off per scanner there; games you left unticked stay out.",
                         ));
                         ui.add_space(12.0);
                         ui.separator();
-                        theme::section(ui, "SteamGridDB");
+                        theme::heading(ui, "SteamGridDB");
                         egui::Grid::new("sg").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
                             ui.label("API key");
                             ui.add(egui::TextEdit::singleline(&mut s.steamgriddb_key).password(true).desired_width(420.0));
@@ -2188,10 +2188,10 @@ impl GamutApp {
                             checks.row(ui, crate::keycheck::SGDB);
                         });
                         ui.hyperlink_to("Get a SteamGridDB key", "https://www.steamgriddb.com/profile/preferences/api");
-                        ui.label(theme::hint("Used for covers and banners Steam doesn't have."));
+                        ui.label(theme::note("Used for covers and banners Steam doesn't have."));
                         ui.add_space(12.0);
                         ui.separator();
-                        theme::section(ui, "RetroAchievements");
+                        theme::heading(ui, "RetroAchievements");
                         egui::Grid::new("ra").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
                             ui.label("Username");
                             ui.add(egui::TextEdit::singleline(&mut s.ra_user).desired_width(420.0));
@@ -2202,7 +2202,7 @@ impl GamutApp {
                             checks.row(ui, crate::keycheck::RETRO);
                         });
                         ui.hyperlink_to("Get your RetroAchievements key", "https://retroachievements.org/settings");
-                        ui.label(theme::hint("Achievements for emulated games, matched by platform and title."));
+                        ui.label(theme::note("Achievements for emulated games, matched by platform and title."));
                         ui.add_space(8.0);
                         let mut popup = !s.no_ach_popup;
                         ui.horizontal(|ui| {
@@ -2217,13 +2217,13 @@ impl GamutApp {
                         if ui.add_enabled(popup, egui::Checkbox::new(&mut sound, "Play a sound with it")).changed() {
                             s.no_ach_sound = !sound;
                         }
-                        ui.label(theme::hint(
+                        ui.label(theme::note(
                             "GSE/Goldberg, CODEX, RUNE or OnlineFix files, while Gamut runs (the tray is fine), however the game was started. \
                              Shows over windowed and borderless games, not exclusive fullscreen.",
                         ));
                         ui.add_space(12.0);
                         ui.separator();
-                        theme::section(ui, "IGDB");
+                        theme::heading(ui, "IGDB");
                         egui::Grid::new("igdb").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
                             ui.label("Client ID");
                             ui.add(egui::TextEdit::singleline(&mut s.igdb_client_id).desired_width(420.0));
@@ -2234,13 +2234,13 @@ impl GamutApp {
                             checks.row(ui, crate::keycheck::IGDB);
                         });
                         ui.hyperlink_to("Register a Twitch app for IGDB", "https://dev.twitch.tv/console/apps");
-                        ui.label(theme::hint(
+                        ui.label(theme::note(
                             "Metadata and covers for games not on Steam. Any app name, redirect URL http://localhost,                              category Application Integration; needs a Twitch account with two-factor sign-in.",
                         ));
                         ui.add_space(12.0);
                         ui.separator();
-                        theme::section(ui, "Playnite");
-                        ui.label(theme::hint("Copies games, playtime, favorites, covers and launch settings. Close Playnite first."));
+                        theme::heading(ui, "Playnite");
+                        ui.label(theme::note("Copies games, playtime, favorites, covers and launch settings. Close Playnite first."));
                         ui.horizontal(|ui| {
                             if ui.add_enabled(!importing, egui::Button::new("Import from Playnite…")).clicked() {
                                 preview = Some(None);
@@ -2270,7 +2270,7 @@ impl GamutApp {
                         });
                         }
                         2 => {
-                        theme::section(ui, "Special K");
+                        theme::heading(ui, "Special K");
                         let sk = &mut s.specialk;
                         egui::Grid::new("sk").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
                             const MODES: [(&str, &str); 3] =
@@ -2293,7 +2293,7 @@ impl GamutApp {
                             ui.end_row();
                         });
                         ui.checkbox(&mut sk.skip_anticheat, "Skip games with EasyAntiCheat or BattlEye");
-                        ui.label(theme::hint("Starts Special K's injection service before a game launches. Set a game to always/never in Edit → Launch."));
+                        ui.label(theme::note("Starts Special K's injection service before a game launches. Set a game to always/never in Edit → Launch."));
                         ui.add_space(6.0);
                         ui.label(RichText::new("Defaults for new game profiles").strong());
                         ui.checkbox(&mut sk.steam_overlay, "Load the Steam overlay (writes steam_appid.txt for non-Steam games)");
@@ -2303,7 +2303,7 @@ impl GamutApp {
                         ui.horizontal(|ui| {
                             ui.label("Frame rate limit");
                             ui.add(egui::DragValue::new(&mut sk.fps_limit).range(0.0..=1000.0).speed(1.0).suffix(" fps"));
-                            ui.label(theme::hint("0 = none"));
+                            ui.label(theme::note("0 = none"));
                         });
                         ui.checkbox(&mut sk.bpm_overlay, "Big Picture overlay for non-Steam games while Steam is in Big Picture");
                         ui.add_space(6.0);
@@ -2328,10 +2328,10 @@ impl GamutApp {
                         }
                         }
                         3 => {
-                        theme::section(ui, "ReShade");
+                        theme::heading(ui, "ReShade");
                         ui.checkbox(&mut s.reshade.enabled, "Install ReShade into games when they first start");
                         ui.checkbox(&mut s.reshade.skip_anticheat, "Skip games with EasyAntiCheat or BattlEye");
-                        ui.label(theme::hint(
+                        ui.label(theme::note(
                             "Like ReShade's installer, with Standard effects + SweetFX, all effects off; press Home in game. \
                              Games that already have ReShade (or another dxgi/d3d9 mod) are left alone. Per game: Edit → Launch.",
                         ));
@@ -2339,7 +2339,7 @@ impl GamutApp {
                         ui.horizontal(|ui| {
                             match gamut_core::reshade::version(&cache) {
                                 Some(v) => ui.label(format!("Downloaded: ReShade {v}")),
-                                None => ui.label(theme::hint("Not downloaded yet (happens on first use).")),
+                                None => ui.label(theme::note("Not downloaded yet (happens on first use).")),
                             };
                             if ui.button("Download latest").clicked() {
                                 rs_download = true;
@@ -2353,7 +2353,7 @@ impl GamutApp {
                         }
                         4 => backups::tab(ui, &mut s.backup, &self.paths, &self.workers, &mut self.backup_list, &mut restore),
                         _ => {
-                        theme::section(ui, "Window");
+                        theme::heading(ui, "Window");
                         let mut tray = !s.quit_on_close;
                         ui.checkbox(&mut tray, "Closing the window keeps Gamut in the tray");
                         s.quit_on_close = !tray;
@@ -2366,10 +2366,10 @@ impl GamutApp {
                         if ui.add_enabled(key, egui::Checkbox::new(&mut sound, "Play a shutter sound when a screenshot is taken")).changed() {
                             s.no_screenshot_sound = !sound;
                         }
-                        ui.label(theme::hint("The tray icon opens Gamut, big screen, or one of your recently played games."));
+                        ui.label(theme::note("The tray icon opens Gamut, big screen, or one of your recently played games."));
                         ui.add_space(12.0);
                         ui.separator();
-                        theme::section(ui, "Appearance");
+                        theme::heading(ui, "Appearance");
                         let tf = theme::file(&self.paths.root);
                         ui.horizontal(|ui| {
                             let label = if tf.exists() { "Edit theme" } else { "Customize theme" };
@@ -2383,11 +2383,11 @@ impl GamutApp {
                                 let _ = std::fs::rename(&tf, tf.with_extension("toml.bak"));
                             }
                         });
-                        ui.label(theme::hint("Edit theme.toml in any text editor; saved changes show right away."));
+                        ui.label(theme::note("Edit theme.toml in any text editor; saved changes show right away."));
                         ui.add_space(12.0);
                         ui.separator();
-                        theme::section(ui, "Files");
-                        ui.label(theme::hint(&format!("Data folder: {}", self.paths.root.display())));
+                        theme::heading(ui, "Files");
+                        ui.label(theme::note(&format!("Data folder: {}", self.paths.root.display())));
                         ui.horizontal(|ui| {
                             if ui.button("Open log").on_hover_text("What Gamut did this run, including errors").clicked() {
                                 let _ = open::that(crate::logging::path(&self.paths.root));
