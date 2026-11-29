@@ -486,8 +486,8 @@ fn parse_addons(all: &[Value], now: i64) -> (ByGame, BTreeMap<String, usize>) {
     for e in all {
         let kind = e["gameMeta"]["packageType"].as_str().unwrap_or("");
         *kinds.entry(if kind.is_empty() { "none".to_string() } else { kind.to_string() }).or_insert(0) += 1;
-        // Games, and themes and the like. Without a type: editions, subscriptions, currency, ...
-        if kind.is_empty() || kind.ends_with("GD") || kind.ends_with("MISC") || e["isGame"] == true {
+        // Add-ons and their unlock keys. Others are games, themes, apps, tracking records (PSTRACK), ...
+        if !matches!(kind, "PS4AC" | "PS4AL" | "PSAC" | "PSAL") {
             continue;
         }
         let yes = |k: &str| e[k] == true;
@@ -702,11 +702,12 @@ mod tests {
         let all = [
             e("UP0000-CUSA00001_00-ADDON", "PS4AC", json!({})),
             e("UP0000-CUSA00001_00-ADDON", "PS4AC", json!({})),
-            // A type never seen before; the title id Sony gives wins.
-            e("UP0000-CUSA00009_00-NEW", "PSXX", json!({"titleMeta": {"titleId": "PPSA00002_00", "imageUrl": "https://image.api.playstation.com/a.png"}})),
+            // The title id Sony gives wins.
+            e("UP0000-CUSA00009_00-NEW", "PSAL", json!({"titleMeta": {"titleId": "PPSA00002_00", "imageUrl": "https://image.api.playstation.com/a.png"}})),
             e("UP0000-CUSA00001_00-GAME", "PS4GD", json!({})),
             e("UP0000-CUSA00001_00-THEME", "PS4MISC", json!({})),
             e("UP0000-CUSA00001_00-EDITION", "", json!({})),
+            e("UP0000-CUSA00001_00-PSTRACK000000000", "PSTRACK", json!({})),
             e("UP0000-CUSA00001_00-PLUS", "PS4AC", json!({"rewardMeta": {"retentionPolicy": 1}})),
             e("UP0000-CUSA00001_00-OFF", "PS4AC", json!({"activeFlag": false})),
             e("UP0000-CUSA00001_00-OVER", "PS4AC", json!({"inactiveDate": "2020-01-01T00:00:00Z"})),
@@ -717,7 +718,7 @@ mod tests {
         assert_eq!((m.len(), m["CUSA00001_00"].len(), m["PPSA00002_00"].len()), (2, 1, 1));
         assert_eq!(m["CUSA00001_00"][0].name, "UP0000-CUSA00001_00-ADDON");
         assert_eq!(m["PPSA00002_00"][0].image.as_deref(), Some("https://image.api.playstation.com/a.png?w=440"));
-        assert_eq!((kinds["PS4AC"], kinds["PSXX"], kinds["none"]), (7, 1, 1));
+        assert_eq!((kinds["PS4AC"], kinds["PSAL"], kinds["none"]), (7, 1, 1));
     }
 
     #[test]
