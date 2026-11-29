@@ -80,97 +80,22 @@ fn parse(src: &str) -> Result<Vec<SteamCollection>> {
     Ok(out)
 }
 
-/// Apps among `want` whose Steam app info says they support VR (appcache\appinfo.vdf, format 28/29).
+/// Apps among `want` whose Steam app info says they support VR.
 pub fn vr_apps(steam: &Path, want: &HashSet<u32>) -> Result<HashSet<u32>> {
-    let b = std::fs::read(steam.join(r"appcache\appinfo.vdf"))?;
-    let u32_at = |o: usize| b.get(o..o + 4).map(|s| u32::from_le_bytes(s.try_into().unwrap()));
-    let magic = u32_at(0).context("empty appinfo")?;
-    let strings: Option<Vec<&[u8]>> = match magic {
-        0x07564429 => {
-            let off = i64::from_le_bytes(b.get(8..16).context("short")?.try_into()?) as usize;
-            let n = u32_at(off).context("bad string table")? as usize;
-            Some(b.get(off + 4..).context("bad string table")?.split(|&c| c == 0).take(n).collect())
-        }
-        0x07564428 => None,
-        m => anyhow::bail!("unknown appinfo format {m:#x}"),
-    };
-    let mut o = if strings.is_some() { 16 } else { 8 };
     let mut out = HashSet::new();
-    while let Some(appid) = u32_at(o).filter(|&a| a != 0) {
-        let size = u32_at(o + 4).context("short")? as usize;
-        let next = o + 8 + size;
-        if want.contains(&appid) {
-            let kv = o + 8 + 4 + 4 + 8 + 20 + 4 + 20;
-            let mut p = Kv { b: &b, o: kv, strings: strings.as_deref(), path: Vec::new(), vr: false };
-            if p.section().is_some() && p.vr {
-                out.insert(appid);
-            }
+    crate::bkv::apps(steam, |app, mut kv| {
+        if !want.contains(&app) {
+            return;
         }
-        o = next;
-    }
+        let mut vr = false;
+        let done = kv.walk(&mut |path, k, v| {
+            vr |= matches!((path, k), ([.., b"common"], b"openvrsupport" | b"onlyvrsupport" | b"othervrsupport")) && v.id() == Some(1);
+        });
+        if done.is_some() && vr {
+            out.insert(app);
+        }
+    })?;
     Ok(out)
-}
-
-/// Binary KeyValues walker that only notes VR support under `common`.
-struct Kv<'a> {
-    b: &'a [u8],
-    o: usize,
-    strings: Option<&'a [&'a [u8]]>,
-    path: Vec<Vec<u8>>,
-    vr: bool,
-}
-
-impl Kv<'_> {
-    fn take(&mut self, n: usize) -> Option<&[u8]> {
-        let s = self.b.get(self.o..self.o + n)?;
-        self.o += n;
-        Some(s)
-    }
-    fn cstr(&mut self) -> Option<Vec<u8>> {
-        let end = self.b.get(self.o..)?.iter().position(|&c| c == 0)?;
-        let s = self.b[self.o..self.o + end].to_vec();
-        self.o += end + 1;
-        Some(s)
-    }
-    fn key(&mut self) -> Option<Vec<u8>> {
-        match self.strings {
-            Some(t) => {
-                let i = i32::from_le_bytes(self.take(4)?.try_into().ok()?);
-                t.get(i as usize).map(|s| s.to_vec())
-            }
-            None => self.cstr(),
-        }
-    }
-    fn section(&mut self) -> Option<()> {
-        loop {
-            let t = *self.take(1)?.first()?;
-            if t == 8 {
-                return Some(());
-            }
-            let k = self.key()?;
-            let in_common = self.path.last().is_some_and(|p| p == b"common");
-            let vr_key = in_common && matches!(&k[..], b"openvrsupport" | b"onlyvrsupport" | b"othervrsupport");
-            match t {
-                0 => {
-                    self.path.push(k);
-                    self.section()?;
-                    self.path.pop();
-                }
-                1 => {
-                    let v = self.cstr()?;
-                    self.vr |= vr_key && v == b"1";
-                }
-                2 => {
-                    let v = i32::from_le_bytes(self.take(4)?.try_into().ok()?);
-                    self.vr |= vr_key && v == 1;
-                }
-                7 => {
-                    self.take(8)?;
-                }
-                _ => return None,
-            }
-        }
-    }
 }
 
 /// What a sync did: collections synced, and how many of those were created, changed or removed.

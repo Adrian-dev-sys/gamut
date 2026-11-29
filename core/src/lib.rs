@@ -1,5 +1,7 @@
 pub mod achievements;
 pub mod backup;
+mod bkv;
+pub mod dlc;
 pub mod secret;
 pub mod storage;
 pub mod stores;

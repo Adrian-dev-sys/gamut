@@ -185,6 +185,7 @@ fn epic_sign_in(ui: &mut Ui, root: &std::path::Path, st: &mut SignInUi, workers:
             ui.label(account_label(&a));
             if ui.small_button("Sign out").clicked() {
                 epic::logout(root);
+                workers.read_dlc();
                 st.accounts.clear();
             }
         });
@@ -510,6 +511,7 @@ impl GamutApp {
             match sync::apply(&mut self.lib, r.store, &r.plan, sync::decided(&r.choice)) {
                 Ok(a) => {
                     self.workers.achievements(0);
+                    self.workers.read_dlc();
                     self.toasts.success(format!("{}: {} imported, {} updated, {} not imported.", r.store.name(), a.added, a.updated, a.skipped));
                     let mut cfg = self.cfg.write().unwrap();
                     let added = !cfg.stores.iter().any(|k| k == r.store.key());

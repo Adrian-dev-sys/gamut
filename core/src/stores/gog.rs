@@ -73,6 +73,34 @@ fn owned() -> Result<Vec<(String, String)>> {
     })
 }
 
+/// Owned DLC by base game id. Galaxy lists every DLC of a game; only those in the library are owned.
+pub fn dlc() -> Result<HashMap<String, Vec<crate::dlc::Dlc>>> {
+    with_galaxy(read_dlc)
+}
+
+fn read_dlc(c: &rusqlite::Connection) -> Result<HashMap<String, Vec<crate::dlc::Dlc>>> {
+    let mut st = c.prepare(
+        "WITH piece AS (SELECT p.releaseKey, t.type, p.value FROM GamePieces p JOIN GamePieceTypes t ON t.id = p.gamePieceTypeId
+                        WHERE p.releaseKey LIKE 'gog\\_%' ESCAPE '\\' AND json_valid(p.value))
+         SELECT DISTINCT substr(b.releaseKey, 5), substr(d.value, 5), json_extract(n.value, '$.title'), json_extract(i.value, '$.squareIcon')
+         FROM piece b JOIN json_each(b.value, '$.dlcs') d
+         JOIN LibraryReleases l ON l.releaseKey = d.value
+         JOIN piece n ON n.releaseKey = d.value AND n.type = 'title'
+         LEFT JOIN piece i ON i.releaseKey = d.value AND i.type = 'originalImages'
+         WHERE b.type = 'dlcs'",
+    )?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get::<_, Option<String>>(2)?, r.get(3)?)))?;
+    let mut out: HashMap<String, Vec<crate::dlc::Dlc>> = HashMap::new();
+    for r in rows {
+        let (game, id, name, image) = r?;
+        let v = out.entry(game).or_default();
+        if let Some(name) = name.filter(|_| v.iter().all(|d| d.id != id)) {
+            v.push(crate::dlc::Dlc { id, name, image, url: None });
+        }
+    }
+    Ok(out)
+}
+
 /// What Galaxy has saved about one game's achievements.
 #[derive(Debug, Default)]
 pub struct GameAchievements {
@@ -247,6 +275,23 @@ mod tests {
 #[cfg(test)]
 mod achievement_tests {
     use super::*;
+
+    #[test]
+    fn reads_owned_dlc() {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE GamePieceTypes (id, type); CREATE TABLE GamePieces (releaseKey, gamePieceTypeId, value);
+             CREATE TABLE LibraryReleases (id, userId, releaseKey);
+             INSERT INTO GamePieceTypes VALUES (1, 'dlcs'), (2, 'title'), (3, 'originalImages');
+             INSERT INTO GamePieces VALUES ('gog_1', 1, '{\"dlcs\":[\"gog_2\",\"gog_3\"]}'), ('gog_4', 1, '{\"dlcs\":null}'), ('gog_5', 1, 'oops'),
+                 ('gog_2', 2, '{\"title\":\"Expansion\"}'), ('gog_3', 2, '{\"title\":\"Not owned\"}'), ('gog_2', 3, '{\"squareIcon\":\"https://i\"}');
+             INSERT INTO LibraryReleases VALUES (1, 7, 'gog_1'), (2, 7, 'gog_2'), (3, 8, 'gog_2');",
+        )
+        .unwrap();
+        let m = read_dlc(&c).unwrap();
+        let dlc = crate::dlc::Dlc { id: "2".into(), name: "Expansion".into(), image: Some("https://i".into()), url: None };
+        assert_eq!(m, HashMap::from([("1".to_string(), vec![dlc])]));
+    }
 
     #[test]
     fn reads_galaxy_achievements() {

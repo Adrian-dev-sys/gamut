@@ -21,6 +21,8 @@ pub enum Event {
     Achievements(i64),
     /// Fresh screenshot index (newest first).
     Shots(Arc<Vec<gamut_core::screenshots::Shot>>),
+    /// Owned DLC by game id.
+    Dlc(HashMap<i64, Vec<gamut_core::dlc::Dlc>>),
     /// F12 saved a screenshot of this game.
     ShotTaken,
     /// A store's games matched to the library, for the review dialog.
@@ -125,6 +127,7 @@ impl Workers {
             });
         }
         w.index_shots();
+        w.read_dlc();
         let (steam, ctx, starting) = (w.steam_running.clone(), w.ctx.clone(), w.steam_starting.clone());
         let scanner = w.scanner();
         // Steam is the source of truth for Steam playtime: when any Steam game closes (started from Gamut or
@@ -476,6 +479,12 @@ impl Workers {
         });
     }
 
+    /// Reads which DLC is owned, from Steam's, GOG Galaxy's and Gamut's own files.
+    pub fn read_dlc(&self) {
+        let (paths, tx, ctx) = (self.paths.clone(), self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || send_dlc(&paths, &tx, &ctx));
+    }
+
     fn scanner(&self) -> Scanner {
         Scanner {
             paths: self.paths.clone(),
@@ -567,6 +576,7 @@ impl Scanner {
                 scan_folders(&paths, &c, &tx);
             }
             scanning.store(false, Ordering::SeqCst);
+            send_dlc(&paths, &tx, &ctx);
             sizes(&paths, &tx, &ctx);
             let _ = kc.send(());
             let _ = km.send(());
@@ -1179,6 +1189,19 @@ fn local_due(lib: &Library, local: &HashMap<i64, u32>) -> Option<Option<Game>> {
         let st = lib.achievement_state(id).ok()?;
         st.is_none_or(|s| g.last_played > s.fetched).then_some(Some(g))
     })
+}
+
+fn send_dlc(paths: &Paths, tx: &Sender<Event>, ctx: &Context) {
+    static LAST: Mutex<Option<gamut_core::dlc::Reader>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap();
+    match Library::open(&paths.db).and_then(|lib| gamut_core::dlc::all(last.get_or_insert_default(), &lib, &paths.root)) {
+        Ok(m) => {
+            log::info!("DLC: {} owned, for {} games", m.values().map(Vec::len).sum::<usize>(), m.len());
+            let _ = tx.send(Event::Dlc(m));
+            ctx.request_repaint();
+        }
+        Err(e) => log::warn!("DLC not read: {e:#}"),
+    }
 }
 
 /// Open store sessions, with when and for which account they were opened.

@@ -163,7 +163,7 @@ pub fn steam_find(name: &str) -> Result<Vec<(u32, String)>> {
     Ok(r.items.into_iter().map(|i| (i.id, i.name)).collect())
 }
 
-const CDN: &str = "https://shared.cloudflare.steamstatic.com/store_item_assets/steam/apps";
+pub(crate) const CDN: &str = "https://shared.cloudflare.steamstatic.com/store_item_assets/steam/apps";
 
 /// Portrait cover (600x900) from Steam's CDN.
 pub fn steam_cdn_cover(appid: u32) -> Result<Option<Vec<u8>>> {

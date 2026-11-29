@@ -35,6 +35,7 @@ pub fn account(data: &Path) -> Option<super::Account> {
 }
 
 pub fn logout(data: &Path) {
+    let _ = std::fs::remove_file(dlc_file(data));
     let _ = std::fs::remove_file(token_file(data));
 }
 
@@ -179,9 +180,12 @@ fn owned(data: &Path) -> Result<Vec<StoreGame>> {
     let mut cache: HashMap<String, Value> = std::fs::read_to_string(&cache_path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     let mut fetched = 0;
     let mut out = Vec::new();
+    // Games' app names by (namespace, catalog id), and what isn't a game.
+    let (mut apps, mut addons) = (HashMap::new(), Vec::new());
     for it in &items {
         let (ns, cat, app) = (it["namespace"].as_str().unwrap_or(""), it["catalogItemId"].as_str().unwrap_or(""), it["appName"].as_str().unwrap_or(""));
-        if ns.is_empty() || ns == "ue" || cat.is_empty() || app.is_empty() || it["sandboxType"] == "PRIVATE" {
+        // Some add-ons have no app name.
+        if ns.is_empty() || ns == "ue" || cat.is_empty() || it["sandboxType"] == "PRIVATE" {
             continue;
         }
         let key = format!("{ns}:{cat}");
@@ -198,13 +202,22 @@ fn owned(data: &Path) -> Result<Vec<StoreGame>> {
         }
         let Some(item) = cache.get(&key).filter(|v| v.is_object()) else { continue };
         if !is_game(item) {
+            addons.push((ns, item.clone()));
             continue;
         }
+        if app.is_empty() {
+            continue;
+        }
+        apps.insert((ns, cat), app);
         let title = item["title"].as_str().unwrap_or(app).replace(['™', '®'], "").trim().to_string();
         out.push(StoreGame { id: app.into(), name: title, open: Some(install_uri(ns, cat, app)), ..Default::default() });
     }
     if fetched > 0 {
         let _ = std::fs::write(&cache_path, serde_json::to_string(&cache)?);
+    }
+    let dlc = serde_json::to_string(&dlc_of(&apps, &addons))?;
+    if let Err(e) = std::fs::write(dlc_file(data), dlc) {
+        log::warn!("saving Epic's DLC: {e}");
     }
     // Playtime per app name, in seconds.
     let pt = get(&format!("https://library-service.live.use1a.on.epicgames.com/library/api/public/playtime/account/{account}/all"), &tok);
@@ -215,6 +228,42 @@ fn owned(data: &Path) -> Result<Vec<StoreGame>> {
         }
     }
     Ok(out)
+}
+
+fn dlc_file(data: &Path) -> PathBuf {
+    data.join("epic-dlc.json")
+}
+
+/// Owned DLC by its game's app name, as of the last library read.
+pub fn dlc(data: &Path) -> Result<HashMap<String, Vec<crate::dlc::Dlc>>> {
+    if !dlc_file(data).exists() {
+        return Ok(HashMap::new());
+    }
+    Ok(serde_json::from_str(&std::fs::read_to_string(dlc_file(data))?)?)
+}
+
+fn dlc_of(apps: &HashMap<(&str, &str), &str>, addons: &[(&str, Value)]) -> HashMap<String, Vec<crate::dlc::Dlc>> {
+    let mut out: HashMap<String, Vec<crate::dlc::Dlc>> = HashMap::new();
+    for (ns, item) in addons {
+        let mains = item["mainGameItemList"].as_array().into_iter().flatten().chain([&item["mainGameItem"]]);
+        let games: std::collections::BTreeSet<&str> = mains.filter_map(|m| apps.get(&(*ns, m["id"].as_str()?)).copied()).collect();
+        let (Some(id), Some(name)) = (item["id"].as_str(), item["title"].as_str()) else { continue };
+        let images = item["keyImages"].as_array();
+        let image = ["DieselGameBox", "DieselGameBoxTall"].iter().find_map(|t| images?.iter().find(|i| i["type"] == *t)?["url"].as_str());
+        for g in games {
+            let v = out.entry(g.to_string()).or_default();
+            if v.iter().all(|d| d.id != id) {
+                v.push(crate::dlc::Dlc {
+                    id: id.into(),
+                    name: name.replace(['™', '®'], "").trim().into(),
+                    // The originals can be 2560 px wide.
+                    image: image.filter(|u| u.starts_with("https://") && !u.contains('?')).map(|u| format!("{u}?w=480&resize=1")),
+                    url: None,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// Playnite's rules for a catalog item being a game.
@@ -310,5 +359,17 @@ mod tests {
         let ea = serde_json::json!({"categories":[{"path":"applications"}],"customAttributes":{"ThirdPartyManagedApp":{"value":"The EA App"}}});
         let asset = serde_json::json!({"categories":[{"path":"assets"}]});
         assert_eq!([&game, &dlc, &ea, &asset].map(is_game), [true, false, false, false]);
+    }
+
+    #[test]
+    fn matches_dlc_to_its_game() {
+        let apps = HashMap::from([(("ns", "game"), "App"), (("other", "game"), "Other")]);
+        let item = |id: &str, main: &str| {
+            serde_json::json!({"id": id, "title": format!("{id}™"), "mainGameItem": {"id": main}, "mainGameItemList": [{"id": main}],
+                "keyImages": [{"type": "DieselGameBoxTall", "url": "https://tall"}, {"type": "DieselGameBox", "url": "https://wide"}]})
+        };
+        let m = dlc_of(&apps, &[("ns", item("a", "game")), ("ns", item("b", "unknown")), ("ns", serde_json::json!({"id": "c", "title": "Soundtrack"}))]);
+        let dlc = crate::dlc::Dlc { id: "a".into(), name: "a".into(), image: Some("https://wide?w=480&resize=1".into()), url: None };
+        assert_eq!(m, HashMap::from([("App".to_string(), vec![dlc])]));
     }
 }

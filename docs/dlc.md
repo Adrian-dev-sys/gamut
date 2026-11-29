@@ -1,0 +1,8 @@
+# DLC tab
+
+The game page's DLC tab lists the DLC you own for a game; it only shows when there is some. `core/src/dlc.rs` (`all`) reads everything from files, on a worker (`send_dlc`): at start, after each rescan and after a store is read or imported, and after signing out of Epic. Nothing is kept in the database; the app holds game id -> list. A store that can't be read keeps its last list (`Reader`). Tab: `app/src/dlc_view.rs` (cards; images load only when on screen and are freed when the tab is left).
+
+- Steam: apps in `appcache\packageinfo.vdf` (the licenses Steam keeps on this PC, with installed and uninstalled games; free weekends left out) that `appcache\appinfo.vdf` calls DLC, listed under their `parent` (or `dlcforappid`) game. Both are binary KeyValues (`core/src/bkv.rs`, also used for VR support); unknown formats are refused. Only Steam rows get them. `packageinfo.vdf` isn't split by account: with several Steam accounts on a PC, another one's licenses can count. Checked against a real library: it had nearly every owned game, and left out DLC that isn't owned. Steam updates these files on its own, so a new purchase can take until Steam writes them.
+- GOG: a base game's `dlcs` piece in Galaxy's database lists all its DLC; those in `LibraryReleases` are owned. Matched to games by `store_links`.
+- Epic: saved to `<data>\epic-dlc.json` by each read of the owned library (`owned`), from the library items that aren't games, by `mainGameItem`'s catalog id. Extras such as soundtracks count if Epic ties them to a game. Needs a sign-in and a sync; signing out deletes the file. Matched by `store_links`.
+- Xbox and PlayStation: not supported. Neither reference plugin reads owned add-ons. Emulated and other games have no owner to ask.

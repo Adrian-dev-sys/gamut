@@ -13,7 +13,7 @@ use egui::{
 use gamut_core::model::state;
 use gamut_core::{images, Config, Game, Library, Paths, Source};
 use std::sync::atomic::Ordering;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
 mod backups;
@@ -314,6 +314,8 @@ pub struct GamutApp {
     saved_view: (Sort, Filter, [String; 4], Option<i64>),
     /// Achievements of the game on the details page.
     ach: Option<crate::achievements::GameAch>,
+    dlc: HashMap<i64, Vec<gamut_core::dlc::Dlc>>,
+    dlc_view: crate::dlc_view::View,
     /// The shown game's achievement store (`store_of`), reread when links or sign-ins may have changed.
     ach_store: Option<(i64, Option<(gamut_core::stores::Store, gamut_core::stores::achievements::Access)>)>,
     ra_pick: Option<crate::achievements::RetroPick>,
@@ -464,6 +466,8 @@ impl GamutApp {
             saved_view: (sort, filter, [store, platform, tag, completion], saved_coll),
             ach: None,
             ach_store: None,
+            dlc: HashMap::new(),
+            dlc_view: Default::default(),
             ra_pick: None,
             ach_tab: None,
             stats_tab: None,
@@ -572,9 +576,10 @@ impl GamutApp {
             }
             match ev {
                 Event::Shots(v) => self.shots.set_all(v),
+                Event::Dlc(m) => self.dlc = m,
                 Event::ShotTaken => self.workers.index_shots(),
                 Event::SignedIn(store, name) => self.store_signed_in(store, name),
-                Event::StoreReview(store, r) => match r {
+                Event::StoreReview(store, r) => match r.inspect(|_| self.workers.read_dlc()) {
                     Ok(_) if self.store_review.is_some() => self.reviews_next.push(store),
                     Ok(plan) => self.store_review = Some(stores::Review::new(store, plan, self.cfg.read().unwrap().psn_plus)),
                     Err(e) => self.toasts.error(format!("Reading {} failed: {e}", store.name())),
@@ -1861,6 +1866,12 @@ impl GamutApp {
                     tabs.push((2, if n > 0 { format!("Sessions  {n}") } else { "Sessions".into() }));
                     let shots = self.shots.count(id);
                     tabs.push((3, if shots > 0 { format!("Screenshots  {shots}") } else { "Screenshots".into() }));
+                    let dlc = self.dlc.get(&id).map_or(0, Vec::len);
+                    if dlc > 0 {
+                        tabs.push((4, format!("DLC  {dlc}")));
+                    } else if self.detail_tab == 4 {
+                        self.detail_tab = 0;
+                    }
                     for (i, label) in tabs {
                         let on = self.detail_tab == i || (i == 0 && self.detail_tab == 1 && ach_src.is_none());
                         let text = RichText::new(label).size(15.0).color(if on { theme::TEXT() } else { TEXT_DIM() });
@@ -1989,6 +2000,9 @@ impl GamutApp {
                         if crate::shots_view::strip(ui, &mut self.shots, &g) {
                             self.detail_tab = 3;
                         }
+                    }
+                    if let Some(list) = self.dlc.get(&id).filter(|_| self.detail_tab == 4) {
+                        self.dlc_view.section(ui, id, list);
                     }
                     if let (Some(a), Some(src), true) = (self.ach.as_mut().filter(|a| a.id == id), ach_src, show_ach) {
                         let busy = self.workers.ach_busy.lock().unwrap().contains(&id);
@@ -2478,6 +2492,7 @@ impl GamutApp {
     fn remove_games(&mut self, ids: &[i64]) -> anyhow::Result<()> {
         let r = ids.iter().try_for_each(|&id| {
             self.lib.delete(id)?;
+            self.dlc.remove(&id); // ids can be reused
             for p in [self.paths.cover(id), self.paths.thumb(id), self.paths.hero(id), self.paths.icon(id)] {
                 let _ = std::fs::remove_file(p);
             }
@@ -3560,6 +3575,7 @@ impl eframe::App for GamutApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.handle_events();
+        self.dlc_view.free(&ctx);
         match self.theme_watch.poll(&ctx) {
             Some(Ok(())) => self.toasts.info("Theme applied."),
             Some(Err(e)) => self.toasts.error(e),
