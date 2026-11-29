@@ -1851,6 +1851,11 @@ impl GamutApp {
             let show_ach = ach_src.is_some() && self.detail_tab == 1;
             let show_sessions = self.detail_tab == 2;
             let show_shots = self.detail_tab == 3;
+            let dlc = self.dlc.get(&id).map_or(0, Vec::len);
+            if dlc == 0 && self.detail_tab == 4 {
+                self.detail_tab = 0;
+            }
+            let show_dlc = self.detail_tab == 4;
             if self.sessions.as_ref().is_none_or(|s| s.id != id) {
                 self.sessions = Some(crate::sessions_view::GameSessions::load(&self.lib, id));
             }
@@ -1866,11 +1871,8 @@ impl GamutApp {
                     tabs.push((2, if n > 0 { format!("Sessions  {n}") } else { "Sessions".into() }));
                     let shots = self.shots.count(id);
                     tabs.push((3, if shots > 0 { format!("Screenshots  {shots}") } else { "Screenshots".into() }));
-                    let dlc = self.dlc.get(&id).map_or(0, Vec::len);
                     if dlc > 0 {
                         tabs.push((4, format!("DLC  {dlc}")));
-                    } else if self.detail_tab == 4 {
-                        self.detail_tab = 0;
                     }
                     for (i, label) in tabs {
                         let on = self.detail_tab == i || (i == 0 && self.detail_tab == 1 && ach_src.is_none());
@@ -1978,12 +1980,12 @@ impl GamutApp {
                     if show_shots {
                         crate::shots_view::game_tab(ui, &mut self.shots, &g);
                     }
-                    if let (false, false, false, Some(n)) = (show_ach, show_sessions, show_shots, g.notes.as_deref()) {
+                    if let (false, false, false, false, Some(n)) = (show_ach, show_sessions, show_shots, show_dlc, g.notes.as_deref()) {
                         theme::section(ui, "Notes");
                         ui.add(egui::Label::new(n).wrap());
                         ui.add_space(14.0);
                     }
-                    if !show_ach && !show_sessions && !show_shots {
+                    if !show_ach && !show_sessions && !show_shots && !show_dlc {
                         theme::section(ui, "Description");
                         ui.vertical(|ui| {
                             match &g.description {
@@ -2001,7 +2003,7 @@ impl GamutApp {
                             self.detail_tab = 3;
                         }
                     }
-                    if let Some(list) = self.dlc.get(&id).filter(|_| self.detail_tab == 4) {
+                    if let Some(list) = self.dlc.get(&id).filter(|_| show_dlc) {
                         self.dlc_view.section(ui, id, list);
                     }
                     if let (Some(a), Some(src), true) = (self.ach.as_mut().filter(|a| a.id == id), ach_src, show_ach) {

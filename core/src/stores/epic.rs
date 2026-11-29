@@ -178,7 +178,7 @@ fn owned(data: &Path) -> Result<Vec<StoreGame>> {
     }
     let cache_path = data.join("epic-catalog.json");
     let mut cache: HashMap<String, Value> = std::fs::read_to_string(&cache_path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-    let mut fetched = 0;
+    let (mut fetched, mut failed) = (0, false);
     let mut out = Vec::new();
     // Games' app names by (namespace, catalog id), and what isn't a game.
     let (mut apps, mut addons) = (HashMap::new(), Vec::new());
@@ -197,7 +197,10 @@ fn owned(data: &Path) -> Result<Vec<StoreGame>> {
                     fetched += 1;
                 }
                 Ok(_) => log::info!("Epic catalog has no {key}"),
-                Err(e) => log::warn!("Epic catalog {key}: {e:#}"),
+                Err(e) => {
+                    failed = true;
+                    log::warn!("Epic catalog {key}: {e:#}");
+                }
             }
         }
         let Some(item) = cache.get(&key).filter(|v| v.is_object()) else { continue };
@@ -215,9 +218,12 @@ fn owned(data: &Path) -> Result<Vec<StoreGame>> {
     if fetched > 0 {
         let _ = std::fs::write(&cache_path, serde_json::to_string(&cache)?);
     }
-    let dlc = serde_json::to_string(&dlc_of(&apps, &addons))?;
-    if let Err(e) = std::fs::write(dlc_file(data), dlc) {
-        log::warn!("saving Epic's DLC: {e}");
+    // An incomplete read keeps the last DLC list.
+    if !failed {
+        let dlc = serde_json::to_string(&dlc_of(&apps, &addons))?;
+        if let Err(e) = std::fs::write(dlc_file(data), dlc) {
+            log::warn!("saving Epic's DLC: {e}");
+        }
     }
     // Playtime per app name, in seconds.
     let pt = get(&format!("https://library-service.live.use1a.on.epicgames.com/library/api/public/playtime/account/{account}/all"), &tok);
