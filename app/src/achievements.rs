@@ -233,11 +233,13 @@ fn card(ui: &mut Ui, a: &Achievement, w: f32) {
                 let icon = if open || a.icon_locked.is_empty() { &a.icon } else { &a.icon_locked };
                 let size = vec2(64.0, 64.0);
                 if icon.starts_with("http") {
-                    let img = egui::Image::new(icon.as_str())
+                    // Locked ones in greyscale, also the store's own (some are only dimmed or in color).
+                    let uri = if open { icon.clone() } else { format!("{}{icon}", crate::gray::PREFIX) };
+                    let img = egui::Image::new(uri)
                         .corner_radius(6)
                         .texture_options(ICON_TEX)
                         .fit_to_exact_size(size);
-                    ui.add(if open || !a.icon_locked.is_empty() { img } else { img.tint(Color32::from_gray(90)) });
+                    ui.add(if open || !a.icon_locked.is_empty() { img } else { img.tint(Color32::from_gray(150)) });
                 } else {
                     let (r, _) = ui.allocate_exact_size(size, Sense::hover());
                     ui.painter().rect_filled(r, 4.0, theme::CARD_HI());

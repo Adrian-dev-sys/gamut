@@ -6,6 +6,7 @@ mod avif;
 mod capture;
 mod dlc_view;
 mod editor;
+mod gray;
 mod gamepad;
 mod health_ui;
 mod keycheck;
@@ -104,6 +105,7 @@ fn main() -> eframe::Result {
             avif::register();
             std::thread::spawn(video::remove_old_cache);
             egui_extras::install_image_loaders(&cc.egui_ctx);
+            gray::install(&cc.egui_ctx);
             let mut app = ui::GamutApp::new(cc, paths)?;
             if std::env::args().any(|a| a == "--tray") {
                 app.start_in_tray();
