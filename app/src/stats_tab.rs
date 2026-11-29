@@ -749,7 +749,7 @@ fn covers(ui: &mut Ui, list: &[Cover], thumbs: &mut ThumbCache, open: &mut Optio
                 ui.painter().rect_stroke(cover, 6.0, Stroke::new(2.0, ACCENT()), egui::StrokeKind::Outside);
             }
             let name = fit(ui, &c.name, FontId::proportional(b), TEXT(), COVER_W);
-            let text = fit(ui, &c.text, theme::bold(b), ACCENT(), COVER_W);
+            let text = fit(ui, &c.text, theme::bold(b), TEXT(), COVER_W);
             let y = cover.bottom() + 8.0;
             let next = y + name.size().y + 2.0;
             ui.painter().galley(pos2(r.left(), y), name, TEXT());
