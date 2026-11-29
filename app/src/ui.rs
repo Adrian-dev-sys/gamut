@@ -289,6 +289,8 @@ pub struct GamutApp {
     /// Backup the user asked to restore (confirming).
     confirm_restore: Option<std::path::PathBuf>,
     store_review: Option<stores::Review>,
+    /// Stores read while a review was open; they're read again once it closes.
+    reviews_next: Vec<gamut_core::stores::Store>,
     several: Option<stores::Several>,
     sign_in: stores::SignInUi,
     picker: Option<Picker>,
@@ -438,6 +440,7 @@ impl GamutApp {
             storage: Default::default(),
             confirm_restore: None,
             store_review: None,
+            reviews_next: Vec::new(),
             several: None,
             sign_in: Default::default(),
             picker: None,
@@ -561,6 +564,7 @@ impl GamutApp {
                 Event::ShotTaken => self.workers.index_shots(),
                 Event::SignedIn(store, name) => self.store_signed_in(store, name),
                 Event::StoreReview(store, r) => match r {
+                    Ok(_) if self.store_review.is_some() => self.reviews_next.push(store),
                     Ok(plan) => self.store_review = Some(stores::Review::new(store, plan)),
                     Err(e) => self.toasts.error(format!("Reading {} failed: {e}", store.name())),
                 },
@@ -3228,6 +3232,8 @@ fn short_platform(g: &Game) -> String {
         "Game Boy Color" => "GBC".into(),
         "Game Boy" => "GB".into(),
         "Xbox 360" => "X360".into(),
+        "Xbox One" => "XOne".into(),
+        "Xbox Series" => "Series X|S".into(),
         _ => p.strip_prefix("PlayStation ").map_or(p.to_string(), |n| format!("PS{n}")),
     }
 }

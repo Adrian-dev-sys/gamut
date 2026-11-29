@@ -21,6 +21,16 @@ pub struct StoreGame {
     pub open: Option<String>,
     /// Playtime the store counted, in minutes.
     pub playtime_min: Option<i64>,
+    /// The console of a console-only game (None = PC); those can't be started or installed here.
+    pub platform: Option<String>,
+}
+
+/// A store's signed-in account.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Account {
+    pub name: String,
+    /// The store refused the saved sign-in: the user has to sign in again.
+    pub expired: bool,
 }
 
 /// The stores Gamut can import, by the name it stores in `games.store`.
@@ -62,6 +72,20 @@ impl Store {
             Store::Epic => epic::scan(data),
             Store::Xbox => xbox::scan(data),
         }
+    }
+
+    /// The signed-in account (read from its file, not checked online).
+    pub fn account(self, data: &std::path::Path) -> Option<Account> {
+        match self {
+            Store::Gog => None,
+            Store::Epic => epic::account(data),
+            Store::Xbox => xbox_account::account(data),
+        }
+    }
+
+    /// Whether a store id is a console-only game's.
+    pub fn console_id(self, id: &str) -> bool {
+        self == Store::Xbox && id.starts_with(xbox_account::CONSOLE)
     }
 
     /// Installed games only: local and cheap, for polling.

@@ -9,6 +9,9 @@
 - Linked rows missing from a sync's scan go back to Install unless their exe still works (`sync::missing`).
 - `StoreGame.open` overrides the store link per game; `playtime_min` only ever raises a row's playtime.
 
+- Each store has its own busy state (`Workers::store_busy`). A review that's ready while another is open is read again once that one closes (`reviews_next`).
+- Expired sign-ins (`Store::account(..).expired`): after a store's sync, an error toast (stays until dismissed) says to sign in again, once per run and on manual actions (`sign_in_expired`). Only stores kept in sync are checked in the background.
+
 ## Matching (`sync::plan`)
 1. Linked before → follows the store.
 2. Exact: an unlinked custom row whose exe/args contain the store link (`Store::launches`, e.g. Playnite's `openGameView/<id>`) → linked.
@@ -33,7 +36,7 @@ First import goes through the review dialog (Settings → Stores → Import game
 - Owned: library service pages (`nextCursor`), each item's catalog entry (cached for good in `epic-catalog.json`), playtime in seconds by `artifactId` = app name. `is_game` uses Playnite's rules: `applications` only; no DLC (except `addons/launchable`), extras, plugins, Unreal assets (`ue`), or games the EA app / Ubisoft Connect manage.
 - Installed: `%ProgramData%\Epic\EpicGamesLauncher\Data\Manifests\*.item`; incomplete installs, add-ons and plugins skipped. The store id is the `AppName`.
 - Play: `com.epicgames.launcher://apps/<ns>%3A<item>%3A<app>?action=launch&silent=true`, timed by watching the install folder. Install: same link with `?action=install` (undocumented; Playnite opens `com.epicgames.launcher://store/library`, the fallback in `Store::open_uri`).
-- A failed sync (offline, expired sign-in) changes nothing; only manual actions show the error, the rest log it.
+- A failed sync (offline, expired sign-in) changes nothing; only manual actions show the error, the rest log it. A refused refresh (HTTP 400–403) adds `expired: true` to `epic.json` and keeps the token; the next refresh that works clears it.
 
 ## Xbox / Microsoft Store (`stores/xbox.rs`)
 - Installed games (found without an account): packages under `HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages` (`PackageRootFolder`) that have a `MicrosoftGame.config`. Older UWP games without that file are found only if the account's cached list has them. The highest version of a package wins.
@@ -46,7 +49,10 @@ First import goes through the review dialog (Settings → Stores → Import game
 
 ### Xbox account (`stores/xbox_account.rs`, window in `app/src/signin.rs`)
 - Same calls and client id as Playnite's plugin: Microsoft code → access/refresh tokens → Xbox user token → XSTS session → titlehub `titlehistory` (PC games with a package name) + userstats `MinutesPlayed` (missing for some accounts).
-- The list is *played* titles: not owned-but-never-started games, the Game Pass catalog or console-only games. Some may no longer be in the Store or the subscription, so Install only opens their page.
+- Console games (`StoreGame.platform` set): titles for a console without a PC package; only types named like apps are left out. Games on both are PC games. Id `CONSOLE_<titleId>`; platform: the oldest console in `devices` (newer ones run older games), named like Playnite's ("Microsoft Xbox 360"). Fields follow Playnite's code, not checked against a real account's list.
+- They match only rows of the same console, ignoring its name at the end ("Banjo-Kazooie Xbox 360"), always as doubts. `follow` sets only store, playtime and a not-installed state for rows without an exe; never the launch, so emulator setups stay. `missing` skips them. Nothing starts or installs them, so Play is disabled.
+- Syncs leave console games out until one was linked, imported or skipped in the review (`sync::consoles_reviewed`), so the whole history never imports unasked.
+- The list is *played* titles: not owned-but-never-started games or the Game Pass catalog. Some may no longer be in the Store or the subscription, so Install only opens their page.
 - Why a window: device-code sign-in is refused for this client id, and the final page removes the code from the address (`removed=true`), so pasting isn't reliable. The code is taken from the navigation itself, which is cancelled.
 - Window: `gamut.exe --signin xbox`, its own process (one winit event loop per process), started before the lock and the log. It prints `code:…`, `error:…` or an empty line (closed). It closes when its stdin closes, so it never outlives Gamut. Gamut exchanges the code.
 - `<data>\xbox.json`: gamertag and the DPAPI-encrypted refresh token, which rotates (one refresh at a time); no token = expired. `<data>\xbox-games.json`: the last list read, used when the account can't be read so installed games still sync. Neither is in backups; sign out deletes both.

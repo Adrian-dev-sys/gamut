@@ -25,10 +25,13 @@ fn token_file(data: &Path) -> PathBuf {
     data.join("epic.json")
 }
 
-/// The signed-in account's display name.
-pub fn account(data: &Path) -> Option<String> {
+/// Refresh tokens rotate: two refreshes (or a sign-in) at once would invalidate each other.
+static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The signed-in account.
+pub fn account(data: &Path) -> Option<super::Account> {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(token_file(data)).ok()?).ok()?;
-    Some(v["name"].as_str().unwrap_or("Epic account").to_string())
+    Some(super::Account { name: v["name"].as_str().unwrap_or("Epic account").into(), expired: v["expired"] == true })
 }
 
 pub fn logout(data: &Path) {
@@ -37,6 +40,7 @@ pub fn logout(data: &Path) {
 
 /// Signs in with the code from `login_url` (the bare code, or the whole JSON page pasted).
 pub fn login(data: &Path, pasted: &str) -> Result<String> {
+    let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let code = code_from(pasted).context("there's no authorization code in that (if it says null, sign in on Epic's site and open the page again)")?;
     let t = token(&[("grant_type", "authorization_code"), ("code", &code), ("token_type", "eg1")])
         .map_err(|e| rejected(e, "Epic didn't accept the code (it works once, for a few minutes)"))?;
@@ -81,6 +85,19 @@ fn save(data: &Path, t: &Value) -> Result<()> {
     let out = serde_json::json!({
         "account": t["account_id"], "name": t["displayName"], "refresh": sealed,
     });
+    write(data, &out)
+}
+
+/// Keeps the token: a later refresh that works clears the mark.
+fn mark_expired(data: &Path, v: &Value) {
+    let mut v = v.clone();
+    v["expired"] = true.into();
+    if let Some(e) = token_file(data).exists().then(|| write(data, &v).err()).flatten() {
+        log::warn!("saving the Epic sign-in state: {e:#}");
+    }
+}
+
+fn write(data: &Path, out: &Value) -> Result<()> {
     let tmp = token_file(data).with_extension("json.tmp");
     std::fs::write(&tmp, out.to_string())?;
     std::fs::rename(&tmp, token_file(data))?;
@@ -89,13 +106,21 @@ fn save(data: &Path, t: &Value) -> Result<()> {
 
 /// A fresh access token and the account id; the rotated refresh token is saved.
 fn session(data: &Path) -> Result<(String, String)> {
-    // Refresh tokens rotate: two refreshes at once would invalidate each other.
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let v: Value = serde_json::from_str(&std::fs::read_to_string(token_file(data)).context("not signed in to Epic")?)?;
-    let refresh = v["refresh"].as_str().and_then(crate::secret::open).context("the Epic sign-in can't be read on this Windows account; sign in again")?;
-    let mut t = token(&[("grant_type", "refresh_token"), ("refresh_token", &refresh), ("token_type", "eg1")])
-        .map_err(|e| rejected(e, "the Epic sign-in expired; sign out and in again in Settings → Stores"))?;
+    let Some(refresh) = v["refresh"].as_str().and_then(crate::secret::open) else {
+        mark_expired(data, &v);
+        bail!("the Epic sign-in can't be read on this Windows account; sign in again");
+    };
+    let mut t = match token(&[("grant_type", "refresh_token"), ("refresh_token", &refresh), ("token_type", "eg1")]) {
+        Ok(t) => t,
+        Err(e) => {
+            if matches!(e.downcast_ref(), Some(ureq::Error::StatusCode(400..=403))) {
+                mark_expired(data, &v);
+            }
+            return Err(rejected(e, "the Epic sign-in expired; sign in again in Settings → Stores"));
+        }
+    };
     if !token_file(data).exists() {
         bail!("signed out of Epic");
     }
@@ -247,6 +272,25 @@ fn parse_manifest(text: &str) -> Option<StoreGame> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expired_sign_ins_are_marked() {
+        let dir = std::env::temp_dir().join(format!("gamut-epic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Signed out meanwhile: nothing comes back.
+        mark_expired(&dir, &serde_json::json!({}));
+        assert!(account(&dir).is_none());
+        let t = serde_json::json!({"account_id": "1", "displayName": "Tag", "refresh_token": "r"});
+        let expired = || account(&dir).unwrap().expired;
+        save(&dir, &t).unwrap();
+        assert!(!expired());
+        let v = serde_json::from_str(&std::fs::read_to_string(token_file(&dir)).unwrap()).unwrap();
+        mark_expired(&dir, &v);
+        assert!(expired() && account(&dir).unwrap().name == "Tag");
+        save(&dir, &t).unwrap();
+        assert!(!expired());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn codes_manifests_and_filters() {

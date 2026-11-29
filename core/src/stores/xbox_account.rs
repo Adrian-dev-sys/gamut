@@ -1,5 +1,6 @@
-//! Xbox account: PC games it has played (Xbox has no list of owned ones) and their playtime, like Playnite's plugin.
+//! Xbox account: PC and console games it has played (Xbox has no list of owned ones) and their playtime, like Playnite's plugin.
 //! The sign-in window (app/src/signin.rs) gets the code; `<data>\xbox.json` keeps the refresh token, DPAPI-encrypted.
+use super::Account;
 use crate::http::{agent, encode, throttle};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
@@ -15,20 +16,23 @@ const REDIRECT: &str = "https://login.live.com/oauth20_desktop.srf";
 /// Refresh tokens rotate: one refresh (or sign-in) at a time.
 static LOCK: Mutex<()> = Mutex::new(());
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Account {
-    pub name: String,
-    /// Microsoft refused the saved sign-in; the last known games are used until the next one.
-    pub expired: bool,
-}
+/// Starts console-only games' ids, followed by Xbox's title id: they have no PC package.
+pub const CONSOLE: &str = "CONSOLE_";
 
-/// A PC game of the account, as cached in `<data>\xbox-games.json`.
+/// Xbox's device names, oldest first (newer consoles also run the older ones' games), and Playnite's platform names.
+const CONSOLES: [(&str, &str); 3] =
+    [("Xbox360", "Microsoft Xbox 360"), ("XboxOne", "Microsoft Xbox One"), ("XboxSeries", "Microsoft Xbox Series")];
+
+/// A game of the account, as cached in `<data>\xbox-games.json`.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Title {
-    /// Package family name.
+    /// Package family name, or `CONSOLE` + title id.
     pub id: String,
     pub name: String,
     pub minutes: Option<i64>,
+    /// Console-only games: their console.
+    #[serde(default)]
+    pub platform: Option<String>,
 }
 
 pub fn login_url() -> String {
@@ -125,7 +129,7 @@ fn token(form: &[(&str, &str)]) -> Result<Option<(String, String)>> {
     let v: Value = r.body_mut().read_json().with_context(|| format!("Microsoft's sign-in answered HTTP {status}"))?;
     match (v["access_token"].as_str(), v["refresh_token"].as_str()) {
         (Some(a), Some(r)) => Ok(Some((a.into(), r.into()))),
-        _ if v["error"] == "invalid_grant" => Ok(None),
+        _ if matches!(v["error"].as_str(), Some("invalid_grant" | "interaction_required" | "login_required" | "consent_required")) => Ok(None),
         _ => bail!("Microsoft's sign-in failed: {} (HTTP {status})", v["error"].as_str().unwrap_or("no token")),
     }
 }
@@ -204,7 +208,7 @@ fn session(data: &Path) -> Result<Xsts> {
     xsts(&access)
 }
 
-/// The account's PC games. Offline or with an expired sign-in: the last known ones, so installed games still sync.
+/// The account's games. Offline or with an expired sign-in: the last known ones, so installed games still sync.
 pub fn titles(data: &Path) -> Result<Vec<Title>> {
     if account(data).is_none() {
         return Ok(Vec::new());
@@ -245,45 +249,56 @@ fn fetch(data: &Path) -> Result<Vec<Title>> {
         .body_mut()
         .read_json()?;
     let list = v["titles"].as_array().context("Xbox sent no game list")?;
-    let mut games = pc_games(list);
+    let mut games = games(list);
     let ids: Vec<&str> = games.iter().map(|(t, _)| t.as_str()).collect();
-    match minutes(&x, &ids) {
-        Ok(m) => games.iter_mut().for_each(|(t, g)| g.minutes = m.get(t).copied()),
-        Err(e) => log::warn!("Xbox playtime not read: {e:#}"),
-    }
+    let m = minutes(&x, &ids);
+    games.iter_mut().for_each(|(t, g)| g.minutes = m.get(t).copied());
     Ok(games.into_iter().map(|(_, g)| g).collect())
 }
 
-/// (title id, game) of the history's PC games; console-only games and apps are left out.
-fn pc_games(list: &[Value]) -> Vec<(String, Title)> {
-    list.iter()
-        .filter(|t| t["type"] == "Game" && t["devices"].as_array().is_some_and(|d| d.iter().any(|d| d == "PC")))
+/// (title id, game) of the history's games, PC ones first; apps are left out. Games on both count as PC games.
+fn games(list: &[Value]) -> Vec<(String, Title)> {
+    let mut out: Vec<(String, Title)> = list
+        .iter()
         .filter_map(|t| {
-            let id = t["pfn"].as_str().filter(|p| !p.is_empty())?;
+            let title = t["titleId"].as_str()?.to_string();
+            let kind = t["type"].as_str().unwrap_or("");
+            let on = |d: &str| t["devices"].as_array().is_some_and(|v| v.iter().any(|x| x == d));
+            let pfn = t["pfn"].as_str().filter(|p| !p.is_empty() && kind == "Game" && on("PC"));
+            let (id, platform) = match pfn {
+                Some(p) => (p.to_string(), None),
+                // Playnite takes any type here; only apps are sure not to be games.
+                None if kind.to_lowercase().contains("app") => return None,
+                None => {
+                    let (_, p) = CONSOLES.iter().find(|(d, _)| on(d))?;
+                    (format!("{CONSOLE}{title}"), Some(p.to_string()))
+                }
+            };
             let mut name = t["name"].as_str()?.replace(['™', '®'], "");
             for s in ["(PC)", "(Windows)", "for Windows 10", "- Windows 10"] {
                 name = name.replace(s, "");
             }
             let name = name.trim().to_string();
-            let title = t["titleId"].as_str()?.to_string();
-            (!name.is_empty()).then(|| (title, Title { id: id.into(), name, minutes: None }))
+            (!name.is_empty()).then(|| (title, Title { id, name, minutes: None, platform }))
         })
-        .collect()
+        .collect();
+    out.sort_by_key(|(_, g)| g.platform.is_some());
+    out
 }
 
-/// Minutes played by title id (missing for some games and accounts).
-fn minutes(x: &Xsts, ids: &[&str]) -> Result<HashMap<String, i64>> {
+/// Minutes played by title id (missing for some games and accounts). A failed request only loses its own games.
+fn minutes(x: &Xsts, ids: &[&str]) -> HashMap<String, i64> {
     let mut out = HashMap::new();
     for part in ids.chunks(100) {
         let stats: Vec<Value> = part.iter().map(|id| json!({ "name": "MinutesPlayed", "titleid": id })).collect();
         let body = json!({ "arrangebyfield": "xuid", "stats": stats, "xuids": [x.xuid] });
-        let (status, v) = post("https://userstats.xboxlive.com/batch", "2", Some(&x.auth), &body)?;
-        if status != 200 {
-            bail!("HTTP {status}");
+        match post("https://userstats.xboxlive.com/batch", "2", Some(&x.auth), &body) {
+            Ok((200, v)) => out.extend(parse_minutes(&v)),
+            Ok((status, _)) => log::warn!("Xbox playtime not read for {} games: HTTP {status}", part.len()),
+            Err(e) => log::warn!("Xbox playtime not read for {} games: {e:#}", part.len()),
         }
-        out.extend(parse_minutes(&v));
     }
-    Ok(out)
+    out
 }
 
 fn parse_minutes(v: &Value) -> HashMap<String, i64> {
@@ -326,11 +341,16 @@ mod tests {
 
         let list = [
             json!({"titleId": "1", "pfn": "A_x", "type": "Game", "name": "Forza™ (PC)", "devices": ["PC", "XboxOne"]}),
-            json!({"titleId": "2", "pfn": "B_x", "type": "Game", "name": "Console", "devices": ["Xbox360"]}),
+            json!({"titleId": "2", "pfn": "B_x", "type": "Game", "name": "Halo® 3", "devices": ["XboxSeries", "XboxOne", "Xbox360"]}),
             json!({"titleId": "3", "pfn": "C_x", "type": "App", "name": "Movies", "devices": ["PC"]}),
             json!({"titleId": "4", "pfn": null, "type": "Game", "name": "Win32", "devices": ["PC"]}),
+            json!({"titleId": "5", "pfn": "D_x", "type": "Application", "name": "TV", "devices": ["XboxOne"]}),
         ];
-        assert_eq!(pc_games(&list), [("1".to_string(), Title { id: "A_x".into(), name: "Forza".into(), minutes: None })]);
+        let got: Vec<_> = games(&list).into_iter().map(|(_, g)| (g.id, g.name, g.platform)).collect();
+        let want = [("A_x", "Forza", None), ("CONSOLE_2", "Halo 3", Some("Microsoft Xbox 360"))];
+        assert_eq!(got, want.map(|(i, n, p)| (i.to_string(), n.to_string(), p.map(String::from))));
+        // Saved by an older version.
+        assert_eq!(serde_json::from_value::<Title>(json!({"id": "A", "name": "B", "minutes": null})).unwrap().platform, None);
         let m = parse_minutes(&json!({"statlistscollection": [{"stats": [{"titleid": "1", "value": "90"}, {"titleid": "2"}]}]}));
         assert_eq!((m.len(), m.get("1")), (1, Some(&90)));
         assert!(parse_minutes(&json!({})).is_empty());
@@ -347,7 +367,7 @@ mod tests {
         // Expired: no request is made, and the last known games still count.
         write(&token_file(&dir), &json!({ "name": "Tag" })).unwrap();
         assert!(account(&dir).unwrap().expired && titles(&dir).is_err());
-        let t = Title { id: "A_x".into(), name: "Forza".into(), minutes: Some(5) };
+        let t = Title { id: "A_x".into(), name: "Forza".into(), minutes: Some(5), platform: None };
         write(&cache_file(&dir), &json!([t])).unwrap();
         assert_eq!(titles(&dir).unwrap(), [t]);
         logout(&dir);

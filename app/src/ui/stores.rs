@@ -1,7 +1,7 @@
 //! Settings → Stores, and the review dialog that matches a store's games to the library before importing.
 use super::*;
 use gamut_core::stores::sync::{self, Decision, Match, Planned};
-use gamut_core::stores::{xbox_account, Store};
+use gamut_core::stores::{xbox_account, Account, Store};
 use gamut_core::health;
 use std::collections::HashMap;
 
@@ -49,9 +49,9 @@ impl Several {
 
 /// The Stores tab.
 pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Library, workers: &crate::workers::Workers, root: &std::path::Path, sign_in: &mut SignInUi) -> Option<Ask> {
-    let busy = workers.store_busy.load(Ordering::Relaxed);
     let mut review = None;
     for store in Store::ALL {
+        let busy = workers.store_busy(store);
         theme::section(ui, store.name());
         let on = s.stores.iter().any(|k| k == store.key());
         let linked = lib.store_links(store.name()).map(|l| l.len()).unwrap_or(0);
@@ -61,8 +61,9 @@ pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Lib
                            Games that aren't installed get Install, which opens them in GOG Galaxy.",
             Store::Epic => "Installed games are always found. Signing in adds the games you own and Epic's playtime. \
                             Games start and install through the Epic Games Launcher.",
-            Store::Xbox => "Games installed with the Xbox app or the Microsoft Store are always found. Signing in adds the PC games \
+            Store::Xbox => "Games installed with the Xbox app or the Microsoft Store are always found. Signing in adds the PC and console games \
                             you've played and Xbox's playtime; Xbox doesn't list owned games you never started. \
+                            Syncing adds new console games only once you've imported or skipped some in Review. \
                             Install opens a game's Microsoft Store page; Game Pass games need an active subscription.",
         }));
         if store == Store::Epic {
@@ -76,7 +77,8 @@ pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Lib
             if ui.add_enabled(!busy, egui::Button::new(label)).on_hover_text("Shows what's new and what may already be in your library before anything changes").clicked() {
                 review = Some(Ask::Review(store));
             }
-            if busy {
+            // Not while signing in: that has its own message.
+            if busy && !(store == Store::Xbox && sign_in.waiting) {
                 ui.spinner();
             }
             if on {
@@ -110,24 +112,34 @@ pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Lib
 pub(super) struct SignInUi {
     /// Epic authorization code being pasted.
     code: String,
-    /// Epic's signed-in name, read once (None = read it again).
-    account: Option<Option<String>>,
-    /// The Xbox account and when it was read (a sync can find it expired).
-    xbox: Option<(std::time::Instant, Option<xbox_account::Account>)>,
+    /// Each store's account and when it was read (a sync can find it expired).
+    accounts: HashMap<&'static str, (std::time::Instant, Option<Account>)>,
     /// Microsoft's window is open.
     waiting: bool,
 }
 
+impl SignInUi {
+    fn account(&mut self, store: Store, root: &std::path::Path) -> Option<Account> {
+        let read = || (std::time::Instant::now(), store.account(root));
+        let e = self.accounts.entry(store.key()).or_insert_with(read);
+        if e.0.elapsed().as_secs() >= 5 {
+            *e = read();
+        }
+        e.1.clone()
+    }
+}
+
+fn account_label(a: &Account) -> String {
+    if a.expired { format!("Sign-in expired for {}", a.name) } else { format!("Signed in as {}", a.name) }
+}
+
 /// Who's signed in to Xbox and Sign out, or the button that opens Microsoft's sign-in window.
 fn xbox_sign_in(ui: &mut Ui, root: &std::path::Path, st: &mut SignInUi, workers: &crate::workers::Workers) {
-    if st.xbox.as_ref().is_none_or(|(at, _)| at.elapsed().as_secs() >= 5) {
-        st.xbox = Some((std::time::Instant::now(), xbox_account::account(root)));
-    }
-    let account = st.xbox.as_ref().and_then(|(_, a)| a.clone());
-    let busy = workers.store_busy.load(Ordering::Relaxed);
+    let account = st.account(Store::Xbox, root);
+    let busy = workers.store_busy(Store::Xbox);
     ui.horizontal(|ui| {
         if let Some(a) = &account {
-            ui.label(if a.expired { format!("Sign-in expired for {}", a.name) } else { format!("Signed in as {}", a.name) });
+            ui.label(account_label(a));
         }
         if account.as_ref().is_none_or(|a| a.expired) && ui.add_enabled(!busy, egui::Button::new("Sign in with Microsoft…")).clicked() {
             workers.xbox_login();
@@ -140,7 +152,7 @@ fn xbox_sign_in(ui: &mut Ui, root: &std::path::Path, st: &mut SignInUi, workers:
         }
         if account.is_some() && ui.small_button("Sign out").clicked() {
             xbox_account::logout(root);
-            st.xbox = None;
+            st.accounts.clear();
         }
     });
     if account.is_none() {
@@ -154,23 +166,24 @@ fn xbox_sign_in(ui: &mut Ui, root: &std::path::Path, st: &mut SignInUi, workers:
 /// Signed in: who, and sign out. Else: open Epic's page, paste the code it shows.
 fn epic_sign_in(ui: &mut Ui, root: &std::path::Path, st: &mut SignInUi, workers: &crate::workers::Workers) {
     use gamut_core::stores::epic;
-    let account = st.account.get_or_insert_with(|| epic::account(root)).clone();
-    if let Some(name) = account {
+    if let Some(a) = st.account(Store::Epic, root) {
         ui.horizontal(|ui| {
-            ui.label(format!("Signed in as {name}"));
+            ui.label(account_label(&a));
             if ui.small_button("Sign out").clicked() {
                 epic::logout(root);
-                st.account = None;
+                st.accounts.clear();
             }
         });
-        return;
+        if !a.expired {
+            return;
+        }
     }
     ui.horizontal(|ui| {
         if ui.button("1. Open Epic sign-in").on_hover_text("Sign in on Epic's site; it then shows a page with an authorizationCode").clicked() {
             ui.ctx().open_url(egui::OpenUrl::new_tab(epic::login_url()));
         }
         ui.add(egui::TextEdit::singleline(&mut st.code).hint_text("2. Paste the authorizationCode (or the whole page)").desired_width(300.0));
-        let busy = workers.store_busy.load(Ordering::Relaxed);
+        let busy = workers.store_busy(Store::Epic);
         if ui.add_enabled(!st.code.trim().is_empty() && !busy, egui::Button::new("3. Sign in")).clicked() {
             workers.epic_login(std::mem::take(&mut st.code));
         }
@@ -266,7 +279,8 @@ impl GamutApp {
 
     /// Shows what the account owns; syncing stays off until that review is applied, so nothing imports unasked.
     pub(super) fn store_signed_in(&mut self, store: Store, name: String) {
-        (self.sign_in.account, self.sign_in.xbox) = (None, None);
+        self.sign_in.accounts.clear();
+        self.sign_in.waiting = false;
         self.toasts.success(format!("Signed in to {} as {name}. Reading your games…", store.name()));
         let key = store.key();
         let mut cfg = self.cfg.write().unwrap();
@@ -290,6 +304,7 @@ impl GamutApp {
             Some(p) if !p.starts_with("PC") => format!("{} ({p})", g.name),
             _ => g.name.clone(),
         });
+        let full = |p: &Planned| p.game.platform.as_ref().map_or(p.game.name.clone(), |c| format!("{} ({c})", p.game.name));
         let (mut known, mut doubts, mut new, mut also) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for p in &r.plan {
             match &p.m {
@@ -322,7 +337,7 @@ impl GamutApp {
                     egui::Grid::new("doubts").num_columns(2).spacing([14.0, 6.0]).show(ui, |ui| {
                         for p in &doubts {
                             let Match::Doubt(cands) = &p.m else { continue };
-                            ui.label(&p.game.name);
+                            ui.label(full(p));
                             let c = r.choice.entry(p.game.id.clone()).or_insert(Decision::Link(cands[0]));
                             let text = |d: &Decision| match d {
                                 Decision::Link(id) => format!("Same as {}", name(*id)),
@@ -356,15 +371,20 @@ impl GamutApp {
                         let mut on = *c == Decision::Import;
                         let rows: Vec<String> = p.also.iter().filter_map(|id| self.games.iter().find(|g| g.id == *id)).map(|g| format!("{} ({})", g.name, store_of(g))).collect();
                         let state = if p.game.installed { "  (installed)" } else { "" };
-                        if ui.checkbox(&mut on, format!("{}{state}  ·  you have {}", p.game.name, rows.join(", "))).changed() {
+                        if ui.checkbox(&mut on, format!("{}{state}  ·  you have {}", full(p), rows.join(", "))).changed() {
                             *c = if on { Decision::Import } else { Decision::Skip };
                         }
                     }
                     ui.add_space(10.0);
                 }
-                if !new.is_empty() {
+                // PC games, then each console's.
+                let mut groups: Vec<Option<&str>> = new.iter().map(|p| p.game.platform.as_deref()).collect();
+                groups.sort();
+                groups.dedup();
+                for c in &groups {
+                    let new: Vec<&&Planned> = new.iter().filter(|p| p.game.platform.as_deref() == *c).collect();
                     ui.horizontal(|ui| {
-                        theme::section(ui, "New");
+                        theme::section(ui, &c.map_or("New".to_string(), |c| format!("New: {c} ({})", new.len())));
                         if ui.small_button("All").clicked() {
                             new.iter().for_each(|p| _ = r.choice.insert(p.game.id.clone(), Decision::Import));
                         }
@@ -372,6 +392,9 @@ impl GamutApp {
                             new.iter().for_each(|p| _ = r.choice.insert(p.game.id.clone(), Decision::Skip));
                         }
                     });
+                    if c.is_some() {
+                        ui.label(theme::hint("These can't be started or installed on this PC; they're added with their playtime."));
+                    }
                     for p in &new {
                         let c = r.choice.entry(p.game.id.clone()).or_insert(Decision::Import);
                         let mut on = *c == Decision::Import;
@@ -380,6 +403,9 @@ impl GamutApp {
                             *c = if on { Decision::Import } else { Decision::Skip };
                         }
                     }
+                    ui.add_space(6.0);
+                }
+                if !new.is_empty() {
                     ui.label(theme::hint("Unticked games aren't imported or offered again (Settings → Stores can bring them back)."));
                     ui.add_space(10.0);
                 }
@@ -428,6 +454,9 @@ impl GamutApp {
             }
         } else if close || !open {
             self.store_review = None;
+        }
+        if self.store_review.is_none() && !self.reviews_next.is_empty() {
+            self.workers.store_review(self.reviews_next.remove(0));
         }
     }
 }

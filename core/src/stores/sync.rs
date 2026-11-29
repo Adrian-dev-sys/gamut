@@ -53,6 +53,31 @@ fn same_dir(a: &str, b: &str) -> bool {
     !a.trim().is_empty() && n(a) == n(b)
 }
 
+fn console(platform: &str) -> &str {
+    let p = platform.trim();
+    p.strip_prefix("Microsoft ").unwrap_or(p)
+}
+
+fn on_console(g: &Game, platform: &str) -> bool {
+    g.platform.as_deref().unwrap_or("").split(',').any(|p| console(p).eq_ignore_ascii_case(console(platform)))
+}
+
+/// A name without its console at the end: "Banjo-Kazooie Xbox 360", "Halo 3 (Xbox 360)".
+fn plain_name<'a>(name: &'a str, platform: &str) -> &'a str {
+    let n = name.trim().trim_end_matches(')');
+    let end = n.len().saturating_sub(console(platform).len());
+    match (n.get(..end), n.get(end..)) {
+        (Some(rest), Some(p)) if p.eq_ignore_ascii_case(console(platform)) && rest.ends_with([' ', '(']) => rest.trim_end_matches([' ', '(', '-']),
+        _ => name,
+    }
+}
+
+/// Whether console games were decided on once in the review; until then syncs leave them out.
+pub fn consoles_reviewed(lib: &Library, store: Store) -> Result<bool> {
+    let (links, skipped) = (lib.store_links(store.name())?, lib.store_skipped(store.name())?);
+    Ok(links.keys().chain(&skipped).any(|id| store.console_id(id)))
+}
+
 /// What each store game is in the library. Games the user skipped are left out.
 pub fn plan(lib: &Library, store: Store, games: &[StoreGame]) -> Result<Vec<Planned>> {
     let links = lib.store_links(store.name())?;
@@ -79,11 +104,20 @@ pub fn plan(lib: &Library, store: Store, games: &[StoreGame]) -> Result<Vec<Plan
         }
         let n = health::numeral_key(&sg.name);
         let dir = sg.install_dir.as_deref().unwrap_or("");
-        let mut hits: Vec<i64> = free
-            .iter()
-            .filter(|(g, k)| (!n.is_empty() && *k == n) || g.folder().is_some_and(|f| same_dir(&f.to_string_lossy(), dir)))
-            .map(|(g, _)| g.id)
-            .collect();
+        let mut hits: Vec<i64> = match &sg.platform {
+            None => free
+                .iter()
+                .filter(|(g, k)| (!n.is_empty() && *k == n) || g.folder().is_some_and(|f| same_dir(&f.to_string_lossy(), dir)))
+                .map(|(g, _)| g.id)
+                .collect(),
+            // Console games only match rows of the same console, such as emulator ones.
+            Some(p) => unlinked
+                .iter()
+                .filter(|g| on_console(g, p) && matches!(health::store(g), s if s.is_empty() || s == store.name()))
+                .filter(|g| !n.is_empty() && health::numeral_key(plain_name(&g.name, p)) == n)
+                .map(|g| g.id)
+                .collect(),
+        };
         let launches = |g: &&&Game| store.launches(&sg.id, &format!("{} {}", g.exe.as_deref().unwrap_or(""), g.args.as_deref().unwrap_or("")));
         let m = if let Some(id) = links.get(&sg.id).filter(|id| exists(id)) {
             Match::Linked(*id)
@@ -106,7 +140,13 @@ pub fn plan(lib: &Library, store: Store, games: &[StoreGame]) -> Result<Vec<Plan
         let mut also = Vec::new();
         if m == Match::New {
             let k = health::loose_key(&sg.name);
-            also.extend(loose.iter().filter(|(_, x)| !k.is_empty() && *x == k).map(|(id, _)| *id));
+            match &sg.platform {
+                None => also.extend(loose.iter().filter(|(_, x)| !k.is_empty() && *x == k).map(|(id, _)| *id)),
+                Some(p) => {
+                    let rows = all.iter().filter(|g| on_console(g, p) && !linked.contains(&g.id));
+                    also.extend(rows.filter(|g| !k.is_empty() && health::loose_key(plain_name(&g.name, p)) == k).map(|g| g.id));
+                }
+            }
         }
         out.push(Planned { game: sg.clone(), m, also });
     }
@@ -133,7 +173,11 @@ pub fn apply(lib: &mut Library, store: Store, plan: &[Planned], decide: impl Fn(
                 g.installed = false;
                 let id = lib.add_custom(&g)?;
                 lib.link_store(store.name(), &p.game.id, id)?;
-                let g = lib.get(id)?.unwrap_or(g);
+                let mut g = lib.get(id)?.unwrap_or(g);
+                if p.game.platform.is_some() {
+                    g.platform = p.game.platform.clone();
+                    lib.update_user_fields(&g)?;
+                }
                 follow(lib, store, &Game { exe: None, ..g }, &p.game)?;
                 out.added += 1;
             }
@@ -148,16 +192,20 @@ pub fn apply(lib: &mut Library, store: Store, plan: &[Planned], decide: impl Fn(
 }
 
 /// Before removing a duplicate: the kept row takes over its store link, installed state and launch when it's a
-/// PC game without a store. (Links left on the removed row are skipped by `Library::delete`.)
+/// PC game (or one of the same console) without a store. (Links left on the removed row are skipped by `Library::delete`.)
 pub fn take_over(lib: &Library, keep: i64, gone: i64) -> Result<()> {
     let (Some(k), Some(g)) = (lib.get(keep)?, lib.get(gone)?) else { return Ok(()) };
     let pc = k.platform.as_deref().is_none_or(|p| p.trim().is_empty() || p.contains("PC"));
-    if k.source != Source::Custom || !health::store(&k).is_empty() || !pc {
+    if k.source != Source::Custom || !health::store(&k).is_empty() {
         return Ok(());
     }
     for store in Store::ALL {
         let links = lib.store_links(store.name())?;
         if let Some((sid, _)) = links.iter().find(|(_, id)| **id == gone) {
+            let platform = g.platform.clone().filter(|_| store.console_id(sid));
+            if !platform.as_deref().map_or(pc, |p| on_console(&k, p)) {
+                return Ok(());
+            }
             lib.link_store(store.name(), sid, keep)?;
             let link = g.exe.clone().filter(|e| !g.installed && e.contains("://"));
             let sg = StoreGame {
@@ -170,6 +218,7 @@ pub fn take_over(lib: &Library, keep: i64, gone: i64) -> Result<()> {
                 work_dir: g.work_dir,
                 open: link,
                 playtime_min: None,
+                platform,
             };
             follow(lib, store, &k, &sg)?;
             return Ok(());
@@ -182,6 +231,11 @@ pub fn take_over(lib: &Library, keep: i64, gone: i64) -> Result<()> {
 /// or a missing file) keeps its launch and stays installed, so custom setups survive.
 fn follow(lib: &Library, store: Store, g: &Game, sg: &StoreGame) -> Result<bool> {
     let cur = g.exe.as_deref().unwrap_or("").trim();
+    if store.console_id(&sg.id) {
+        // Only the store and playtime: how it starts (an emulator, say) is the user's.
+        let changed = lib.set_store_state(g.id, store.name(), g.installed && !cur.is_empty(), None, None)?;
+        return Ok(changed | raise(lib, g, sg)?);
+    }
     // Xbox games only start reliably through Windows, so a scanner's exe inside the package goes too.
     let packaged = store == Store::Xbox && sg.install_dir.as_deref().is_some_and(|d| health::is_inside(cur, d));
     let replaceable = cur.is_empty() || cur.contains("://") || packaged || !Path::new(cur).is_file();
@@ -192,11 +246,12 @@ fn follow(lib: &Library, store: Store, g: &Game, sg: &StoreGame) -> Result<bool>
         (_, true) => Some((uri.as_str(), None, None)),
     };
     let installed = sg.installed || (g.installed && !replaceable);
-    let mut changed = lib.set_store_state(g.id, store.name(), installed, sg.install_dir.as_deref().filter(|_| sg.installed), launch)?;
-    if let Some(m) = sg.playtime_min.filter(|m| *m > g.playtime_min) {
-        changed |= lib.raise_playtime(g.id, m)?;
-    }
-    Ok(changed)
+    let changed = lib.set_store_state(g.id, store.name(), installed, sg.install_dir.as_deref().filter(|_| sg.installed), launch)?;
+    Ok(changed | raise(lib, g, sg)?)
+}
+
+fn raise(lib: &Library, g: &Game, sg: &StoreGame) -> Result<bool> {
+    sg.playtime_min.filter(|m| *m > g.playtime_min).map_or(Ok(false), |m| lib.raise_playtime(g.id, m))
 }
 
 /// Linked rows the scan no longer has (uninstalled while signed out, say) go back to Install,
@@ -204,7 +259,7 @@ fn follow(lib: &Library, store: Store, g: &Game, sg: &StoreGame) -> Result<bool>
 pub fn missing(lib: &Library, store: Store, games: &[StoreGame]) -> Result<usize> {
     let mut n = 0;
     for (sid, id) in lib.store_links(store.name())? {
-        if games.iter().any(|g| store.same_id(&g.id, &sid)) {
+        if store.console_id(&sid) || games.iter().any(|g| store.same_id(&g.id, &sid)) {
             continue;
         }
         let Some(g) = lib.get(id)?.filter(|g| g.installed) else { continue };
@@ -354,6 +409,56 @@ mod tests {
         assert_eq!(missing(&lib, Store::Xbox, &[]).unwrap(), 1);
         let row = lib.get(g.id).unwrap().unwrap();
         assert!(row.needs_install() && row.exe.is_some_and(|e| e.starts_with("ms-windows-store://")));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn console_games_keep_their_own_launch() {
+        let (mut lib, dir) = tmp_lib("console");
+        let x360 = "Microsoft Xbox 360";
+        let add = |name: &str, exe: Option<&str>, platform: &str| {
+            let mut g = Game::new_custom(name.into(), exe.map(String::from));
+            g.platform = Some(platform.into());
+            g.id = lib.add_custom(&g).unwrap();
+            lib.update_user_fields(&g).unwrap();
+            g.id
+        };
+        // The emulator's drive can be unplugged: its path must survive.
+        let xenia = r"Q:\gone\xenia.exe";
+        let forza = add("Forza Motorsport 2", Some(xenia), x360);
+        let banjo = add("Banjo-Kazooie Xbox 360", None, x360);
+        let halo = add("Halo 3 (Xbox 360)", None, x360);
+        add("Minecraft", None, "PC (Windows)");
+        let game = |id: &str, name: &str| StoreGame { platform: Some(x360.into()), playtime_min: Some(60), ..sg(id, name) };
+        let games = [
+            game("CONSOLE_1", "Forza Motorsport 2"),
+            game("CONSOLE_2", "Banjo-Kazooie"),
+            game("CONSOLE_3", "Halo 3"),
+            game("CONSOLE_4", "Minecraft"),
+            game("CONSOLE_5", "Forza Motorsport 2 Deluxe Edition"),
+        ];
+        let p = plan(&lib, Store::Xbox, &games).unwrap();
+        let got: Vec<_> = p.iter().map(|p| (p.m.clone(), p.also.clone())).collect();
+        let doubt = |id| (Match::Doubt(vec![id]), vec![]);
+        assert_eq!(got, [doubt(forza), doubt(banjo), doubt(halo), (Match::New, vec![]), (Match::New, vec![forza])]);
+
+        assert!(!consoles_reviewed(&lib, Store::Xbox).unwrap());
+        apply(&mut lib, Store::Xbox, &p[..4], |p| Some(if let Match::Doubt(v) = &p.m { Decision::Link(v[0]) } else { Decision::Import })).unwrap();
+        assert!(consoles_reviewed(&lib, Store::Xbox).unwrap());
+        let links = lib.store_links("Xbox").unwrap();
+        let row = |id| lib.get(id).unwrap().unwrap();
+        let f = row(forza);
+        assert_eq!((f.installed, f.exe.as_deref(), f.store.as_deref(), f.playtime_min), (true, Some(xenia), Some("Xbox"), 60));
+        let m = row(links["CONSOLE_4"]);
+        assert_eq!((m.installed, m.exe.as_deref(), m.platform.as_deref()), (false, None, Some(x360)));
+        assert!(!m.needs_install() && !row(banjo).needs_install());
+        // Signed out: nothing changes.
+        assert_eq!(missing(&lib, Store::Xbox, &[]).unwrap(), 0);
+        assert_eq!(row(forza).exe.as_deref(), Some(xenia));
+        // A console link never moves to a PC row.
+        let pc = lib.add_custom(&Game::new_custom("Minecraft".into(), None)).unwrap();
+        take_over(&lib, pc, links["CONSOLE_4"]).unwrap();
+        assert_eq!(lib.store_links("Xbox").unwrap()["CONSOLE_4"], links["CONSOLE_4"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

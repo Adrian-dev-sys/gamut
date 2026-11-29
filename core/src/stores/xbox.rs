@@ -14,7 +14,12 @@ pub fn scan(data: &Path) -> anyhow::Result<Vec<StoreGame>> {
 fn merge(titles: &[Title], installed: Vec<StoreGame>) -> Vec<StoreGame> {
     let mut games: HashMap<String, StoreGame> = installed.into_iter().map(|g| (g.id.to_lowercase(), g)).collect();
     for t in titles {
-        let g = games.entry(t.id.to_lowercase()).or_insert_with(|| StoreGame { id: t.id.clone(), name: t.name.clone(), ..Default::default() });
+        let g = games.entry(t.id.to_lowercase()).or_insert_with(|| StoreGame {
+            id: t.id.clone(),
+            name: t.name.clone(),
+            platform: t.platform.clone(),
+            ..Default::default()
+        });
         g.playtime_min = g.playtime_min.max(t.minutes);
     }
     let mut v: Vec<StoreGame> = games.into_values().collect();
@@ -199,7 +204,7 @@ mod tests {
         assert_eq!(parse(&id, "", manifest, Some("Account name")).unwrap().name, "Account name");
 
         // The installed copy wins, whatever the account's spelling of its id.
-        let title = |id: &str, name: &str, minutes| Title { id: id.into(), name: name.into(), minutes };
+        let title = |id: &str, name: &str, minutes| Title { id: id.into(), name: name.into(), minutes, platform: None };
         let titles = [title("microsoft.pender_8wekyb3d8bbwe", "Gears", Some(30)), title("Other_x", "Other", None)];
         let all = merge(&titles, vec![g.clone()]);
         assert_eq!(all.iter().map(|g| (g.id.as_str(), g.installed, g.playtime_min)).collect::<Vec<_>>(), [(id.as_str(), true, Some(30)), ("Other_x", false, None)]);

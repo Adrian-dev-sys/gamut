@@ -38,7 +38,8 @@ pub struct Workers {
     pub scanning: Arc<AtomicBool>,
     pub backing_up: Arc<AtomicBool>,
     /// A store is being read for its review.
-    pub store_busy: Arc<AtomicBool>,
+    /// Stores being read or signed in to, by `Store as usize`.
+    store_busy: [Arc<AtomicBool>; Store::ALL.len()],
     /// Playnite import progress: (images done, images total); total 0 while idle.
     pub importing: Arc<(AtomicUsize, AtomicUsize)>,
     /// Games Gamut started itself and whose process is still alive.
@@ -364,15 +365,27 @@ impl Workers {
         });
     }
 
+    pub fn store_busy(&self, store: Store) -> bool {
+        self.store_busy[store as usize].load(Ordering::Relaxed)
+    }
+
+    /// Marks the store busy; None when it already is. Clear the flag when done.
+    fn start_store(&self, store: Store) -> Option<Arc<AtomicBool>> {
+        let busy = &self.store_busy[store as usize];
+        (!busy.swap(true, Ordering::SeqCst)).then(|| busy.clone())
+    }
+
     /// Reads a store and matches its games, for the review dialog.
     pub fn store_review(&self, store: Store) {
-        if self.store_busy.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let (paths, tx, ctx, busy) = (self.paths.clone(), self.tx.clone(), self.ctx.clone(), self.store_busy.clone());
+        let Some(busy) = self.start_store(store) else { return };
+        let (paths, tx, ctx) = (self.paths.clone(), self.tx.clone(), self.ctx.clone());
         std::thread::spawn(move || {
             let r = store.scan(&paths.root).and_then(|games| gamut_core::stores::sync::plan(&Library::open(&paths.db)?, store, &games));
             busy.store(false, Ordering::SeqCst);
+            // A failed read says why itself.
+            if r.is_ok() {
+                sign_in_expired(store, &paths.root, &tx, true);
+            }
             let _ = tx.send(Event::StoreReview(store, r.map_err(|e| format!("{e:#}"))));
             ctx.request_repaint();
         });
@@ -380,10 +393,8 @@ impl Workers {
 
     /// Signs in to Epic with a pasted authorization code.
     pub fn epic_login(&self, code: String) {
-        if self.store_busy.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let (root, tx, ctx, busy) = (self.paths.root.clone(), self.tx.clone(), self.ctx.clone(), self.store_busy.clone());
+        let Some(busy) = self.start_store(Store::Epic) else { return };
+        let (root, tx, ctx) = (self.paths.root.clone(), self.tx.clone(), self.ctx.clone());
         std::thread::spawn(move || {
             let r = gamut_core::stores::epic::login(&root, &code);
             busy.store(false, Ordering::SeqCst);
@@ -397,10 +408,8 @@ impl Workers {
 
     /// Opens Microsoft's sign-in window and finishes the sign-in; closing the window does nothing.
     pub fn xbox_login(&self) {
-        if self.store_busy.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let (root, tx, ctx, busy) = (self.paths.root.clone(), self.tx.clone(), self.ctx.clone(), self.store_busy.clone());
+        let Some(busy) = self.start_store(Store::Xbox) else { return };
+        let (root, tx, ctx) = (self.paths.root.clone(), self.tx.clone(), self.ctx.clone());
         std::thread::spawn(move || {
             let r = crate::signin::ask(Store::Xbox).and_then(|code| code.map(|c| gamut_core::stores::xbox_account::login(&root, &c)).transpose());
             busy.store(false, Ordering::SeqCst);
@@ -1210,10 +1219,16 @@ fn run_backup(paths: &Paths, s: &gamut_core::backup::Settings, tx: &Sender<Event
 /// Syncs a store: links follow it; while its sync is on, new games are imported. Doubts wait for the user.
 fn sync_store(paths: &Paths, store: Store, tx: &Sender<Event>, quiet: bool, cfg: &RwLock<Config>) {
     use gamut_core::stores::sync::{self, Decision, Match};
-    let r = store.scan(&paths.root).and_then(|games| {
+    let scan = store.scan(&paths.root);
+    let expired = sign_in_expired(store, &paths.root, tx, !quiet);
+    let r = scan.and_then(|mut games| {
         // Checked after the scan: an Epic sign-in meanwhile turns it off until its games are reviewed.
         let on = cfg.read().unwrap().stores.iter().any(|k| k == store.key());
         let mut lib = Library::open(&paths.db)?;
+        // Console games wait for the user's first review of them.
+        if !sync::consoles_reviewed(&lib, store)? {
+            games.retain(|g| g.platform.is_none());
+        }
         let plan = sync::plan(&lib, store, &games)?;
         let mut a = sync::apply(&mut lib, store, &plan, |p| (on && p.m == Match::New && p.also.is_empty()).then_some(Decision::Import))?;
         a.pending = if on { a.pending } else { 0 };
@@ -1233,11 +1248,23 @@ fn sync_store(paths: &Paths, store: Store, tx: &Sender<Event>, quiet: bool, cfg:
                 let _ = tx.send(Event::Info(format!("{m}.")));
             }
         }
-        Err(e) if quiet => log::warn!("{} sync failed: {e:#}", store.name()),
+        Err(e) if quiet || expired => log::warn!("{} sync failed: {e:#}", store.name()),
         Err(e) => {
             let _ = tx.send(Event::Error(format!("{} sync failed: {e:#}", store.name())));
         }
     }
+}
+
+/// Tells the user when the store's sign-in expired: once per run, or every time with `always`. Returns whether it has.
+fn sign_in_expired(store: Store, data: &std::path::Path, tx: &Sender<Event>, always: bool) -> bool {
+    static TOLD: [AtomicBool; Store::ALL.len()] = [const { AtomicBool::new(false) }; Store::ALL.len()];
+    let expired = store.account(data).is_some_and(|a| a.expired);
+    let told = TOLD[store as usize].swap(expired, Ordering::SeqCst);
+    if expired && (always || !told) {
+        // An error toast stays until it's dismissed.
+        let _ = tx.send(Event::Error(format!("Your {} sign-in expired. Sign in again in Settings → Stores.", store.name())));
+    }
+    expired
 }
 
 /// Startup folder scan: adds new games from the automatic scanners and says which.
