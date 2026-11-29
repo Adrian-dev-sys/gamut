@@ -222,6 +222,8 @@ pub struct GamutApp {
     platforms: Vec<(String, usize)>,
     /// Consoles with both emulator and store copies, see `mixed_platforms`.
     mixed: HashSet<String>,
+    /// The light band that sweeps over a hovered cover, see `shine_uv`.
+    shine: egui::TextureHandle,
     tags: Vec<(String, usize)>,
     tag_query: String,
     platform_query: String,
@@ -397,6 +399,7 @@ impl GamutApp {
             completion_query: String::new(),
             platforms,
             mixed,
+            shine: cc.egui_ctx.load_texture("shine", shine_image(), egui::TextureOptions::LINEAR),
             tags,
             tag_query: String::new(),
             platform_query: String::new(),
@@ -1451,6 +1454,7 @@ impl GamutApp {
         let games = &self.games;
         let view = &self.view;
         let thumbs = &mut self.thumbs;
+        let shine = &self.shine;
         let multi = &self.multi;
         let cursor = self.cursor.filter(|_| self.kb_focus);
         let mut clicks: Vec<(i64, egui::Modifiers, bool)> = Vec::new();
@@ -1516,6 +1520,12 @@ impl GamutApp {
                     }
                     if in_multi {
                         painter.rect_filled(cover, r, ACCENT().gamma_multiply(0.18));
+                    }
+                    // Slower than the lift, so the sweep is visible; `hot` fades it in and out.
+                    let sweep = ui.ctx().animate_bool_with_time_and_easing(resp.id.with("shine"), hovered || is_cursor, SHINE_SECS, egui::emath::easing::sin_in_out);
+                    if hot > 0.01 {
+                        let tint = Color32::WHITE.gamma_multiply(SHINE_STRENGTH * hot);
+                        egui::Image::from_texture(shine).uv(shine_uv(sweep)).corner_radius(r).tint(tint).paint_at(ui, cover);
                     }
                     if g.favorite {
                         let c = cover.right_top() + vec2(-16.0, 16.0);
@@ -3102,6 +3112,32 @@ fn close_button(ui: &mut Ui, c: egui::Pos2, selected: &mut Option<i64>) {
     }
 }
 
+/// How bright the cover shine gets (0–1) and how long its sweep takes.
+const SHINE_STRENGTH: f32 = 0.28;
+const SHINE_SECS: f32 = 0.5;
+/// The shown part of the shine texture, and half the band's width as a share of the cover's diagonal.
+const SHINE_VIEW: f32 = 0.3;
+const SHINE_HALF: f32 = 0.35;
+
+/// A soft white band along the texture's other diagonal (u + v = 1), clear everywhere else.
+fn shine_image() -> egui::ColorImage {
+    const N: usize = 256;
+    let half = 2.0 * SHINE_VIEW * SHINE_HALF;
+    let px = (0..N * N).map(|i| {
+        let s = ((i % N + i / N + 1) as f32) / N as f32;
+        let d = ((s - 1.0).abs() / half).min(1.0);
+        let a = (d * std::f32::consts::FRAC_PI_2).cos().powi(2);
+        Color32::from_white_alpha((a * 255.0).round() as u8)
+    });
+    egui::ColorImage::new([N, N], px.collect())
+}
+
+/// Texture window for a sweep (0–1): the band enters past the bottom right and rests near the top left.
+fn shine_uv(sweep: f32) -> Rect {
+    let band = egui::lerp(1.0 + SHINE_HALF..=0.15, sweep);
+    Rect::from_min_size(egui::Pos2::ZERO + egui::Vec2::splat(0.5 - SHINE_VIEW * band), egui::Vec2::splat(SHINE_VIEW))
+}
+
 /// Vertical gradient from `top` to `bottom` color.
 fn paint_vgradient(p: &egui::Painter, r: Rect, top: Color32, bottom: Color32) {
     let mut m = egui::Mesh::default();
@@ -3977,6 +4013,25 @@ fn is_heading(l: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shine_sweeps_over_the_cover() {
+        let img = super::shine_image();
+        let n = img.size[0];
+        // The band's brightness at a point of the cover.
+        let at = |sweep: f32, x: f32, y: f32| {
+            let uv = super::shine_uv(sweep);
+            assert!(uv.min.x >= 0.0 && uv.max.x <= 1.0);
+            let px = |v: f32| ((v * n as f32) as usize).min(n - 1);
+            img.pixels[px(uv.min.y + y * uv.height()) * n + px(uv.min.x + x * uv.width())].a()
+        };
+        for (x, y) in [(0.0, 0.0), (0.5, 0.5), (0.99, 0.99)] {
+            assert!(at(0.0, x, y) < 5, "hidden before it starts");
+        }
+        assert!((0..=20).any(|i| at(i as f32 / 20.0, 0.9, 0.9) > 240));
+        assert!((0..=20).any(|i| at(i as f32 / 20.0, 0.5, 0.5) > 240));
+        assert!(at(1.0, 0.15, 0.15) > 240 && at(1.0, 0.6, 0.6) < 5, "rests near the top left");
+    }
+
     #[test]
     fn headings() {
         for h in ["Story", "A Living World", "A Brand New Experience!", "KEY FEATURES"] {
