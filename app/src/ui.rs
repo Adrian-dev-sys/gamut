@@ -572,7 +572,7 @@ impl GamutApp {
                 Event::SignedIn(store, name) => self.store_signed_in(store, name),
                 Event::StoreReview(store, r) => match r {
                     Ok(_) if self.store_review.is_some() => self.reviews_next.push(store),
-                    Ok(plan) => self.store_review = Some(stores::Review::new(store, plan)),
+                    Ok(plan) => self.store_review = Some(stores::Review::new(store, plan, self.cfg.read().unwrap().psn_plus)),
                     Err(e) => self.toasts.error(format!("Reading {} failed: {e}", store.name())),
                 },
                 Event::LibraryChanged => {

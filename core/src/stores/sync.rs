@@ -33,6 +33,12 @@ impl Planned {
     pub fn is_clear(&self) -> bool {
         self.m == Match::New && self.also.is_empty() && !self.twin
     }
+
+    /// A subscription game (PlayStation Plus) that isn't in the library yet, so it can be left out.
+    /// Ones already there keep following the store.
+    pub fn can_leave_out(&self) -> bool {
+        self.game.subscription && matches!(self.m, Match::New | Match::Doubt(_))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -257,6 +263,7 @@ pub fn take_over(lib: &Library, keep: i64, gone: i64) -> Result<()> {
                 open: link,
                 playtime_min: None,
                 platform,
+                subscription: false,
             };
             follow(lib, store, &k, &sg)?;
             return Ok(());
@@ -539,6 +546,12 @@ mod tests {
         // Without Playnite: same name on the same console, for the user to check.
         let q = plan_with(&lib, Store::PlayStation, &games[..3], &HashMap::new()).unwrap();
         assert_eq!(q.iter().map(|p| p.m.clone()).collect::<Vec<_>>(), [Match::Doubt(vec![id("B")]), Match::Doubt(vec![id("A")]), Match::New]);
+
+        // PlayStation Plus: only games that aren't linked or matched by id can be left out.
+        let plus: Vec<StoreGame> = games.iter().map(|g| StoreGame { subscription: true, ..g.clone() }).collect();
+        let left: Vec<_> = plan_with(&lib, Store::PlayStation, &plus, &known).unwrap().iter().map(|p| p.can_leave_out()).collect();
+        assert_eq!(left, [false, false, false, true, true, true, true, true]);
+        assert!(p.iter().all(|p| !p.can_leave_out()));
 
         let ids = (id("A"), id("B"), id("C"));
         apply(&mut lib, Store::PlayStation, &p, |p| p.is_clear().then_some(Decision::Import)).unwrap();

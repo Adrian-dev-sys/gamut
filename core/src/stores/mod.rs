@@ -24,6 +24,8 @@ pub struct StoreGame {
     pub playtime_min: Option<i64>,
     /// The console of a console-only game (None = PC); those can't be started or installed here.
     pub platform: Option<String>,
+    /// Only claimed with a subscription (PlayStation Plus), not bought.
+    pub subscription: bool,
 }
 
 /// A store's signed-in account.

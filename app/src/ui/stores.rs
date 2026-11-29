@@ -10,10 +10,12 @@ pub(super) struct Review {
     plan: Vec<Planned>,
     /// Doubts and new games: what to do with each (by store id).
     choice: HashMap<String, Decision>,
+    /// Also offer games only claimed with PlayStation Plus (`Config::psn_plus`, saved by Import).
+    plus: bool,
 }
 
 impl Review {
-    pub(super) fn new(store: Store, plan: Vec<Planned>) -> Self {
+    pub(super) fn new(store: Store, plan: Vec<Planned>, plus: bool) -> Self {
         let choice = plan
             .iter()
             .filter_map(|p| match &p.m {
@@ -24,7 +26,7 @@ impl Review {
                 _ => None,
             })
             .collect();
-        Review { store, plan, choice }
+        Review { store, plan, choice, plus }
     }
 }
 
@@ -65,7 +67,7 @@ pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Lib
                             you've played and Xbox's playtime; Xbox doesn't list owned games you never started. \
                             Syncing adds new console games only once you've imported some in Review. \
                             Install opens a game's Microsoft Store page; Game Pass games need an active subscription.",
-            Store::PlayStation => "Adds the games you've bought, claimed with PlayStation Plus or played, and PS4 and PS5 playtime. \
+            Store::PlayStation => "Adds the games you've bought or played, and PS4 and PS5 playtime; Review has an option for PlayStation Plus games. \
                                    Games from a Playnite import are matched by Sony's id. They can't be started or installed on this PC. \
                                    Syncing adds new games only once you've imported some in Review.",
         }));
@@ -356,7 +358,10 @@ impl GamutApp {
         });
         let full = |p: &Planned| p.game.platform.as_ref().map_or(p.game.name.clone(), |c| format!("{} ({c})", p.game.name));
         let (mut known, mut doubts, mut new, mut also) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        for p in &r.plan {
+        let (left_out, shown): (Vec<&Planned>, Vec<&Planned>) = r.plan.iter().partition(|p| !r.plus && p.can_leave_out());
+        let plus_games = r.plan.iter().filter(|p| p.can_leave_out()).count();
+        let mut leave_out = !r.plus;
+        for p in shown.iter().copied() {
             match &p.m {
                 Match::Linked(id) | Match::Exact(id) => known.push((p, *id)),
                 Match::Doubt(_) => doubts.push(p),
@@ -373,12 +378,16 @@ impl GamutApp {
             dialog_header(ui, &title, &mut open);
             ui.label(format!(
                 "{} games: {} already in your library, {} to check, {} you may have elsewhere, {} new.",
-                r.plan.len(),
+                shown.len(),
                 known.len(),
                 doubts.len(),
                 also.len(),
                 new.len()
             ));
+            if r.store == Store::PlayStation {
+                ui.checkbox(&mut leave_out, format!("Leave out PlayStation Plus games ({plus_games})"))
+                    .on_hover_text("Games claimed with PlayStation Plus, not bought. Also applies to syncs. Games already in your library stay.");
+            }
             ui.add_space(6.0);
             ScrollArea::vertical().max_height(ui.available_height() - 52.0).auto_shrink([false, false]).show(ui, |ui| {
                 if !doubts.is_empty() {
@@ -460,13 +469,20 @@ impl GamutApp {
                     ui.label(theme::hint("Unticked games aren't imported or offered again (Settings → Stores can bring them back)."));
                     ui.add_space(10.0);
                 }
+                if !left_out.is_empty() {
+                    egui::CollapsingHeader::new(format!("Left out: PlayStation Plus ({})", left_out.len())).show(ui, |ui| {
+                        ui.label(theme::hint("If you own one of these (on disc, say), untick the option above and pick it from the list."));
+                        left_out.iter().for_each(|p| _ = ui.label(full(p)));
+                    });
+                }
                 if !known.is_empty() {
                     egui::CollapsingHeader::new(format!("Already in your library ({})", known.len())).show(ui, |ui| {
                         ui.label(theme::hint("Linked by their store id: their installed state and launch follow the store from now on."));
                         for (p, id) in &known {
                             let lib_name = name(*id);
                             let same = sync::norm(&lib_name) == sync::norm(&p.game.name);
-                            ui.label(if same { p.game.name.clone() } else { format!("{}  →  {lib_name}", p.game.name) });
+                            let label = if same { p.game.name.clone() } else { format!("{}  →  {lib_name}", p.game.name) };
+                            ui.label(if p.game.subscription { format!("{label}  ·  PlayStation Plus") } else { label });
                         }
                     });
                 }
@@ -482,16 +498,24 @@ impl GamutApp {
                 ui.label(theme::hint("Then kept in sync on start, hourly and with Refresh."));
             });
         });
+        r.plus = !leave_out;
         if apply {
-            let r = self.store_review.take().unwrap();
+            let mut r = self.store_review.take().unwrap();
+            if !r.plus {
+                r.plan.retain(|p| !p.can_leave_out());
+            }
             match sync::apply(&mut self.lib, r.store, &r.plan, sync::decided(&r.choice)) {
                 Ok(a) => {
                     self.toasts.success(format!("{}: {} imported, {} updated, {} not imported.", r.store.name(), a.added, a.updated, a.skipped));
                     let mut cfg = self.cfg.write().unwrap();
-                    if !cfg.stores.iter().any(|k| k == r.store.key()) {
+                    let added = !cfg.stores.iter().any(|k| k == r.store.key());
+                    if added {
                         cfg.stores.push(r.store.key().into());
+                    }
+                    if added || cfg.psn_plus != r.plus {
+                        cfg.psn_plus = r.plus;
                         if let Some(s) = self.settings.as_mut() {
-                            s.stores = cfg.stores.clone();
+                            (s.stores, s.psn_plus) = (cfg.stores.clone(), cfg.psn_plus);
                         }
                         if let Err(e) = cfg.save(&self.paths.config) {
                             self.toasts.error(format!("Saving settings failed: {e:#}"));

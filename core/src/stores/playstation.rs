@@ -25,6 +25,9 @@ const PURCHASED_HASH: &str = "827a423f6a8ddca4107ac01395af2ec0eafd8396fc7fa204aa
 /// Refresh tokens can rotate: one refresh (or sign-in) at a time. Also guards the file.
 static LOCK: Mutex<()> = Mutex::new(());
 
+/// A listed game, and whether that list says it's only there through PlayStation Plus (None = it doesn't say).
+type Listed = (StoreGame, Option<bool>);
+
 fn token_file(data: &Path) -> PathBuf {
     data.join("playstation.json")
 }
@@ -207,11 +210,12 @@ pub fn scan(data: &Path) -> Result<Vec<StoreGame>> {
         return Ok(Vec::new());
     }
     let access = session(data)?;
-    let (bought, played) = (purchased(&access), played(&access));
-    let failed = |what: &str, r: &Result<Vec<StoreGame>>| r.as_ref().err().map(|e| format!("couldn't read your {what}: {e:#}"));
-    let problems = [failed("purchased games", &bought), failed("played games and playtime", &played)];
+    // Games of a lapsed PlayStation Plus may only be in the inactive list: it marks them, nothing is imported from it.
+    let (bought, played, inactive) = (purchased(&access, true), played(&access), purchased(&access, false));
+    let failed = |what: &str, r: &Result<Vec<Listed>>| r.as_ref().err().map(|e| format!("couldn't read your {what}: {e:#}"));
+    let problems = [failed("purchased games", &bought), failed("played games and playtime", &played), failed("inactive PlayStation Plus games", &inactive)];
     let problem = problems.iter().flatten().cloned().collect::<Vec<_>>().join("; ");
-    if problems.iter().all(Option::is_some) {
+    if problems[..2].iter().all(Option::is_some) {
         bail!("{problem}");
     }
     if !problem.is_empty() {
@@ -225,16 +229,35 @@ pub fn scan(data: &Path) -> Result<Vec<StoreGame>> {
     if account(data).is_none() {
         return Ok(Vec::new());
     }
-    let (bought, played) = (bought.unwrap_or_default(), played.unwrap_or_default());
-    log::info!("PlayStation account: {} purchased, {} played", bought.len(), played.len());
-    Ok(merge(bought, played))
+    let (bought, played, inactive) = (bought.unwrap_or_default(), played.unwrap_or_default(), inactive.unwrap_or_default());
+    let count = |v: &[Listed]| format!("{} ({} PlayStation Plus)", v.len(), v.iter().filter(|g| g.1 == Some(true)).count());
+    let games = merge(bought.clone(), played.clone(), &inactive);
+    let plus = games.iter().filter(|g| g.subscription).count();
+    log::info!(
+        "PlayStation account: purchased {}, played {}, inactive {}; together {} games, {plus} only with PlayStation Plus",
+        count(&bought),
+        count(&played),
+        count(&inactive),
+        games.len()
+    );
+    Ok(games)
 }
 
-/// One game per title id, with the played list's playtime.
-fn merge(bought: Vec<StoreGame>, played: Vec<StoreGame>) -> Vec<StoreGame> {
+/// One game per title id, with the played list's playtime. It's a PlayStation Plus game if a list says so and
+/// none says it was bought. Those come last, so a bought version of the same game is preferred.
+fn merge(bought: Vec<Listed>, played: Vec<Listed>, inactive: &[Listed]) -> Vec<StoreGame> {
+    // An inactive purchase doesn't mean it's still owned.
+    let lapsed = inactive.iter().filter(|g| g.1 == Some(true));
+    let mut says: HashMap<String, bool> = HashMap::new();
+    for (g, plus) in bought.iter().chain(&played).chain(lapsed) {
+        if let Some(plus) = plus {
+            says.entry(g.id.clone()).and_modify(|p| *p &= *plus).or_insert(*plus);
+        }
+    }
     let mut out: Vec<StoreGame> = Vec::new();
     let mut at: HashMap<String, usize> = HashMap::new();
-    for g in bought.into_iter().chain(played) {
+    for (mut g, _) in bought.into_iter().chain(played) {
+        g.subscription = says.get(&g.id) == Some(&true);
         match at.get(&g.id) {
             Some(i) => out[*i].playtime_min = out[*i].playtime_min.max(g.playtime_min),
             None => {
@@ -243,16 +266,17 @@ fn merge(bought: Vec<StoreGame>, played: Vec<StoreGame>) -> Vec<StoreGame> {
             }
         }
     }
+    out.sort_by_key(|g| g.subscription);
     out
 }
 
-/// Bought games, also the ones claimed with PlayStation Plus.
-fn purchased(access: &str) -> Result<Vec<StoreGame>> {
+/// Bought games and the ones claimed with PlayStation Plus; `active` = still usable.
+fn purchased(access: &str, active: bool) -> Result<Vec<Listed>> {
     let ext = json!({ "persistedQuery": { "version": 1, "sha256Hash": PURCHASED_HASH } });
     let (mut out, mut start) = (Vec::new(), 0);
     loop {
         let vars = json!({
-            "isActive": true, "platform": ["ps3", "ps4", "ps5"], "start": start, "size": 100,
+            "isActive": active, "platform": ["ps3", "ps4", "ps5"], "start": start, "size": 100,
             "sortBy": "ACTIVE_DATE", "sortDirection": "desc",
         });
         let url = format!(
@@ -271,18 +295,26 @@ fn purchased(access: &str) -> Result<Vec<StoreGame>> {
 }
 
 /// A page's games and where the next one starts. Refusals also come as HTTP 200, without a list.
-fn parse_purchased(v: &Value) -> Result<(Vec<StoreGame>, Option<i64>)> {
+fn parse_purchased(v: &Value) -> Result<(Vec<Listed>, Option<i64>)> {
     let list = &v["data"]["purchasedTitlesRetrieve"];
     let (Some(games), Some(last)) = (list["games"].as_array(), list["pageInfo"]["isLast"].as_bool()) else {
         bail!("Sony sent no list ({})", v["errors"][0]["message"].as_str().unwrap_or("no reason given"));
     };
-    let games = games.iter().filter(|g| g["isPreOrder"] != true).filter_map(|g| game(g, g["platform"].as_str())).collect();
+    let plus = |g: &Value| {
+        let m = ["membership", "subscriptionService"].iter().find_map(|k| g[*k].as_str().map(str::trim).filter(|m| !m.is_empty()))?;
+        is_plus(m).or_else(|| m.eq_ignore_ascii_case("NONE").then_some(false))
+    };
+    let games = games.iter().filter(|g| g["isPreOrder"] != true).filter_map(|g| Some((game(g, g["platform"].as_str())?, plus(g)))).collect();
     let page = |k: &str| list["pageInfo"][k].as_i64().context("Sony's list has no page position");
     Ok((games, if last { None } else { Some(page("offset")? + page("size")?) }))
 }
 
+fn is_plus(service: &str) -> Option<bool> {
+    service.to_ascii_lowercase().starts_with("ps_plus").then_some(true)
+}
+
 /// PS4 and PS5 games that were started, with their playtime.
-fn played(access: &str) -> Result<Vec<StoreGame>> {
+fn played(access: &str) -> Result<Vec<Listed>> {
     let (mut out, mut offset) = (Vec::new(), 0);
     loop {
         let url = format!("https://m.np.playstation.com/api/gamelist/v2/users/me/titles?categories=ps4_game,ps5_native_game&limit=200&offset={offset}");
@@ -296,7 +328,7 @@ fn played(access: &str) -> Result<Vec<StoreGame>> {
     }
 }
 
-fn parse_played(v: &Value) -> Result<(Vec<StoreGame>, Option<i64>)> {
+fn parse_played(v: &Value) -> Result<(Vec<Listed>, Option<i64>)> {
     let list = v["titles"].as_array().context("Sony sent no list")?;
     let games = list
         .iter()
@@ -307,7 +339,10 @@ fn parse_played(v: &Value) -> Result<(Vec<StoreGame>, Option<i64>)> {
                 _ => return None,
             };
             let minutes = t["playDuration"].as_str().and_then(minutes).filter(|m| *m > 0);
-            Some(StoreGame { playtime_min: minutes, ..game(t, Some(platform))? })
+            // Plain "none" could be a disc or a lapsed subscription: it doesn't say.
+            let service = t["service"].as_str().unwrap_or("");
+            let plus = is_plus(service).or_else(|| service.eq_ignore_ascii_case("none_purchased").then_some(false));
+            Some((StoreGame { playtime_min: minutes, ..game(t, Some(platform))? }, plus))
         })
         .collect();
     Ok((games, v["nextOffset"].as_i64()))
@@ -404,7 +439,7 @@ mod tests {
             { "titleId": "XXXX00004_00", "name": "No console", "platform": null },
         ]);
         let (bought, next) = parse_purchased(&page(games, false)).unwrap();
-        let got: Vec<_> = bought.iter().map(|g| (g.id.as_str(), g.name.as_str(), g.platform.as_deref().unwrap())).collect();
+        let got: Vec<_> = bought.iter().map(|(g, _)| (g.id.as_str(), g.name.as_str(), g.platform.as_deref().unwrap())).collect();
         assert_eq!(got, [("CUSA00001_00", "Bloodborne", "Sony PlayStation 4"), ("PPSA00002_00", "Some Game", "Sony PlayStation 5")]);
         assert_eq!(next, Some(200));
         assert_eq!(parse_purchased(&page(json!([]), true)).unwrap(), (vec![], None));
@@ -420,9 +455,39 @@ mod tests {
         let (played, next) = parse_played(&v).unwrap();
         assert_eq!((played.len(), next), (2, None));
         assert!(parse_played(&json!({ "error": {} })).is_err());
-        let all = merge(bought, played);
+        let all = merge(bought, played, &[]);
         let got: Vec<_> = all.iter().map(|g| (g.id.as_str(), g.playtime_min)).collect();
         assert_eq!(got, [("CUSA00001_00", Some(2423)), ("PPSA00002_00", None), ("PPSA00005_00", None)]);
+    }
+
+    #[test]
+    fn finds_playstation_plus_games() {
+        let bought = |games: Value| {
+            parse_purchased(&json!({ "data": { "purchasedTitlesRetrieve": { "games": games, "pageInfo": { "isLast": true } } } })).unwrap().0
+        };
+        let b = |id: &str, m: Value| json!({ "titleId": id, "name": id, "platform": "PS4", "membership": m });
+        let p = |id: &str, s: &str| json!({ "titleId": id, "name": id, "category": "ps4_game", "service": s });
+        let mut other = b("CUSA6", "".into());
+        other["subscriptionService"] = "PS_PLUS".into();
+        let active = bought(json!([
+            b("CUSA1", "PS_PLUS".into()),
+            b("CUSA2", "NONE".into()),
+            b("CUSA3", "PS_PLUS".into()),
+            b("CUSA4", Value::Null),
+            b("CUSA5", "PS_PLUS".into()),
+            b("CUSA5", "NONE".into()),
+            other,
+        ]));
+        let played = json!({ "titles": [
+            p("CUSA1", "none"), p("CUSA2", "ps_plus"), p("CUSA3", "none_purchased"), p("CUSA7", "ps_plus"), p("CUSA8", "none"), p("CUSA9", "none"),
+        ] });
+        // Lapsed: only the inactive list says PlayStation Plus. Inactive purchases aren't imported or proof of owning.
+        let inactive = bought(json!([b("CUSA8", "PS_PLUS".into()), b("CUSA2", "PS_PLUS".into()), b("CUSA1", "NONE".into()), b("CUSA10", "PS_PLUS".into())]));
+        let all = merge(active, parse_played(&played).unwrap().0, &inactive);
+        let ids = |plus: bool| all.iter().filter(|g| g.subscription == plus).map(|g| g.id.as_str()).collect::<Vec<_>>();
+        assert_eq!(ids(true), ["CUSA1", "CUSA6", "CUSA7", "CUSA8"]);
+        assert_eq!(ids(false), ["CUSA2", "CUSA3", "CUSA4", "CUSA5", "CUSA9"]);
+        assert!(!all[0].subscription && all[all.len() - 1].subscription, "bought ones first");
     }
 
     #[test]

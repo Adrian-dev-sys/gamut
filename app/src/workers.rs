@@ -1225,7 +1225,7 @@ fn run_backup(paths: &Paths, s: &gamut_core::backup::Settings, tx: &Sender<Event
 
 /// Syncs a store: links follow it; while its sync is on, new games are imported. Doubts wait for the user.
 fn sync_store(paths: &Paths, store: Store, tx: &Sender<Event>, quiet: bool, cfg: &RwLock<Config>) {
-    use gamut_core::stores::sync::{self, Decision};
+    use gamut_core::stores::sync::{self, Decision, Match};
     let scan = store.scan(&paths.root);
     let expired = sign_in_expired(store, &paths.root, tx, !quiet);
     let r = scan.and_then(|mut games| {
@@ -1236,7 +1236,14 @@ fn sync_store(paths: &Paths, store: Store, tx: &Sender<Event>, quiet: bool, cfg:
         if !sync::consoles_wanted(&lib, store)? {
             games.retain(|g| g.platform.is_none());
         }
-        let plan = sync::plan(&lib, store, &games)?;
+        let mut plan = sync::plan(&lib, store, &games)?;
+        if !cfg.read().unwrap().psn_plus {
+            plan.retain(|p| !p.can_leave_out());
+            // Without all lists, new games could be PlayStation Plus ones: they wait for a full read.
+            if store.account(&paths.root).is_some_and(|a| a.problem.is_some()) {
+                plan.retain(|p| p.m != Match::New);
+            }
+        }
         let mut a = sync::apply(&mut lib, store, &plan, |p| (on && p.is_clear()).then_some(Decision::Import))?;
         a.pending = if on { a.pending } else { 0 };
         a.updated += sync::missing(&lib, store, &games)?;
