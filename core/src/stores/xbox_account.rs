@@ -364,8 +364,13 @@ struct Product {
     ids: Vec<String>,
 }
 
-/// Looks up the products the catalog doesn't have yet; not every one can be found.
+/// Looks up the products the catalog doesn't have yet, in their country, then in the US. Not every one can be found.
 fn products(catalog: &mut HashMap<String, Product>, want: &[(String, String)]) -> Result<()> {
+    lookup(catalog, want)?;
+    lookup(catalog, &want.iter().filter(|w| w.1 != "US").map(|w| (w.0.clone(), "US".into())).collect::<Vec<_>>())
+}
+
+fn lookup(catalog: &mut HashMap<String, Product>, want: &[(String, String)]) -> Result<()> {
     let mut by_market: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for (id, market) in want.iter().filter(|(id, _)| !catalog.contains_key(id)) {
         by_market.entry(market).or_default().insert(id);
@@ -374,7 +379,14 @@ fn products(catalog: &mut HashMap<String, Product>, want: &[(String, String)]) -
         for ids in ids.into_iter().collect::<Vec<_>>().chunks(20) {
             let url = format!("https://displaycatalog.mp.microsoft.com/v7.0/products?bigIds={}&market={market}&languages=en-US", ids.join(","));
             throttle(&url);
-            let mut r = agent().get(&url).call().context("reading the Microsoft Store's catalog")?;
+            let mut r = match agent().get(&url).call() {
+                // Refused: the others may still work. Anything else (offline, busy) fails the whole read.
+                Err(ureq::Error::StatusCode(s @ (400 | 403 | 404))) => {
+                    log::warn!("Microsoft Store catalog, {market}: HTTP {s}");
+                    continue;
+                }
+                r => r.context("reading the Microsoft Store's catalog")?,
+            };
             // 20 products can be a lot of text.
             let v: Value = r.body_mut().with_config().limit(50 << 20).read_json()?;
             let list = v["Products"].as_array().context("the Microsoft Store's catalog sent no products")?;
