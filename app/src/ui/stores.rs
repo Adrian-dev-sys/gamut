@@ -166,6 +166,7 @@ fn xbox_sign_in(ui: &mut Ui, root: &std::path::Path, st: &mut SignInUi, workers:
         }
         if account.is_some() && ui.small_button("Sign out").clicked() {
             xbox_account::logout(root);
+            workers.read_dlc();
             st.accounts.clear();
         }
     });
@@ -214,6 +215,7 @@ fn playstation_sign_in(ui: &mut Ui, root: &std::path::Path, st: &mut SignInUi, w
             ui.label(account_label(&a));
             if ui.small_button("Sign out").clicked() {
                 playstation::logout(root);
+                workers.read_dlc();
                 st.accounts.clear();
             }
         });

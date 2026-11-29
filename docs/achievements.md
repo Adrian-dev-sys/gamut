@@ -52,6 +52,8 @@ Per-game achievements on the details page, cached in the library DB. Steam games
 
 CLI: `gamut-cli --data <dir> achievements APPID` prints what Steam returns, without saving.
 
+Locked icons are drawn in greyscale, also the stores' own locked ones: `gray+<url>` goes to a texture loader (`app/src/gray.rs`), since egui can only tint.
+
 ## Achievements tab (`app/src/ach_tab.rs`)
 - Switch next to the logo (Library / Achievements). Reads only the cache: `achievement_progress` (per-game totals) and `unlocked_achievements` (recent / rarest).
 - Covers every source. Totals (unlocked, perfect games, average completion over started games, RA points), recent and rarest unlocks, "Almost there" (60%+), and every game with a sort. Hidden games are left out; clicking opens the game.

@@ -1,12 +1,13 @@
 //! Xbox account: PC and console games it has played (Xbox has no list of owned ones) and their playtime, like Playnite's plugin.
 //! The sign-in window (app/src/signin.rs) gets the code; `<data>\xbox.json` keeps the refresh token, DPAPI-encrypted.
 use super::achievements::{unlocked_at, HttpError};
-use super::Account;
+use super::{Account, Store};
+use crate::dlc::{ByGame, Dlc};
 use crate::achievements::{Achievement, Fetched};
 use crate::http::{agent, encode, throttle};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -102,6 +103,7 @@ pub fn account(data: &Path) -> Option<Account> {
 pub fn logout(data: &Path) {
     let _ = std::fs::remove_file(token_file(data));
     let _ = std::fs::remove_file(cache_file(data));
+    crate::dlc::forget(data, Store::Xbox);
 }
 
 /// Finishes the sign-in with the window's code; returns the gamertag.
@@ -112,6 +114,7 @@ pub fn login(data: &Path, code: &str) -> Result<String> {
     let x = xsts(&t.0)?;
     // Another account's games must not stay.
     let _ = std::fs::remove_file(cache_file(data));
+    crate::dlc::forget(data, Store::Xbox);
     save(data, &x.name, &t.1)?;
     Ok(x.name)
 }
@@ -141,6 +144,8 @@ struct Xsts {
     auth: String,
     xuid: String,
     name: String,
+    /// The Xbox user token, for a session with another service.
+    user: String,
 }
 
 fn post(url: &str, contract: &str, auth: Option<&str>, body: &Value) -> Result<(u16, Value)> {
@@ -165,19 +170,23 @@ fn xsts(access: &str) -> Result<Xsts> {
     });
     let (status, user) = post("https://user.auth.xboxlive.com/user/authenticate", "1", None, &body)?;
     let Some(user) = user["Token"].as_str() else { bail!("Xbox refused the sign-in (HTTP {status})") };
+    let (status, v) = authorize(user, "http://xboxlive.com")?;
+    Ok(Xsts { user: user.into(), ..parse_xsts(status, &v)? })
+}
+
+fn authorize(user: &str, service: &str) -> Result<(u16, Value)> {
     let body = json!({
-        "RelyingParty": "http://xboxlive.com", "TokenType": "JWT",
+        "RelyingParty": service, "TokenType": "JWT",
         "Properties": { "SandboxId": "RETAIL", "UserTokens": [user] },
     });
-    let (status, v) = post("https://xsts.auth.xboxlive.com/xsts/authorize", "1", None, &body)?;
-    parse_xsts(status, &v)
+    post("https://xsts.auth.xboxlive.com/xsts/authorize", "1", None, &body)
 }
 
 fn parse_xsts(status: u16, v: &Value) -> Result<Xsts> {
     let x = &v["DisplayClaims"]["xui"][0];
     if let (Some(t), Some(uhs), Some(xuid)) = (v["Token"].as_str(), x["uhs"].as_str(), x["xid"].as_str()) {
         let name = x["gtg"].as_str().unwrap_or("Xbox account").into();
-        return Ok(Xsts { auth: format!("XBL3.0 x={uhs};{t}"), xuid: xuid.into(), name });
+        return Ok(Xsts { auth: format!("XBL3.0 x={uhs};{t}"), xuid: xuid.into(), name, user: String::new() });
     }
     match v["XErr"].as_u64() {
         Some(2148916233) => bail!("this Microsoft account has no Xbox profile; create one on xbox.com first"),
@@ -216,12 +225,16 @@ pub fn titles(data: &Path) -> Result<Vec<Title>> {
         return Ok(Vec::new());
     }
     match fetch(data) {
-        Ok(v) => {
+        Ok((v, addons)) => {
             // Signed out meanwhile: keep nothing.
             if account(data).is_none() {
                 return Ok(Vec::new());
             }
             write(&cache_file(data), &serde_json::to_value(&v)?)?;
+            // Games sync without it.
+            if let Err(e) = addons.and_then(|a| crate::dlc::save(data, Store::Xbox, &a)) {
+                log::warn!("Xbox add-ons not read: {e:#}");
+            }
             Ok(v)
         }
         Err(e) if cache_file(data).exists() => {
@@ -256,7 +269,8 @@ fn history(x: &Xsts, decoration: &str) -> Result<Vec<Value>> {
     }
 }
 
-fn fetch(data: &Path) -> Result<Vec<Title>> {
+/// Games, and owned add-ons.
+fn fetch(data: &Path) -> Result<(Vec<Title>, Result<ByGame>)> {
     let x = session(data)?;
     let list = history(&x, "detail")?;
     let total = list.len();
@@ -266,7 +280,153 @@ fn fetch(data: &Path) -> Result<Vec<Title>> {
     let ids: Vec<&str> = games.iter().map(|(t, _)| t.as_str()).collect();
     let m = minutes(&x, &ids);
     games.iter_mut().for_each(|(t, g)| g.minutes = m.get(t).copied());
-    Ok(games.into_iter().map(|(_, g)| g).collect())
+    Ok((games.into_iter().map(|(_, g)| g).collect(), addons(data, &x)))
+}
+
+/// Owned add-ons by their game's id, in lowercase (github.com/threesecond/my-xbox-library).
+fn addons(data: &Path, x: &Xsts) -> Result<ByGame> {
+    let (status, v) = authorize(&x.user, "http://mp.microsoft.com/")?;
+    let (Some(token), Some(uhs)) = (v["Token"].as_str(), v["DisplayClaims"]["xui"][0]["uhs"].as_str()) else {
+        bail!("no session with the Microsoft Store (HTTP {status})");
+    };
+    let auth = format!("XBL3.0 x={uhs};{token}");
+    let mut body = json!({
+        "maxPageSize": 100, "excludeDuplicates": true, "market": "US", "validityType": "All",
+        "beneficiaries": [{ "identityType": "xuid", "identityValue": x.xuid, "localTicketReference": "gamut" }],
+    });
+    let mut items = Vec::new();
+    loop {
+        let (status, mut v) = post("https://collections.mp.microsoft.com/v7.0/collections/query", "2", Some(&auth), &body)?;
+        let Value::Array(page) = v["items"].take() else { bail!("the Microsoft Store refused (HTTP {status})") };
+        let next = v["continuationToken"].as_str().filter(|t| !t.is_empty());
+        if next.is_some() && (page.is_empty() || next == body["continuationToken"].as_str()) {
+            bail!("the Microsoft Store's list doesn't end");
+        }
+        items.extend(page);
+        match next {
+            Some(t) => body["continuationToken"] = t.into(),
+            None => break,
+        }
+    }
+    let (owned, kinds) = durables(&items, crate::now());
+    // Add-ons name their game's product, which has its ids.
+    let path = data.join("xbox-catalog.json");
+    let mut catalog: HashMap<String, Product> = load(&path).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+    let before = catalog.len();
+    let r = products(&mut catalog, &owned).and_then(|_| {
+        let games: Vec<(String, String)> = owned
+            .iter()
+            .filter_map(|(id, market)| Some((&catalog.get(id)?.games, market)))
+            .flat_map(|(games, market)| games.iter().map(|g| (g.clone(), market.clone())))
+            .collect();
+        products(&mut catalog, &games)
+    });
+    if catalog.len() > before {
+        write(&path, &serde_json::to_value(&catalog)?)?;
+    }
+    r?;
+    let out = addons_of(&owned, &catalog);
+    let matched = out.values().flatten().map(|d| &d.id).collect::<BTreeSet<_>>().len();
+    log::info!("Xbox account: {} store items by kind {kinds:?}; {} add-ons, {matched} with a known game", items.len(), owned.len());
+    Ok(out)
+}
+
+/// (product id, country it was bought in) of owned add-ons, and how many items of each kind there are.
+fn durables(items: &[Value], now: i64) -> (Vec<(String, String)>, BTreeMap<String, usize>) {
+    let (mut out, mut kinds): (Vec<(String, String)>, BTreeMap<String, usize>) = Default::default();
+    for i in items {
+        let kind = i["productKind"].as_str().unwrap_or("none");
+        *kinds.entry(kind.to_string()).or_insert(0) += 1;
+        let active = i["status"].as_str().is_none_or(|s| s.eq_ignore_ascii_case("active"));
+        let trial = i["isTrial"] == true || i["skuType"].as_str().is_some_and(|s| s.eq_ignore_ascii_case("trial"));
+        let ended = i["endDate"].as_str().and_then(crate::retro::unix).is_some_and(|t| t > 1 && t <= now);
+        let Some(id) = i["productId"].as_str().filter(|_| kind.eq_ignore_ascii_case("durable") && active && !trial && !ended) else { continue };
+        let market = i["purchasedCountry"].as_str().filter(|m| m.len() == 2 && m.chars().all(|c| c.is_ascii_alphabetic())).unwrap_or("US");
+        if is_product_id(id) && out.iter().all(|(o, _)| !o.eq_ignore_ascii_case(id)) {
+            out.push((id.to_uppercase(), market.to_uppercase()));
+        }
+    }
+    (out, kinds)
+}
+
+fn is_product_id(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+/// What's needed of a product, kept in `<data>\xbox-catalog.json`.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Product {
+    name: String,
+    image: Option<String>,
+    /// Add-ons: the products of their games.
+    games: Vec<String>,
+    /// Games: their ids in Gamut, in lowercase.
+    ids: Vec<String>,
+}
+
+/// Looks up the products the catalog doesn't have yet; not every one can be found.
+fn products(catalog: &mut HashMap<String, Product>, want: &[(String, String)]) -> Result<()> {
+    let mut by_market: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (id, market) in want.iter().filter(|(id, _)| !catalog.contains_key(id)) {
+        by_market.entry(market).or_default().insert(id);
+    }
+    for (market, ids) in by_market {
+        for ids in ids.into_iter().collect::<Vec<_>>().chunks(20) {
+            let url = format!("https://displaycatalog.mp.microsoft.com/v7.0/products?bigIds={}&market={market}&languages=en-US", ids.join(","));
+            throttle(&url);
+            let mut r = agent().get(&url).call().context("reading the Microsoft Store's catalog")?;
+            // 20 products can be a lot of text.
+            let v: Value = r.body_mut().with_config().limit(50 << 20).read_json()?;
+            let list = v["Products"].as_array().context("the Microsoft Store's catalog sent no products")?;
+            catalog.extend(list.iter().filter_map(|p| Some((p["ProductId"].as_str()?.to_uppercase(), product(p)?))));
+        }
+    }
+    Ok(())
+}
+
+fn product(p: &Value) -> Option<Product> {
+    let text = &p["LocalizedProperties"][0];
+    let images = text["Images"].as_array();
+    // Wide ones first.
+    let image = ["TitledHeroArt", "SuperHeroArt", "BoxArt", "Poster"].iter().find_map(|k| images?.iter().find(|i| i["ImagePurpose"] == *k)?["Uri"].as_str());
+    let image = image.map(|u| if u.starts_with("//") { format!("https:{u}") } else { u.into() });
+    let related = p["MarketProperties"].as_array().into_iter().flatten().flat_map(|m| m["RelatedProducts"].as_array().into_iter().flatten());
+    let games: BTreeSet<String> = related
+        .filter(|r| r["RelationshipType"].as_str().is_some_and(|t| t.eq_ignore_ascii_case("addOnParent")))
+        .filter_map(|r| Some(r["RelatedProductId"].as_str().filter(|i| is_product_id(i))?.to_uppercase()))
+        .collect();
+    let mut ids: BTreeSet<String> = p["Properties"]["PackageFamilyName"].as_str().map(str::to_lowercase).into_iter().collect();
+    for a in p["AlternateIds"].as_array().into_iter().flatten() {
+        match (a["IdType"].as_str(), a["Value"].as_str()) {
+            (Some("XboxTitleId"), Some(t)) => ids.insert(format!("{CONSOLE}{t}").to_lowercase()),
+            (Some("PackageFamilyName"), Some(f)) => ids.insert(f.to_lowercase()),
+            _ => false,
+        };
+    }
+    ids.remove("");
+    Some(Product {
+        name: text["ProductTitle"].as_str()?.replace(['™', '®'], "").trim().into(),
+        image: image.filter(|u| u.starts_with("https://") && !u.contains('?')).map(|u| format!("{u}?w=460")),
+        games: games.into_iter().collect(),
+        ids: ids.into_iter().collect(),
+    })
+}
+
+fn addons_of(owned: &[(String, String)], catalog: &HashMap<String, Product>) -> ByGame {
+    let mut out = ByGame::new();
+    for (id, _) in owned {
+        let Some(p) = catalog.get(id) else { continue };
+        let ids: BTreeSet<&String> = p.games.iter().filter_map(|g| catalog.get(g)).flat_map(|g| &g.ids).collect();
+        for game in ids {
+            out.entry(game.clone()).or_default().push(Dlc {
+                id: id.clone(),
+                name: p.name.clone(),
+                image: p.image.clone(),
+                url: Some(format!("https://www.xbox.com/en-US/games/store/x/{id}")),
+            });
+        }
+    }
+    out
 }
 
 /// (title id, game) of the history's games, PC ones first; apps are left out. Games on both count as PC games if they have a PC package.
@@ -522,6 +682,50 @@ mod tests {
         let m = parse_minutes(&json!({"statlistscollection": [{"stats": [{"titleid": "1", "value": "90"}, {"titleid": "2"}]}]}));
         assert_eq!((m.len(), m.get("1")), (1, Some(&90)));
         assert!(parse_minutes(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn finds_addons() {
+        let item = |id: &str, kind: &str| json!({"productId": id, "productKind": kind, "status": "Active", "purchasedCountry": "de"});
+        let mut items = vec![item("9addon", "Durable"), item("9ADDON", "Durable"), item("9GAME", "Game"), item("9LOST", "Durable")];
+        for (k, v) in [("status", json!("Expired")), ("isTrial", json!(true)), ("endDate", json!("2020-01-01T00:00:00Z"))] {
+            let mut i = item("9GONE", "Durable");
+            i[k] = v;
+            items.push(i);
+        }
+        let (owned, kinds) = durables(&items, 1_700_000_000);
+        assert_eq!(owned, [("9ADDON".to_string(), "DE".to_string()), ("9LOST".into(), "DE".into())]);
+        assert_eq!((kinds["Durable"], kinds["Game"]), (6, 1));
+
+        let addon = product(&json!({
+            "LocalizedProperties": [{"ProductTitle": "Add-on™", "Images": [
+                {"ImagePurpose": "BoxArt", "Uri": "//store-images/box"}, {"ImagePurpose": "SuperHeroArt", "Uri": "//store-images/wide"}]}],
+            "MarketProperties": [{"RelatedProducts": [
+                {"RelationshipType": "addOnParent", "RelatedProductId": "9game"}, {"RelationshipType": "Bundle", "RelatedProductId": "9BUNDLE"}]}],
+            "Properties": {"PackageFamilyName": "Add.On_x"}}))
+        .unwrap();
+        assert_eq!((addon.games.as_slice(), addon.image.as_deref()), (&["9GAME".to_string()][..], Some("https://store-images/wide?w=460")));
+        let game = product(&json!({
+            "LocalizedProperties": [{"ProductTitle": "Game"}], "Properties": {"PackageFamilyName": "Some.Game_x"},
+            "AlternateIds": [{"IdType": "XboxTitleId", "Value": "123"}]}))
+        .unwrap();
+        assert_eq!(game.ids, ["console_123", "some.game_x"]);
+        let m = addons_of(&owned, &HashMap::from([("9ADDON".to_string(), addon), ("9GAME".to_string(), game)]));
+        assert_eq!(m.len(), 2);
+        assert_eq!((m["console_123"][0].name.as_str(), &m["console_123"]), ("Add-on", &m["some.game_x"]));
+    }
+
+    /// Microsoft's public catalog, without an account. Needs network.
+    #[test]
+    #[ignore]
+    fn finds_an_addons_game() {
+        let (mut catalog, owned) = (HashMap::new(), [("9PCR7TSM1S96".to_string(), "US".to_string())]);
+        products(&mut catalog, &owned).unwrap();
+        let games: Vec<_> = catalog["9PCR7TSM1S96"].games.iter().map(|g| (g.clone(), "US".to_string())).collect();
+        products(&mut catalog, &games).unwrap();
+        let m = addons_of(&owned, &catalog);
+        println!("{m:#?}");
+        assert!(m.contains_key("microsoft.624f8b84b80_8wekyb3d8bbwe") && m.contains_key("console_2030093255"));
     }
 
     #[test]

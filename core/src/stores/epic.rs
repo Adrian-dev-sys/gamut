@@ -35,7 +35,7 @@ pub fn account(data: &Path) -> Option<super::Account> {
 }
 
 pub fn logout(data: &Path) {
-    let _ = std::fs::remove_file(dlc_file(data));
+    crate::dlc::forget(data, super::Store::Epic);
     let _ = std::fs::remove_file(token_file(data));
 }
 
@@ -220,8 +220,7 @@ fn owned(data: &Path) -> Result<Vec<StoreGame>> {
     }
     // An incomplete read keeps the last DLC list.
     if !failed {
-        let dlc = serde_json::to_string(&dlc_of(&apps, &addons))?;
-        if let Err(e) = std::fs::write(dlc_file(data), dlc) {
+        if let Err(e) = crate::dlc::save(data, super::Store::Epic, &dlc_of(&apps, &addons)) {
             log::warn!("saving Epic's DLC: {e}");
         }
     }
@@ -236,18 +235,7 @@ fn owned(data: &Path) -> Result<Vec<StoreGame>> {
     Ok(out)
 }
 
-fn dlc_file(data: &Path) -> PathBuf {
-    data.join("epic-dlc.json")
-}
-
-/// Owned DLC by its game's app name, as of the last library read.
-pub fn dlc(data: &Path) -> Result<HashMap<String, Vec<crate::dlc::Dlc>>> {
-    if !dlc_file(data).exists() {
-        return Ok(HashMap::new());
-    }
-    Ok(serde_json::from_str(&std::fs::read_to_string(dlc_file(data))?)?)
-}
-
+/// Owned DLC by its game's app name.
 fn dlc_of(apps: &HashMap<(&str, &str), &str>, addons: &[(&str, Value)]) -> HashMap<String, Vec<crate::dlc::Dlc>> {
     let mut out: HashMap<String, Vec<crate::dlc::Dlc>> = HashMap::new();
     for (ns, item) in addons {

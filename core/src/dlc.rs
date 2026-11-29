@@ -1,9 +1,12 @@
-//! Owned DLC per game (Steam, GOG, Epic), from files on this PC. Docs: docs/dlc.md.
+//! Owned DLC per game, from files on this PC (accounts' lists are saved by their syncs). Docs: docs/dlc.md.
+use crate::stores::Store;
 use crate::{bkv, Library, Source};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+const STORES: [Store; 4] = [Store::Gog, Store::Epic, Store::Xbox, Store::PlayStation];
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Dlc {
@@ -15,32 +18,64 @@ pub struct Dlc {
     pub url: Option<String>,
 }
 
-/// Each store's last good list, by the store's game id. The lock also keeps reads in order.
+/// DLC by the store's game id.
+pub type ByGame = HashMap<String, Vec<Dlc>>;
+
+/// Each store's last good list. The lock also keeps reads in order.
 #[derive(Default)]
 pub struct Reader {
     steam: HashMap<u32, Vec<Dlc>>,
-    gog: HashMap<String, Vec<Dlc>>,
-    epic: HashMap<String, Vec<Dlc>>,
+    stores: HashMap<&'static str, ByGame>,
+}
+
+fn file(data: &Path, store: Store) -> PathBuf {
+    data.join(format!("{}-dlc.json", store.key()))
+}
+
+/// The list saved by the account's last complete read; empty if there's none.
+fn saved(data: &Path, store: Store) -> Result<ByGame> {
+    let path = file(data, store);
+    if !path.exists() {
+        return Ok(ByGame::new());
+    }
+    Ok(serde_json::from_str(&std::fs::read_to_string(path)?)?)
+}
+
+/// Saves what an account's complete read found.
+pub(crate) fn save(data: &Path, store: Store, dlc: &ByGame) -> Result<()> {
+    Ok(std::fs::write(file(data, store), serde_json::to_string(dlc)?)?)
+}
+
+/// For signing out, or in with another account.
+pub(crate) fn forget(data: &Path, store: Store) {
+    let _ = std::fs::remove_file(file(data, store));
 }
 
 /// Owned DLC by library game id. A store that can't be read keeps its last list.
 pub fn all(last: &mut Reader, lib: &Library, data: &Path) -> Result<HashMap<i64, Vec<Dlc>>> {
-    use crate::stores::{epic, gog, Store};
     if let Some(steam) = crate::steam::steam_path() {
         keep("Steam", &mut last.steam, owned_on_steam(&steam));
     }
-    keep("GOG", &mut last.gog, gog::dlc());
-    keep("Epic", &mut last.epic, epic::dlc(data));
+    for store in STORES {
+        let read = if store == Store::Gog { crate::stores::gog::dlc() } else { saved(data, store) };
+        keep(store.name(), last.stores.entry(store.key()).or_default(), read);
+    }
     let mut out: HashMap<i64, Vec<Dlc>> = HashMap::new();
     for g in lib.all()?.iter().filter(|g| g.source == Source::Steam) {
         if let Some(v) = g.steam_appid().and_then(|a| last.steam.get(&a)) {
             out.entry(g.id).or_default().extend(v.iter().cloned());
         }
     }
-    for (store, m) in [(Store::Gog, &last.gog), (Store::Epic, &last.epic)] {
+    for store in STORES {
+        let m = &last.stores[store.key()];
         for (id, game) in lib.store_links(store.name())? {
-            if let Some(v) = m.get(&id) {
-                out.entry(game).or_default().extend(v.iter().cloned());
+            // Xbox's ids are kept in lowercase here.
+            for d in m.get(&id).or_else(|| m.get(&id.to_lowercase())).into_iter().flatten() {
+                let v = out.entry(game).or_default();
+                // A game can have several of a store's ids.
+                if v.iter().all(|x| x.id != d.id) {
+                    v.push(d.clone());
+                }
             }
         }
     }

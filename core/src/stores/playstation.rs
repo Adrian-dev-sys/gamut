@@ -1,13 +1,14 @@
 //! PlayStation account: games bought or played on its consoles, and their playtime, like Playnite's plugin.
 //! The user signs in in their own browser and pastes the NPSSO token Sony shows there. It's only used to get
 //! Gamut's own refresh token, kept DPAPI-encrypted in `<data>\playstation.json`, and never saved.
-use super::{Account, StoreGame};
+use super::{Account, Store, StoreGame};
+use crate::dlc::{ByGame, Dlc};
 use super::achievements::{trouble, unlocked_at, HttpError, Trouble};
 use crate::achievements::{Achievement, Fetched};
 use crate::http::{agent, encode, throttle};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -68,6 +69,7 @@ pub fn account(data: &Path) -> Option<Account> {
 pub fn logout(data: &Path) {
     let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _ = std::fs::remove_file(token_file(data));
+    crate::dlc::forget(data, Store::PlayStation);
 }
 
 /// Signs in with what `NPSSO_URL` shows (the token alone, or the whole JSON); returns the account's name.
@@ -78,6 +80,8 @@ pub fn login(data: &Path, pasted: &str) -> Result<String> {
     let t = token(&[("grant_type", "authorization_code"), ("code", &code), ("redirect_uri", REDIRECT)])?;
     let Some((access, Some(refresh))) = t else { bail!("Sony didn't accept the sign-in, try again") };
     let name = online_id(&access).unwrap_or_else(|| "PlayStation account".into());
+    // Another account's add-ons must not stay.
+    crate::dlc::forget(data, Store::PlayStation);
     write(data, &json!({ "name": name, "refresh": seal(&refresh)? }))?;
     Ok(name)
 }
@@ -352,9 +356,17 @@ pub fn scan(data: &Path) -> Result<Vec<StoreGame>> {
         let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         set(data, "problem", if problem.is_empty() { Value::Null } else { problem.as_str().into() });
     }
-    // Signed out meanwhile.
-    if account(data).is_none() {
-        return Ok(Vec::new());
+    let addons = addons(&access);
+    {
+        let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // Signed out meanwhile.
+        if account(data).is_none() {
+            return Ok(Vec::new());
+        }
+        // Not a `problem`: that would hold back new games.
+        if let Err(e) = addons.and_then(|a| crate::dlc::save(data, Store::PlayStation, &a)) {
+            log::warn!("PlayStation add-ons not read: {e:#}");
+        }
     }
     let (bought, played, inactive) = (bought.unwrap_or_default(), played.unwrap_or_default(), inactive.unwrap_or_default());
     let count = |v: &[Listed]| format!("{} ({} PlayStation Plus)", v.len(), v.iter().filter(|g| g.1 == Some(true)).count());
@@ -438,6 +450,69 @@ fn parse_purchased(v: &Value) -> Result<(Vec<Listed>, Option<i64>)> {
 
 fn is_plus(service: &str) -> Option<bool> {
     service.to_ascii_lowercase().starts_with("ps_plus").then_some(true)
+}
+
+/// Owned add-ons by their game's title id, from everything the account holds (github.com/andshrew/PlayStation-Entitlements).
+fn addons(access: &str) -> Result<ByGame> {
+    const LIMIT: usize = 300;
+    let mut all = Vec::new();
+    loop {
+        let url = format!(
+            "https://m.np.playstation.com/api/entitlement/v2/users/me/internal/entitlements\
+             ?fields=titleMeta,gameMeta,productMeta,rewardMeta,rewardMeta.retentionPolicy&limit={LIMIT}&offset={}",
+            all.len()
+        );
+        let mut v = get(&url, access)?;
+        let total = v["totalResults"].as_u64().context("Sony sent no list")? as usize;
+        let Value::Array(page) = v["entitlements"].take() else { bail!("Sony sent no list") };
+        let empty = page.is_empty();
+        all.extend(page);
+        if all.len() >= total {
+            break;
+        }
+        if empty {
+            bail!("Sony's list ends early");
+        }
+    }
+    let (out, kinds) = parse_addons(&all, crate::now());
+    let n: usize = out.values().map(Vec::len).sum();
+    log::info!("PlayStation account: {} entitlements by type {kinds:?}; {n} add-ons of {} games", all.len(), out.len());
+    Ok(out)
+}
+
+/// Also how many there are of each package type (only some types' meanings are known).
+fn parse_addons(all: &[Value], now: i64) -> (ByGame, BTreeMap<String, usize>) {
+    let (mut out, mut kinds) = (ByGame::new(), BTreeMap::new());
+    for e in all {
+        let kind = e["gameMeta"]["packageType"].as_str().unwrap_or("");
+        *kinds.entry(if kind.is_empty() { "none".to_string() } else { kind.to_string() }).or_insert(0) += 1;
+        // Games, and themes and the like. Without a type: editions, subscriptions, currency, ...
+        if kind.is_empty() || kind.ends_with("GD") || kind.ends_with("MISC") || e["isGame"] == true {
+            continue;
+        }
+        let yes = |k: &str| e[k] == true;
+        // PlayStation Plus's, or any other subscription's.
+        let leased = e["rewardMeta"]["retentionPolicy"].as_i64().is_some_and(|p| p != 0) || yes("isSubscription");
+        let ended = [&e["inactiveDate"], &e["license"]["expiration"]].iter().any(|d| d.as_str().and_then(crate::retro::unix).is_some_and(|t| t > 1 && t <= now));
+        if e["activeFlag"] == false || leased || ended || yes("isConsumable") || yes("preorderFlag") || yes("preorderPlaceholderFlag") {
+            continue;
+        }
+        // "UP0082-CUSA04647_00-..." has its game's title id.
+        let in_id = |k: &str| e[k].as_str()?.split('-').nth(1).filter(|t| t.len() == 12 && t.ends_with("_00"));
+        let title = e["titleMeta"]["titleId"].as_str().filter(|t| !t.is_empty()).or_else(|| in_id("productId")).or_else(|| in_id("id"));
+        let name = [&e["gameMeta"]["name"], &e["productMeta"]["name"]].into_iter().find_map(|n| n.as_str().map(str::trim).filter(|n| !n.is_empty()));
+        let (Some(title), Some(name), Some(id)) = (title, name, e["id"].as_str()) else { continue };
+        let v: &mut Vec<Dlc> = out.entry(title.to_string()).or_default();
+        if v.iter().any(|d| d.id == id) {
+            continue;
+        }
+        let image = [&e["gameMeta"]["iconUrl"], &e["productMeta"]["imageUrl"], &e["titleMeta"]["imageUrl"]];
+        let image = image.into_iter().find_map(|i| i.as_str().filter(|i| i.starts_with("https://")));
+        // Sony's image server makes them smaller.
+        let image = image.map(|i| if i.starts_with("https://image.api.playstation.com/") && !i.contains('?') { format!("{i}?w=440") } else { i.into() });
+        v.push(Dlc { id: id.into(), name: name.replace(['™', '®'], ""), image, url: None });
+    }
+    (out, kinds)
 }
 
 /// PS4 and PS5 games that were started, with their playtime.
@@ -615,6 +690,34 @@ mod tests {
         assert_eq!(ids(true), ["CUSA1", "CUSA6", "CUSA7", "CUSA8"]);
         assert_eq!(ids(false), ["CUSA2", "CUSA3", "CUSA4", "CUSA5", "CUSA9"]);
         assert!(!all[0].subscription && all[all.len() - 1].subscription, "bought ones first");
+    }
+
+    #[test]
+    fn finds_addons() {
+        let e = |id: &str, kind: &str, more: Value| {
+            let mut v = json!({"id": id, "productId": id, "activeFlag": true, "gameMeta": {"name": format!("{id}™"), "packageType": kind}});
+            v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            v
+        };
+        let all = [
+            e("UP0000-CUSA00001_00-ADDON", "PS4AC", json!({})),
+            e("UP0000-CUSA00001_00-ADDON", "PS4AC", json!({})),
+            // A type never seen before; the title id Sony gives wins.
+            e("UP0000-CUSA00009_00-NEW", "PSXX", json!({"titleMeta": {"titleId": "PPSA00002_00", "imageUrl": "https://image.api.playstation.com/a.png"}})),
+            e("UP0000-CUSA00001_00-GAME", "PS4GD", json!({})),
+            e("UP0000-CUSA00001_00-THEME", "PS4MISC", json!({})),
+            e("UP0000-CUSA00001_00-EDITION", "", json!({})),
+            e("UP0000-CUSA00001_00-PLUS", "PS4AC", json!({"rewardMeta": {"retentionPolicy": 1}})),
+            e("UP0000-CUSA00001_00-OFF", "PS4AC", json!({"activeFlag": false})),
+            e("UP0000-CUSA00001_00-OVER", "PS4AC", json!({"inactiveDate": "2020-01-01T00:00:00Z"})),
+            e("UP0000-CUSA00001_00-COINS", "PS4AC", json!({"isConsumable": true})),
+            e("NOGAME", "PS4AC", json!({})),
+        ];
+        let (m, kinds) = parse_addons(&all, 1_700_000_000);
+        assert_eq!((m.len(), m["CUSA00001_00"].len(), m["PPSA00002_00"].len()), (2, 1, 1));
+        assert_eq!(m["CUSA00001_00"][0].name, "UP0000-CUSA00001_00-ADDON");
+        assert_eq!(m["PPSA00002_00"][0].image.as_deref(), Some("https://image.api.playstation.com/a.png?w=440"));
+        assert_eq!((kinds["PS4AC"], kinds["PSXX"], kinds["none"]), (7, 1, 1));
     }
 
     #[test]
