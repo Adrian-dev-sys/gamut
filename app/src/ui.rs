@@ -1521,10 +1521,10 @@ impl GamutApp {
                     if in_multi {
                         painter.rect_filled(cover, r, ACCENT().gamma_multiply(0.18));
                     }
-                    // Slower than the lift, so the sweep is visible; `hot` fades it in and out.
+                    // Slower than the lift, and moves and fades on one curve that is the same both ways, so leaving early never jumps.
                     let sweep = ui.ctx().animate_bool_with_time_and_easing(resp.id.with("shine"), hovered || is_cursor, SHINE_SECS, egui::emath::easing::sin_in_out);
-                    if hot > 0.01 {
-                        let tint = Color32::WHITE.gamma_multiply(SHINE_STRENGTH * hot);
+                    if sweep > 0.01 {
+                        let tint = Color32::WHITE.gamma_multiply(SHINE_STRENGTH * sweep);
                         egui::Image::from_texture(shine).uv(shine_uv(sweep)).corner_radius(r).tint(tint).paint_at(ui, cover);
                     }
                     if g.favorite {
@@ -3114,7 +3114,7 @@ fn close_button(ui: &mut Ui, c: egui::Pos2, selected: &mut Option<i64>) {
 
 /// How bright the cover shine gets (0–1) and how long its sweep takes.
 const SHINE_STRENGTH: f32 = 0.28;
-const SHINE_SECS: f32 = 0.22;
+const SHINE_SECS: f32 = 0.45;
 /// Where the band stops along the cover's diagonal (0 = top left, 1 = bottom right).
 const SHINE_REST: f32 = 0.85;
 /// The shown part of the shine texture, and half the band's width as a share of the cover's diagonal.
