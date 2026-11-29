@@ -78,18 +78,19 @@ fn take(paths: &Paths, running: &Arc<Mutex<HashSet<i64>>>, sound: bool) -> Optio
             // Square preview for the popup.
             let s = img.width().min(img.height());
             let crop = image::imageops::crop_imm(&img, (img.width() - s) / 2, (img.height() - s) / 2, s, s).to_image();
-            let icon = image::imageops::thumbnail(&crop, 64, 64);
+            let icon = image::imageops::thumbnail(&crop, 120, 120);
             crate::popup::show(crate::popup::Popup {
                 caption: "Screenshot saved".into(),
                 title: g.name.clone(),
                 text: path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(),
-                icon: Some((icon.into_raw(), 64, 64)),
+                icon: Some((icon.into_raw(), 120, 120)),
+                ..Default::default()
             });
             Some(g.id)
         }
         Err(e) => {
             log::warn!("screenshot of {} failed: {e:#}", g.name);
-            crate::popup::show(crate::popup::Popup { caption: "Screenshot failed".into(), title: g.name, text: format!("{e:#}"), icon: None });
+            crate::popup::show(crate::popup::Popup { caption: "Screenshot failed".into(), title: g.name, text: format!("{e:#}"), ..Default::default() });
             None
         }
     }
@@ -117,7 +118,6 @@ mod sys {
 
     /// A short synthesized shutter click (two decaying noise bursts), played without waiting.
     pub fn shutter() {
-        use windows_sys::Win32::Media::Audio::*;
         static WAV: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
         let wav = WAV.get_or_init(|| {
             const RATE: u32 = 44_100;
@@ -135,25 +135,9 @@ mod sys {
                     (out * 0.3 * i16::MAX as f32) as i16
                 })
                 .collect();
-            let data = (pcm.len() * 2) as u32;
-            let mut w = Vec::with_capacity(44 + data as usize);
-            w.extend(b"RIFF");
-            w.extend((36 + data).to_le_bytes());
-            w.extend(b"WAVEfmt ");
-            w.extend(16u32.to_le_bytes());
-            w.extend(1u16.to_le_bytes());
-            w.extend(1u16.to_le_bytes());
-            w.extend(RATE.to_le_bytes());
-            w.extend((RATE * 2).to_le_bytes());
-            w.extend(2u16.to_le_bytes());
-            w.extend(16u16.to_le_bytes());
-            w.extend(b"data");
-            w.extend(data.to_le_bytes());
-            pcm.iter().for_each(|s| w.extend(s.to_le_bytes()));
-            w
+            crate::sound::wav(&pcm)
         });
-        // SAFETY: the WAV lives for the whole program, as SND_ASYNC needs.
-        unsafe { PlaySoundW(wav.as_ptr().cast(), std::ptr::null_mut(), SND_MEMORY | SND_ASYNC | SND_NODEFAULT) };
+        crate::sound::play(wav);
     }
 
     /// Only compares the key and hands off: a slow hook lags all typing and Windows drops it.

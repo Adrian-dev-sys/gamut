@@ -43,6 +43,8 @@ pub struct Config {
     pub start_with_windows: bool,
     /// No popup for achievements unlocked in Steam-emulated games while they run.
     pub no_ach_popup: bool,
+    /// No chime with achievement popups.
+    pub no_ach_sound: bool,
     /// F12 doesn't take screenshots of non-Steam games.
     pub no_screenshot_key: bool,
     /// No shutter sound when a screenshot is taken.

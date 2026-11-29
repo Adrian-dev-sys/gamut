@@ -59,6 +59,18 @@ pub fn modified(appid: u32) -> Option<std::time::SystemTime> {
     roots().into_iter().filter_map(|(r, f)| std::fs::metadata(r.join(appid.to_string()).join(f)).ok()?.modified().ok()).max()
 }
 
+/// Unlocks to announce, oldest first: not in `seen` and from the last day (or at an unknown time), so restored
+/// saves stay quiet. At most the 3 newest.
+pub fn fresh(seen: &std::collections::HashSet<String>, all: &HashMap<String, i64>, now: i64) -> Vec<String> {
+    let new = || all.iter().filter(|(k, _)| !seen.contains(*k));
+    // Many at once without a time aren't from playing.
+    let undated = new().filter(|(_, t)| **t <= 1).count() <= 3;
+    let mut v: Vec<(i64, &String)> = new().filter(|(_, t)| if **t <= 1 { undated } else { **t > now - 86_400 }).map(|(k, t)| (*t, k)).collect();
+    v.sort();
+    let skip = v.len().saturating_sub(3);
+    v.into_iter().skip(skip).map(|(_, k)| k.clone()).collect()
+}
+
 /// GSE/Goldberg: `{"KEY": {"earned": true, "earned_time": 1764447268}}`.
 fn parse_json(text: &str) -> HashMap<String, i64> {
     let Ok(serde_json::Value::Object(m)) = serde_json::from_str(text) else { return HashMap::new() };
@@ -143,6 +155,18 @@ pub fn fetch(key: &str, appid: u32) -> Result<Fetched> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn announces_only_new_unlocks() {
+        let map = |v: &[(&str, i64)]| v.iter().map(|(k, t)| (k.to_string(), *t)).collect::<HashMap<_, _>>();
+        let seen = std::collections::HashSet::from(["a".to_string()]);
+        let now = 1_000_000;
+        assert_eq!(fresh(&seen, &map(&[("a", now), ("c", now), ("b", now - 5), ("old", 5000)]), now), ["b", "c"]);
+        assert_eq!(fresh(&seen, &map(&[("b", 1)]), now), ["b"]);
+        assert!(fresh(&seen, &map(&[("b", 1), ("c", 1), ("d", 1), ("e", 1)]), now).is_empty());
+        assert_eq!(fresh(&seen, &map(&[("b", now), ("c", now - 1), ("d", now - 2), ("e", now - 3)]), now), ["d", "c", "b"]);
+        assert!(fresh(&seen, &HashMap::new(), now).is_empty());
+    }
 
     #[test]
     fn reads_emulator_files() {

@@ -2193,15 +2193,17 @@ impl GamutApp {
                                 s.no_ach_popup = !popup;
                             }
                             if ui.button("Preview").clicked() {
-                                crate::popup::show(crate::popup::Popup {
-                                    caption: "Achievement unlocked · 21 / 56".into(),
-                                    title: "Wise Researcher".into(),
-                                    text: "Complete the game with puzzle difficulty set to \"Hard\".".into(),
-                                    icon: Some((vec![232, 184, 74, 255].repeat(64 * 64), 64, 64)),
-                                });
+                                crate::popup::show(crate::popup::preview(!s.no_ach_sound));
                             }
                         });
-                        ui.label(theme::hint("GSE/Goldberg, CODEX, RUNE or OnlineFix files. Shows over windowed and borderless games."));
+                        let mut sound = !s.no_ach_sound;
+                        if ui.add_enabled(popup, egui::Checkbox::new(&mut sound, "Play a sound with it")).changed() {
+                            s.no_ach_sound = !sound;
+                        }
+                        ui.label(theme::hint(
+                            "GSE/Goldberg, CODEX, RUNE or OnlineFix files, while Gamut runs (the tray is fine), however the game was started. \
+                             Shows over windowed and borderless games, not exclusive fullscreen.",
+                        ));
                         ui.add_space(12.0);
                         ui.separator();
                         theme::section(ui, "IGDB");

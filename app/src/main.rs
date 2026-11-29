@@ -20,6 +20,7 @@ mod signin;
 mod lookup;
 mod notify;
 mod picker;
+mod sound;
 mod startup;
 mod stats_tab;
 mod theme;

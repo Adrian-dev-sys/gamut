@@ -105,6 +105,14 @@ impl Workers {
         w.spawn_sk_update_check();
         w.spawn_achievements(ach_rx);
         w.spawn_store_achievements(store_ach_rx);
+        let watch = UnlockWatch {
+            paths: w.paths.clone(),
+            cfg: w.cfg.clone(),
+            running: w.running.clone(),
+            local: w.local_ach.clone(),
+            ach: w.ach_tx.clone(),
+        };
+        std::thread::spawn(move || watch.run());
         w.spawn_backup_schedule();
         {
             let (cfg, tx, ctx) = (w.cfg.clone(), w.tx.clone(), w.ctx.clone());
@@ -874,9 +882,6 @@ impl Workers {
         let cache = self.reshade_cache();
         // Counts as running while it starts, so a second click doesn't launch twice.
         t.running.lock().unwrap().insert(g.id);
-        if let Some(app) = self.local_ach.read().unwrap().get(&g.id).copied().filter(|_| !self.cfg.read().unwrap().no_ach_popup) {
-            watch_unlocks(&g, app, self.running.clone(), self.paths.clone(), self.ach_tx.clone());
-        }
         std::thread::spawn(move || {
             let hdr = if g.auto_hdr && g.installed {
                 gamut_core::hdr::Guard::acquire()
@@ -1062,47 +1067,109 @@ struct Tracker {
     ach: Sender<i64>,
 }
 
-/// Unlocks only, unless names/rarity are a week old or the cached list doesn't match.
-/// Pops up achievements a running game adds to its emulator files; stops when it's no longer running.
-fn watch_unlocks(g: &Game, app: u32, running: Arc<Mutex<HashSet<i64>>>, paths: Paths, ach: Sender<i64>) {
-    use gamut_core::local_ach;
-    let (id, dirs, start) = (g.id, gamut_core::procs::game_dirs(g), Instant::now());
-    // Shortcut/URL launches leave `running` at once; their processes in the game folder count too.
-    let alive = move || {
-        running.lock().unwrap().contains(&id) || start.elapsed() < Duration::from_secs(60) || !gamut_core::procs::under(&dirs).is_empty()
-    };
-    std::thread::spawn(move || {
-        let keys = || -> HashSet<String> { local_ach::unlocks(app).unwrap_or_default().into_keys().map(|k| k.to_lowercase()).collect() };
-        let (mut seen, mut stamp) = (keys(), local_ach::modified(app));
-        while alive() {
+
+/// Watches every Steam emulator unlock file, however its game was started, and pops up new unlocks.
+struct UnlockWatch {
+    paths: Paths,
+    cfg: Arc<RwLock<Config>>,
+    running: Arc<Mutex<HashSet<i64>>>,
+    local: Arc<std::sync::RwLock<HashMap<i64, u32>>>,
+    ach: Sender<i64>,
+}
+
+impl UnlockWatch {
+    fn run(self) {
+        use gamut_core::local_ach;
+        let read = |app| -> HashMap<String, i64> { local_ach::unlocks(app).unwrap_or_default().into_iter().map(|(k, t)| (k.to_lowercase(), t)).collect() };
+        // File time and every key seen per appid. Keys are only added: a file read while it's written can look empty.
+        let mut seen: HashMap<u32, (Option<std::time::SystemTime>, HashSet<String>)> =
+            local_ach::appids().into_iter().map(|app| (app, (local_ach::modified(app), read(app).into_keys().collect()))).collect();
+        for tick in 1u32.. {
             std::thread::sleep(Duration::from_secs(2));
-            let now = local_ach::modified(app);
-            if now == stamp {
-                continue;
+            // A game's first unlock creates its file.
+            if tick % 5 == 0 {
+                for app in local_ach::appids() {
+                    seen.entry(app).or_default();
+                }
             }
-            stamp = now;
-            let all = keys();
-            let new: Vec<String> = all.difference(&seen).cloned().collect();
-            if new.is_empty() {
-                continue;
+            for (&app, (stamp, keys)) in &mut seen {
+                let now = local_ach::modified(app);
+                if now == *stamp {
+                    continue;
+                }
+                *stamp = now;
+                let all = read(app);
+                let new = local_ach::fresh(keys, &all, gamut_core::now());
+                let changed = all.keys().any(|k| !keys.contains(k));
+                keys.extend(all.keys().cloned());
+                if changed {
+                    self.unlocked(app, &new, &all);
+                }
             }
-            let list = Library::open(&paths.db).and_then(|l| l.achievements(id)).unwrap_or_default();
-            for k in new {
-                let a = list.iter().find(|a| a.key.to_lowercase() == k);
+        }
+    }
+
+    fn unlocked(&self, app: u32, new: &[String], all: &HashMap<String, i64>) {
+        use gamut_core::local_ach;
+        let Ok(lib) = Library::open(&self.paths.db) else { return };
+        let linked = || self.local.read().unwrap().iter().filter(|(_, a)| **a == app).map(|(id, _)| *id).collect::<Vec<_>>();
+        let names = local_ach::names(&self.paths.root.join("local-ach.json"), &[app]);
+        let mut ids = linked();
+        if ids.is_empty() {
+            // Its file is new: find its game now.
+            let found: Vec<i64> = lib.all().unwrap_or_default().iter().filter(|g| local_ach::appid_for(g, &names).is_some()).map(|g| g.id).collect();
+            self.local.write().unwrap().extend(found.iter().map(|id| (*id, app)));
+            ids = linked();
+        }
+        let (popup, sound, key) = {
+            let c = self.cfg.read().unwrap();
+            (!c.no_ach_popup, !c.no_ach_sound, c.steam_api_key.trim().to_string())
+        };
+        if popup && !new.is_empty() {
+            let has_all = |l: &[achievements::Achievement]| new.iter().all(|k| l.iter().any(|a| a.key.to_lowercase() == *k));
+            let cached = ids.iter().filter_map(|id| lib.achievements(*id).ok()).find(|l| has_all(l));
+            let list = cached.unwrap_or_else(|| match local_ach::fetch(&key, app) {
+                Ok(achievements::Fetched::List { items, .. }) => items,
+                Ok(_) => Vec::new(),
+                Err(e) => {
+                    log::warn!("achievement names for app {app}: {e:#}");
+                    Vec::new()
+                }
+            });
+            // Copies of a game share the file: name the one that's running.
+            let running = self.running.lock().unwrap().clone();
+            let id = ids.iter().find(|i| running.contains(i)).or(ids.first());
+            let game = id.and_then(|i| lib.get(*i).ok()?).map(|g| g.name).or_else(|| names.get(&app).cloned()).unwrap_or_default();
+            let all_done = list.iter().filter(|a| all.contains_key(&a.key.to_lowercase())).count();
+            for (i, k) in new.iter().enumerate() {
+                let a = list.iter().find(|a| a.key.to_lowercase() == *k);
                 let icon = a
                     .filter(|a| !a.icon.is_empty())
                     .and_then(|a| gamut_core::http::get_bytes(&a.icon).ok())
-                    .and_then(|b| gamut_core::images::decode_bytes(&b, 64).ok())
+                    .and_then(|b| gamut_core::images::decode_bytes(&b, 256).ok())
                     .map(|i| (i.pixels, i.width, i.height));
-                let caption = if list.is_empty() { "Achievement unlocked".to_string() } else { format!("Achievement unlocked · {} / {}", all.len(), list.len()) };
                 let title = a.map_or(k.clone(), |a| a.name.clone());
-                log::info!("achievement unlocked: {title}");
-                crate::popup::show(crate::popup::Popup { caption, title, text: a.map(|a| a.description.clone()).unwrap_or_default(), icon });
+                log::info!("achievement unlocked in {game}: {title}");
+                crate::popup::show(crate::popup::Popup {
+                    caption: "Achievement unlocked".into(),
+                    title,
+                    text: a.map(|a| a.description.clone()).unwrap_or_default(),
+                    icon,
+                    unlock: Some(crate::popup::Unlock {
+                        game: game.clone(),
+                        // Several at once count up.
+                        done: (all_done + i + 1).saturating_sub(new.len()),
+                        total: list.len(),
+                        percent: a.and_then(|a| a.percent),
+                        sound,
+                    }),
+                });
             }
-            seen = all;
-            let _ = ach.send(id);
         }
-    });
+        for id in ids {
+            let _ = self.ach.send(id);
+        }
+    }
 }
 
 /// A custom game with local achievements that was never fetched or was played since.
