@@ -269,7 +269,7 @@ fn game_row(ui: &mut Ui, g: &Game, r: &Row, thumbs: &mut crate::thumbs::ThumbCac
     text(g.name.clone(), 15.5, TEXT(), 36.0);
     let sub = match g.source {
         gamut_core::Source::Steam => "Steam".to_string(),
-        _ => [g.store.as_deref(), g.platform.as_deref()].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "),
+        _ => [Some(gamut_core::health::store(g)), g.platform.as_deref()].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "),
     };
     text(sub, 12.5, TEXT_DIM(), 60.0);
     p.rect_filled(bar, 3.0, theme::CARD_HI());

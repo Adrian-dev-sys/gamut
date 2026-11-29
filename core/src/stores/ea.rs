@@ -1,4 +1,4 @@
-//! EA app: owned games and playtime from EA's web API after the user signs in (window in `app/src/signin.rs`),
+//! EA App: owned games and playtime from EA's web API after the user signs in (window in `app/src/signin.rs`),
 //! installed ones from the registry value EA names for each game. Docs: docs/stores.md.
 use super::{Account, StoreGame};
 use crate::http::{agent, encode, throttle};
@@ -16,7 +16,7 @@ pub const COOKIE_URL: &str = "https://accounts.ea.com/connect/auth";
 const TOKEN_URL: &str =
     "https://accounts.ea.com/connect/auth?client_id=ORIGIN_JS_SDK&response_type=token&redirect_uri=nucleus:rest&prompt=none";
 const API_URL: &str = "https://service-aggregation-layer.juno.ea.com/graphql";
-/// Opens the EA app's library.
+/// Opens the EA App's library.
 pub const LIBRARY: &str = "origin2://library/open";
 
 const PLAYER: &str = "query { me { player { displayName } } }";
@@ -48,7 +48,7 @@ struct Owned {
     name: String,
     slug: String,
     subscription: bool,
-    /// What the EA app's links take.
+    /// What the EA App's links take.
     content: String,
     /// `[registry value with the folder]file in it`.
     check: String,
@@ -118,19 +118,27 @@ pub fn redirect_result(url: &str) -> Option<Result<(), String>> {
 
 /// The sign-in's cookies (name, value, domain) as JSON for `login`.
 pub fn pick_cookies<'a>(all: impl Iterator<Item = (&'a str, &'a str, &'a str)>) -> Option<String> {
-    let kept: BTreeMap<&str, &str> = all.filter(|c| keeps_cookie(c.0, c.2)).map(|c| (c.0, c.1)).collect();
+    let mut all: Vec<_> = all.filter(|c| keeps_cookie(c.0, c.2)).collect();
+    // The sign-in site's own come last, so they win over ea.com-wide ones of the same name.
+    all.sort_by_key(|c| c.2.len());
+    let kept: BTreeMap<&str, &str> = all.into_iter().map(|c| (c.0, c.1)).collect();
     serde_json::to_string(&kept).ok().filter(|_| !kept.is_empty())
 }
 
-/// Whether to keep a cookie: only the sign-in site's own, never ea.com-wide ones or bot checks'.
+/// Cookies of bot checks (Akamai, Cloudflare, DataDome, PerimeterX, Imperva), by the start of their names.
+const BOT_CHECKS: [&str; 12] =
+    ["_abck", "ak_", "aka_", "akavpau", "bm_", "sbsd", "cf_", "__cf", "datadome", "_px", "incap_", "visid_incap"];
+
+/// Whether to keep a cookie: those the browser would send to the sign-in site, but never bot checks'.
 fn keeps_cookie(name: &str, domain: &str) -> bool {
-    let bots = ["_abck", "ak_", "bm_"].iter().any(|p| name.to_ascii_lowercase().starts_with(p));
-    domain.trim_start_matches('.').eq_ignore_ascii_case("accounts.ea.com") && !bots
+    let bots = BOT_CHECKS.iter().any(|p| name.to_ascii_lowercase().starts_with(p));
+    let domain = domain.trim_start_matches('.').to_ascii_lowercase();
+    matches!(domain.as_str(), "accounts.ea.com" | "ea.com") && !bots
 }
 
 /// For a header: anything that could end the cookie is left out.
 fn header(cookies: &Cookies) -> String {
-    let ok = |s: &str| s.bytes().all(|b| b.is_ascii_graphic() && b != b';' && b != b',');
+    let ok = |s: &str| s.bytes().all(|b| (b == b' ' || b.is_ascii_graphic()) && b != b';');
     let pairs = cookies.iter().filter(|(k, v)| !k.is_empty() && !k.contains('=') && ok(k) && ok(v));
     pairs.map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; ")
 }
@@ -220,15 +228,17 @@ fn session(data: &Path) -> Result<String> {
     Ok(access)
 }
 
-/// The answer's `data`. Errors never include EA's text, which can name the account.
+/// The answer's `data`. A partial one fails: its gaps would look like bought or removed games.
+/// Errors never include EA's text, which can name the account.
 fn query(access: &str, query: &str, variables: Value) -> Result<Value> {
-    let (status, mut v) = post(Some(access), query, variables)?;
+    let (status, v) = post(Some(access), query, variables)?;
+    parse_answer(status, v)
+}
+
+fn parse_answer(status: u16, mut v: Value) -> Result<Value> {
     let errors = v["errors"].as_array().map_or(0, Vec::len);
-    if status != 200 || !v["data"].is_object() {
-        bail!("EA refused the request (HTTP {status}, {errors} errors)");
-    }
-    if errors > 0 {
-        log::info!("EA: {errors} errors in a partial answer");
+    if status != 200 || errors > 0 || !v["data"].is_object() {
+        bail!("EA refused the request or part of it (HTTP {status}, {errors} errors)");
     }
     Ok(v["data"].take())
 }
@@ -313,8 +323,11 @@ fn owned(access: &str, known: &[Owned]) -> Result<Vec<Owned>> {
     }
     let new: Vec<String> = games.iter().filter(|g| g.content.is_empty()).map(|g| g.id.clone()).collect();
     for ids in new.chunks(100) {
-        let v = query(access, OFFERS, json!({ "ids": ids })).context("reading the games' install details")?;
-        add_offers(&mut games, &v);
+        // Some may be unknown there: the rest still count, and these are asked for again next time.
+        match post(None, OFFERS, json!({ "ids": ids }))? {
+            (200, v) => add_offers(&mut games, &v["data"]),
+            (status, _) => log::warn!("EA's install details not read: HTTP {status}"),
+        }
     }
     Ok(games)
 }
@@ -456,16 +469,18 @@ mod tests {
     #[test]
     fn keeps_only_the_sign_in_cookies() {
         assert!(keeps_cookie("a", "accounts.ea.com") && keeps_cookie("a", ".accounts.ea.com"));
-        assert!(!keeps_cookie("a", ".ea.com") && !keeps_cookie("_abck", "accounts.ea.com") && !keeps_cookie("bm_sz", "accounts.ea.com"));
-        let all = [("a", "1", "accounts.ea.com"), ("wide", "2", "ea.com")];
-        assert_eq!(pick_cookies(all.into_iter()).as_deref(), Some(r#"{"a":"1"}"#));
-        assert_eq!(pick_cookies(all.into_iter().skip(1)), None);
+        assert!(keeps_cookie("a", ".ea.com") && !keeps_cookie("a", "evil-ea.com") && !keeps_cookie("a", "www.ea.com"));
+        assert!(["_abck", "BM_sz", "ak_bmsc", "__cf_bm", "cf_clearance"].iter().all(|n| !keeps_cookie(n, "accounts.ea.com")));
+        let all = [("bm_sz", "0", ".ea.com"), ("a", "1", "accounts.ea.com"), ("a", "3", ".ea.com"), ("wide", "2", "ea.com")];
+        assert_eq!(pick_cookies(all.into_iter()).as_deref(), Some(r#"{"a":"1","wide":"2"}"#));
+        assert_eq!(pick_cookies(all.into_iter().take(1)), None);
         let mut c = Cookies::from([("a".into(), "1".into()), ("b".into(), "2".into()), ("bad".into(), "x; y".into())]);
         update(&mut c, "a=9; Path=/; Secure");
         update(&mut c, "b=gone; Max-Age=0");
-        update(&mut c, "wide=1; Domain=.ea.com");
-        update(&mut c, "new=a=b==; domain=accounts.ea.com; HttpOnly");
-        assert_eq!(header(&c), "a=9; new=a=b==");
+        update(&mut c, "bm_sv=1; Domain=.ea.com");
+        update(&mut c, "other=1; Domain=www.ea.com");
+        update(&mut c, "new=a=b,c==; domain=.ea.com; HttpOnly");
+        assert_eq!(header(&c), "a=9; new=a=b,c==");
     }
 
     #[test]
@@ -475,6 +490,13 @@ mod tests {
         for (status, v) in [(200, json!({"error": "server_error"})), (403, Value::Null), (429, Value::Null), (503, Value::Null)] {
             assert!(parse_token(status, &v).is_err(), "{status}");
         }
+    }
+
+    #[test]
+    fn a_partial_answer_fails() {
+        assert!(parse_answer(200, json!({"data": {"me": {}}})).is_ok() && parse_answer(200, json!({"data": {}, "errors": []})).is_ok());
+        assert!(parse_answer(200, json!({"data": {"me": {}}, "errors": [{"message": "x"}]})).is_err());
+        assert!(parse_answer(401, json!({"data": null})).is_err() && parse_answer(200, Value::Null).is_err());
     }
 
     fn page() -> Value {

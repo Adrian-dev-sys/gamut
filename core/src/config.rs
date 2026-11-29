@@ -63,7 +63,7 @@ pub struct Config {
     pub stores: Vec<String>,
     /// PlayStation: also import games only claimed with PlayStation Plus.
     pub psn_plus: bool,
-    /// EA app: also import games only there with EA Play or Game Pass.
+    /// EA App: also import games only there with EA Play or Game Pass.
     pub ea_play: bool,
     /// Folder scanners don't run when Gamut starts.
     pub no_auto_scan: bool,

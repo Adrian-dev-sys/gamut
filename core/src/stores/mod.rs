@@ -63,7 +63,7 @@ impl Store {
             Store::Xbox => "Xbox",
             Store::PlayStation => "PlayStation",
             Store::Ubisoft => "Ubisoft Connect",
-            Store::Ea => "EA app",
+            Store::Ea => "EA App",
         }
     }
 

@@ -361,7 +361,7 @@ impl GamutApp {
         let tray = crate::tray::Tray::new(&cc.egui_ctx);
         let (sort, filter) = (from_key(&SORTS, &loaded.sort), from_key(&FILTERS, &loaded.filter));
         let window = loaded.window;
-        let (store, platform, tag, completion) = (gamut_core::health::store_name(&loaded.store).to_string(), loaded.platform.clone(), loaded.tag.clone(), loaded.completion.clone());
+        let (store, platform, tag, completion) = (gamut_core::health::store_name(&loaded.store).to_string(), loaded.platform.clone(), gamut_core::health::ea_name(&loaded.tag).to_string(), loaded.completion.clone());
         let saved_coll = loaded.collection;
         let cfg = Arc::new(RwLock::new(loaded));
         let (lib, repair_notice) = Library::open_checked(&paths.db)?;

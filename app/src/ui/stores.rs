@@ -68,7 +68,7 @@ pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Lib
                                is hidden once (not the only installed one); show it again to keep both. Games start and install through Ubisoft Connect.",
             Store::Ea => "Adds the PC games your EA account owns and EA's playtime; copies from Steam or Epic are left out. \
                           Review has an option for EA Play games. Games from a Playnite import are matched by EA's id. \
-                          Games start and install through the EA app.",
+                          Games start and install through the EA App.",
             Store::Xbox => "Games installed with the Xbox app or the Microsoft Store are always found. Signing in adds the PC and console games \
                             you've played and Xbox's playtime; Xbox doesn't list owned games you never started. \
                             Syncing adds new console games only once you've imported some in Review. \

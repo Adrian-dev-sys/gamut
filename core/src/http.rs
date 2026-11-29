@@ -26,6 +26,8 @@ fn min_gap(host: &str) -> Duration {
         "retroachievements.org" => Duration::from_millis(700),
         // Achievement passes make hundreds of requests.
         "achievements.xboxlive.com" | "m.np.playstation.com" => Duration::from_millis(400),
+        // EA's unofficial API: playtime takes a request per game.
+        "service-aggregation-layer.juno.ea.com" => Duration::from_millis(500),
         // 4 requests per second.
         "api.igdb.com" => Duration::from_millis(300),
         // Unofficial / community sites: be gentle.

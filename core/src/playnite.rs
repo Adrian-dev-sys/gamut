@@ -183,12 +183,12 @@ impl Tables {
         g.developer = Self::join(&self.companies, d, "DeveloperIds");
         g.publisher = Self::join(&self.companies, d, "PublisherIds");
         g.genres = Self::join(&self.genres, d, "GenreIds");
-        g.tags = Self::join(&self.tags, d, "TagIds");
+        g.tags = Self::join(&self.tags, d, "TagIds").map(|t| crate::health::ea_tags(&t).unwrap_or(t));
         g.series = Self::join(&self.series, d, "SeriesIds");
         g.specialk = specialk_override(Self::join(&self.features, d, "FeatureIds").as_deref().unwrap_or(""));
         g.platform = Self::join(&self.platforms, d, "PlatformIds");
         g.release_date = s(d, "ReleaseDate").map(normalize_date);
-        g.store = s(d, "SourceId").and_then(|i| self.sources.get(i)).cloned();
+        g.store = s(d, "SourceId").and_then(|i| self.sources.get(i)).map(|n| crate::health::ea_name(n).to_string());
         g.meta_state = if g.description.is_some() { state::DONE } else { state::NOT_FOUND };
 
         let launch = if g.source == Source::Steam {

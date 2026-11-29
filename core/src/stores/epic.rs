@@ -163,7 +163,7 @@ pub fn scan(data: &Path) -> Result<Vec<StoreGame>> {
 }
 
 /// Owned games: library items that are launchable applications (no DLC, plugins, Unreal assets, or
-/// games the EA app / Ubisoft Connect manage: those come from their own stores).
+/// games the EA App / Ubisoft Connect manage: those come from their own stores).
 fn owned(data: &Path) -> Result<Vec<StoreGame>> {
     let (tok, account) = session(data)?;
     let mut items = Vec::new();

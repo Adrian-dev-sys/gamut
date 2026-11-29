@@ -68,6 +68,32 @@ pub struct SteamEntry {
     pub last_played: i64,
 }
 
+/// Renames Origin to EA App where it's a whole store name, tag or collection filter.
+fn rename_origin(c: &Connection) -> Result<()> {
+    c.execute("UPDATE games SET store = 'EA App' WHERE LOWER(TRIM(store)) IN ('origin', 'ea app', 'ea desktop')", [])?;
+    let rows = |sql: &str| -> rusqlite::Result<Vec<(i64, String)>> {
+        c.prepare(sql)?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+    };
+    for (id, tags) in rows("SELECT id, tags FROM games WHERE tags LIKE '%origin%' OR tags LIKE '%ea app%' OR tags LIKE '%ea desktop%'")? {
+        if let Some(t) = crate::health::ea_tags(&tags) {
+            c.execute("UPDATE games SET tags = ?2 WHERE id = ?1", params![id, t])?;
+        }
+    }
+    for (id, json) in rows("SELECT id, rule FROM collections WHERE rule IS NOT NULL")? {
+        let Ok(old) = serde_json::from_str::<Rule>(&json) else { continue };
+        let mut rule = old.clone();
+        for s in [&mut rule.store, &mut rule.tag].into_iter().chain(&mut rule.tags) {
+            *s = crate::health::ea_name(s).to_string();
+        }
+        let mut seen = HashSet::new();
+        rule.tags.retain(|t| seen.insert(t.clone()));
+        if rule != old {
+            c.execute("UPDATE collections SET rule = ?2 WHERE id = ?1", params![id, serde_json::to_string(&rule)?])?;
+        }
+    }
+    Ok(())
+}
+
 impl Library {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path)?;
@@ -161,7 +187,7 @@ impl Library {
             Ok(ADDED_COLS.iter().copied().filter(|(n, _)| !have.iter().any(|h| h == n)).collect())
         };
         let version = |c: &Connection| c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0));
-        if missing(&self.conn)?.is_empty() && version(&self.conn)? >= 4 {
+        if missing(&self.conn)?.is_empty() && version(&self.conn)? >= 5 {
             return Ok(());
         }
         let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -191,6 +217,11 @@ impl Library {
             // v4: title matching learned RA's "Version" suffix; look unmatched games up again.
             tx.execute("UPDATE games SET ra_id = NULL WHERE ra_id = 0", [])?;
             tx.execute("PRAGMA user_version = 4", [])?;
+        }
+        if version(&tx)? < 5 {
+            // v5: Origin became the EA App, also in tags and collection rules.
+            rename_origin(&tx)?;
+            tx.execute("PRAGMA user_version = 5", [])?;
         }
         tx.commit()?;
         Ok(())
@@ -552,7 +583,7 @@ impl Library {
             params![
                 g.id, g.name, g.exe, g.args, g.work_dir, g.favorite, g.hidden,
                 g.description, g.developer, g.publisher, g.release_date, g.genres,
-                g.platform, g.store, g.completion, g.critic_score, g.community_score, g.tags, g.series,
+                g.platform, g.store.as_deref().map(crate::health::ea_name), g.completion, g.critic_score, g.community_score, g.tags, g.series,
                 g.specialk, g.reshade, g.auto_hdr,
                 g.sort_name, g.user_score, g.notes, g.links, g.actions, g.script_before, g.script_after, g.save_dir,
                 g.install_size, g.install_dir, g.display
@@ -1402,6 +1433,34 @@ mod tests {
         assert_eq!((s.playtime_min, s.added, s.favorite), (100, 200, true));
         assert_eq!(s.completion.as_deref(), Some("Beaten"));
         assert_eq!(all.iter().find(|g| g.playnite_id.as_deref() == Some("b")).unwrap().name, "Rom (renamed)");
+        drop(lib);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn renames_origin_once() {
+        let dir = std::env::temp_dir().join(format!("gamut-origin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.db");
+        let rule = Rule { store: "Origin".into(), tags: vec!["origin".into(), "EA app".into(), "Origin Story".into()], ..Default::default() };
+        {
+            let lib = Library::open(&path).unwrap();
+            for (name, store, tags) in [("Dead Space", Some("Origin"), Some("Horror, Origin")), ("Ys Origin", None, Some("Origin Story")), ("Wild Hearts", Some("EA app"), None)] {
+                let id = lib.add_custom(&Game::new_custom(name.into(), None)).unwrap();
+                lib.conn.execute("UPDATE games SET store = ?2, tags = ?3 WHERE id = ?1", params![id, store, tags]).unwrap();
+            }
+            lib.create_collection("Origin", Some(&rule)).unwrap();
+            lib.create_collection("Mine", None).unwrap();
+            lib.conn.execute("PRAGMA user_version = 4", []).unwrap();
+        }
+        let lib = Library::open(&path).unwrap();
+        let got = |n: &str| lib.all().unwrap().into_iter().find(|g| g.name == n).map(|g| (g.store, g.tags)).unwrap();
+        assert_eq!(got("Dead Space"), (Some("EA App".into()), Some("Horror, EA App".into())));
+        assert_eq!(got("Ys Origin"), (None, Some("Origin Story".into())));
+        assert_eq!(got("Wild Hearts"), (Some("EA App".into()), None));
+        let rules: Vec<String> = lib.conn.prepare("SELECT rule FROM collections WHERE rule IS NOT NULL").unwrap().query_map([], |r| r.get(0)).unwrap().flatten().collect();
+        let r: Rule = serde_json::from_str(&rules[0]).unwrap();
+        assert_eq!((rules.len(), r.store.as_str(), r.tags), (1, "EA App", vec!["EA App".to_string(), "Origin Story".into()]));
         drop(lib);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -111,7 +111,7 @@ fn launcher_name(scheme: &str) -> &str {
         "steam" => "Steam",
         "ms-windows-store" => "the Microsoft Store",
         "uplay" => "Ubisoft Connect",
-        "origin2" => "the EA app",
+        "origin2" => "the EA App",
         "com.epicgames.launcher" => "the Epic Games Launcher",
         _ => "its launcher",
     }

@@ -287,10 +287,29 @@ pub fn store(g: &Game) -> &str {
     if g.source == Source::Steam { "Steam" } else { store_name(g.store.as_deref().unwrap_or("")) }
 }
 
-/// One name per store: the EA app replaced Origin, and Microsoft Store games are Xbox ones.
+/// The EA App replaced Origin. Only the whole name counts ("Ys Origin" is a game).
+pub fn ea_name(s: &str) -> &str {
+    if ["origin", "ea app", "ea desktop"].iter().any(|x| s.trim().eq_ignore_ascii_case(x)) { "EA App" } else { s }
+}
+
+/// Renames Origin in comma-separated tags; None when nothing changes.
+pub fn ea_tags(tags: &str) -> Option<String> {
+    let list = || tags.split(',').map(str::trim).filter(|t| !t.is_empty());
+    if list().all(|t| ea_name(t) == t) {
+        return None;
+    }
+    let mut out: Vec<&str> = Vec::new();
+    for t in list().map(ea_name) {
+        if t != "EA App" || !out.contains(&t) {
+            out.push(t);
+        }
+    }
+    Some(out.join(", "))
+}
+
+/// One name per store: the EA App replaced Origin, and Microsoft Store games are Xbox ones.
 pub fn store_name(s: &str) -> &str {
-    match s.trim() {
-        s if ["origin", "ea app", "ea desktop"].iter().any(|x| s.eq_ignore_ascii_case(x)) => "EA app",
+    match ea_name(s.trim()) {
         s if ["xbox", "microsoft store", "xbox game pass"].iter().any(|x| s.eq_ignore_ascii_case(x)) => "Xbox",
         s => s,
     }
@@ -475,9 +494,12 @@ mod tests {
         assert_eq!(named(r"D:\PCSX2\pcsx2-qt.exe").as_deref(), Some("PCSX2"));
         assert_eq!(named("D:/Cemu Reshade.exe").as_deref(), Some("Cemu"));
         assert!(named("x://y").is_none() && game(25, "x", "PC (Windows)", Some("a.exe"), Some("-x")).emulator().is_none());
-        // Origin is the EA app: one store, so two copies there are duplicates.
+        // Origin is the EA App: one store, so two copies there are duplicates.
         let ea = [store_game(7, "Dead Space", "Origin"), store_game(8, "Dead Space", "EA app")];
-        assert_eq!((store(&ea[0]), store(&ea[1])), ("EA app", "EA app"));
+        assert_eq!((store(&ea[0]), store(&ea[1])), ("EA App", "EA App"));
+        assert_eq!((store_name(" ORIGIN "), ea_name("Ys Origin"), store_name("GOG")), ("EA App", "Ys Origin", "GOG"));
+        assert_eq!(ea_tags("RPG, origin, Origin Story, EA app").as_deref(), Some("RPG, EA App, Origin Story"));
+        assert_eq!((ea_tags("Origin Story, EA App"), ea_tags("")), (None, None));
         assert!(several_stores(&ea).is_empty());
         assert_eq!(check_with(&ea, &Settings::default(), |_| true)[0].problem, Problem::Duplicate);
         let games = [store_game(1, "Alan Wake II", ""), store_game(2, "Alan Wake 2", "Epic"), steam, store_game(4, "Dishonored - Definitive Edition", "Epic")];
