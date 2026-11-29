@@ -1,7 +1,7 @@
 //! Settings → Stores, and the review dialog that matches a store's games to the library before importing.
 use super::*;
 use gamut_core::stores::sync::{self, Decision, Match, Planned};
-use gamut_core::stores::{xbox_account, Account, Store};
+use gamut_core::stores::{playstation, xbox_account, Account, Store};
 use gamut_core::health;
 use std::collections::HashMap;
 
@@ -18,7 +18,7 @@ impl Review {
             .iter()
             .filter_map(|p| match &p.m {
                 Match::Doubt(c) => Some((p.game.id.clone(), Decision::Link(c[0]))),
-                Match::New if p.also.is_empty() => Some((p.game.id.clone(), Decision::Import)),
+                Match::New if p.is_clear() => Some((p.game.id.clone(), Decision::Import)),
                 // Probably owned elsewhere: only imported when ticked.
                 Match::New => Some((p.game.id.clone(), Decision::Skip)),
                 _ => None,
@@ -65,6 +65,9 @@ pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Lib
                             you've played and Xbox's playtime; Xbox doesn't list owned games you never started. \
                             Syncing adds new console games only once you've imported some in Review. \
                             Install opens a game's Microsoft Store page; Game Pass games need an active subscription.",
+            Store::PlayStation => "Adds the games you've bought, claimed with PlayStation Plus or played, and PS4 and PS5 playtime. \
+                                   Games from a Playnite import are matched by Sony's id. They can't be started or installed on this PC. \
+                                   Syncing adds new games only once you've imported some in Review.",
         }));
         if store == Store::Epic {
             epic_sign_in(ui, root, sign_in, workers);
@@ -72,9 +75,16 @@ pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Lib
         if store == Store::Xbox {
             xbox_sign_in(ui, root, sign_in, workers);
         }
+        // Nothing of PlayStation's is on this PC, so it needs the account.
+        let ready = store != Store::PlayStation || {
+            playstation_sign_in(ui, root, sign_in, workers);
+            sign_in.account(store, root).is_some_and(|a| !a.expired)
+        };
         ui.horizontal(|ui| {
             let label = if on { "Review…" } else { "Import games…" };
-            if ui.add_enabled(!busy, egui::Button::new(label)).on_hover_text("Shows what's new and what may already be in your library before anything changes").clicked() {
+            let import = ui.add_enabled(!busy && ready, egui::Button::new(label));
+            let import = if ready { import } else { import.on_disabled_hover_text("Sign in first") };
+            if import.on_hover_text("Shows what's new and what may already be in your library before anything changes").clicked() {
                 review = Some(Ask::Review(store));
             }
             // Not while signing in: that has its own message.
@@ -112,6 +122,8 @@ pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Lib
 pub(super) struct SignInUi {
     /// Epic authorization code being pasted.
     code: String,
+    /// PlayStation's token being pasted.
+    npsso: String,
     /// Each store's account and when it was read (a sync can find it expired).
     accounts: HashMap<&'static str, (std::time::Instant, Option<Account>)>,
     /// Microsoft's window is open.
@@ -185,10 +197,48 @@ fn epic_sign_in(ui: &mut Ui, root: &std::path::Path, st: &mut SignInUi, workers:
         ui.add(egui::TextEdit::singleline(&mut st.code).hint_text("2. Paste the authorizationCode (or the whole page)").desired_width(300.0));
         let busy = workers.store_busy(Store::Epic);
         if ui.add_enabled(!st.code.trim().is_empty() && !busy, egui::Button::new("3. Sign in")).clicked() {
-            workers.epic_login(std::mem::take(&mut st.code));
+            workers.paste_login(Store::Epic, std::mem::take(&mut st.code));
         }
     });
     ui.label(theme::hint("The code works once, for a few minutes. Gamut keeps a sign-in token, encrypted for your Windows account."));
+}
+
+/// Signed in: who, and sign out. Else: sign in on Sony's site, paste the token its other page shows.
+fn playstation_sign_in(ui: &mut Ui, root: &std::path::Path, st: &mut SignInUi, workers: &crate::workers::Workers) {
+    let store = Store::PlayStation;
+    if let Some(a) = st.account(store, root) {
+        ui.horizontal(|ui| {
+            ui.label(account_label(&a));
+            if ui.small_button("Sign out").clicked() {
+                playstation::logout(root);
+                st.accounts.clear();
+            }
+        });
+        if !a.expired {
+            if let Some(p) = &a.problem {
+                ui.label(theme::hint(&format!("Last time, Gamut {p}")));
+            }
+            return;
+        }
+    }
+    ui.horizontal(|ui| {
+        if ui.button("1. Open PlayStation").on_hover_text("Sign in on playstation.com in your browser").clicked() {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(playstation::SIGN_IN_URL));
+        }
+        let page = ui.button("2. Show token").on_hover_text("In the same browser, once you're signed in: Sony's page with your npsso token");
+        if page.clicked() {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(playstation::NPSSO_URL));
+        }
+        ui.add(egui::TextEdit::singleline(&mut st.npsso).password(true).hint_text("3. Paste it (or the whole page)").desired_width(210.0));
+        let busy = workers.store_busy(store);
+        if ui.add_enabled(!st.npsso.trim().is_empty() && !busy, egui::Button::new("4. Sign in")).clicked() {
+            workers.paste_login(store, std::mem::take(&mut st.npsso));
+        }
+    });
+    ui.label(theme::hint(
+        "That token is like a password for your PlayStation account: never share it. Gamut uses it once to sign in and doesn't save it; \
+         it keeps its own sign-in token, encrypted for your Windows account. Sony needs a new sign-in about every two months.",
+    ));
 }
 
 impl GamutApp {
@@ -310,7 +360,7 @@ impl GamutApp {
             match &p.m {
                 Match::Linked(id) | Match::Exact(id) => known.push((p, *id)),
                 Match::Doubt(_) => doubts.push(p),
-                Match::New if p.also.is_empty() => new.push(p),
+                Match::New if p.is_clear() => new.push(p),
                 Match::New => also.push(p),
             }
         }
@@ -365,13 +415,14 @@ impl GamutApp {
                             also.iter().for_each(|p| _ = r.choice.insert(p.game.id.clone(), Decision::Skip));
                         }
                     });
-                    ui.label(theme::hint("Same game on another store, or another edition. Tick the ones you also want from this store."));
+                    ui.label(theme::hint("Same game on another store, or another edition or version. Tick the ones you also want from this store."));
                     for p in &also {
                         let c = r.choice.entry(p.game.id.clone()).or_insert(Decision::Skip);
                         let mut on = *c == Decision::Import;
                         let rows: Vec<String> = p.also.iter().filter_map(|id| self.games.iter().find(|g| g.id == *id)).map(|g| format!("{} ({})", g.name, store_of(g))).collect();
                         let state = if p.game.installed { "  (installed)" } else { "" };
-                        if ui.checkbox(&mut on, format!("{}{state}  ·  you have {}", full(p), rows.join(", "))).changed() {
+                        let why = if rows.is_empty() { "another version is in this list".into() } else { format!("you have {}", rows.join(", ")) };
+                        if ui.checkbox(&mut on, format!("{}{state}  ·  {why}", full(p))).changed() {
                             *c = if on { Decision::Import } else { Decision::Skip };
                         }
                     }

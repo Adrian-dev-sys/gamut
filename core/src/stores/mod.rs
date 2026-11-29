@@ -2,6 +2,7 @@
 //! Docs: docs/stores.md.
 pub mod epic;
 pub mod gog;
+pub mod playstation;
 pub mod sync;
 pub mod xbox;
 pub mod xbox_account;
@@ -31,6 +32,8 @@ pub struct Account {
     pub name: String,
     /// The store refused the saved sign-in: the user has to sign in again.
     pub expired: bool,
+    /// Part of the account's games couldn't be read last time, and why.
+    pub problem: Option<String>,
 }
 
 /// The stores Gamut can import, by the name it stores in `games.store`.
@@ -39,10 +42,11 @@ pub enum Store {
     Gog,
     Epic,
     Xbox,
+    PlayStation,
 }
 
 impl Store {
-    pub const ALL: [Store; 3] = [Store::Gog, Store::Epic, Store::Xbox];
+    pub const ALL: [Store; 4] = [Store::Gog, Store::Epic, Store::Xbox, Store::PlayStation];
 
     /// Also Playnite's source name, so imported rows already carry it.
     pub fn name(self) -> &'static str {
@@ -50,6 +54,7 @@ impl Store {
             Store::Gog => "GOG",
             Store::Epic => "Epic",
             Store::Xbox => "Xbox",
+            Store::PlayStation => "PlayStation",
         }
     }
 
@@ -58,6 +63,7 @@ impl Store {
             Store::Gog => "gog",
             Store::Epic => "epic",
             Store::Xbox => "xbox",
+            Store::PlayStation => "playstation",
         }
     }
 
@@ -71,6 +77,7 @@ impl Store {
             Store::Gog => gog::scan(),
             Store::Epic => epic::scan(data),
             Store::Xbox => xbox::scan(data),
+            Store::PlayStation => playstation::scan(data),
         }
     }
 
@@ -80,12 +87,18 @@ impl Store {
             Store::Gog => None,
             Store::Epic => epic::account(data),
             Store::Xbox => xbox_account::account(data),
+            Store::PlayStation => playstation::account(data),
         }
+    }
+
+    /// Playnite's plugin for this store, when its game ids are this store's ids: they link its imported rows exactly.
+    pub fn playnite_plugin(self) -> Option<&'static str> {
+        (self == Store::PlayStation).then_some("e4ac81cb-1b1a-4ec9-8639-9a9633989a71")
     }
 
     /// Whether a store id is a console-only game's.
     pub fn console_id(self, id: &str) -> bool {
-        self == Store::Xbox && id.starts_with(xbox_account::CONSOLE)
+        self == Store::PlayStation || (self == Store::Xbox && id.starts_with(xbox_account::CONSOLE))
     }
 
     /// Installed games only: local and cheap, for polling.
@@ -94,6 +107,7 @@ impl Store {
             Store::Gog => gog::installed(),
             Store::Epic => epic::installed(),
             Store::Xbox => xbox::installed(&xbox_account::cached(data)),
+            Store::PlayStation => Vec::new(),
         }
     }
 
@@ -108,6 +122,8 @@ impl Store {
             Store::Gog => format!("goggalaxy://openGameView/{id}"),
             Store::Epic => "com.epicgames.launcher://store/library".into(),
             Store::Xbox => format!("ms-windows-store://pdp/?PFN={id}"),
+            // Never saved: console games have no launch.
+            Store::PlayStation => "https://library.playstation.com/".into(),
         }
     }
 
@@ -123,7 +139,7 @@ impl Store {
             Store::Gog => format!("opengameview/{id}"),
             // Playnite: com.epicgames.launcher://apps/<ns>%3A<item>%3A<AppName>?action=launch
             Store::Epic if l.contains("com.epicgames.launcher://apps/") => format!("%3a{}?", id.to_lowercase()),
-            Store::Epic => return false,
+            Store::Epic | Store::PlayStation => return false,
             Store::Xbox => format!("appsfolder\\{}!", id.to_lowercase()),
         };
         if self == Store::Xbox {

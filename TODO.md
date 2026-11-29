@@ -13,6 +13,7 @@
 - [x] Epic Games Store (sign-in for owned games, installed games from the launcher)
 - [x] Xbox / Microsoft Store: installed games (Game Pass included)
 - [x] Xbox: played PC and console games and playtime from the account (Microsoft sign-in)
+- [x] PlayStation: purchased and played games and playtime from the account (pasted token)
 - [ ] **Emulator auto-scanners** – point at ROM folders, detect the system (RetroArch, Dolphin, PCSX2, RPCS3, Ryujinx/yuzu forks, Cemu, DuckStation, PPSSPP…), create entries with the right launch command, then fetch metadata and covers per platform
 - [ ] Battle.net, EA app, Ubisoft Connect
 

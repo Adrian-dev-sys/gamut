@@ -93,7 +93,7 @@ fn write(path: &Path, v: &Value) -> Result<()> {
 
 pub fn account(data: &Path) -> Option<Account> {
     let v = load(&token_file(data))?;
-    Some(Account { name: v["name"].as_str().unwrap_or("Xbox account").into(), expired: v["refresh"].is_null() })
+    Some(Account { name: v["name"].as_str().unwrap_or("Xbox account").into(), expired: v["refresh"].is_null(), problem: None })
 }
 
 /// Forgets the sign-in and the account's games.
@@ -371,7 +371,7 @@ mod tests {
         assert!(account(&dir).is_none() && titles(&dir).unwrap().is_empty());
         save(&dir, "Tag", "secret-token").unwrap();
         assert!(!std::fs::read_to_string(token_file(&dir)).unwrap().contains("secret-token"));
-        assert_eq!(account(&dir), Some(Account { name: "Tag".into(), expired: false }));
+        assert_eq!(account(&dir), Some(Account { name: "Tag".into(), expired: false, problem: None }));
         // Expired: no request is made, and the last known games still count.
         write(&token_file(&dir), &json!({ "name": "Tag" })).unwrap();
         assert!(account(&dir).unwrap().expired && titles(&dir).is_err());

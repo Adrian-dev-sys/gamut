@@ -57,6 +57,13 @@ pub fn refresh_descriptions(lib: &mut Library, items: &[Item]) -> Result<(usize,
     lib.refresh_descriptions(&new)
 }
 
+/// A library plugin's games: Playnite's id (lowercase, as in `Game::playnite_id`) → the store's id.
+pub fn store_ids(dir: &Path, plugin: &str) -> Result<HashMap<String, String>> {
+    let docs = litedb::read(&dir.join("library").join("games.db"))?;
+    let ids = docs.iter().filter(|d| s(d, "PluginId") == Some(plugin));
+    Ok(ids.filter_map(|d| Some((s(d, "_id")?.to_lowercase(), s(d, "GameId")?.to_string()))).collect())
+}
+
 /// Default Playnite data folder for installed (non-portable) Playnite.
 pub fn default_dir() -> Option<PathBuf> {
     let d = PathBuf::from(std::env::var_os("APPDATA")?).join("Playnite");

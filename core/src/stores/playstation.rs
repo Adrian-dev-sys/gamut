@@ -1,0 +1,461 @@
+//! PlayStation account: games bought or played on its consoles, and their playtime, like Playnite's plugin.
+//! The user signs in in their own browser and pastes the NPSSO token Sony shows there. It's only used to get
+//! Gamut's own refresh token, kept DPAPI-encrypted in `<data>\playstation.json`, and never saved.
+use super::{Account, StoreGame};
+use crate::http::{agent, encode, throttle};
+use anyhow::{bail, Context, Result};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// Where the user signs in, then the page that shows the NPSSO token.
+pub const SIGN_IN_URL: &str = "https://www.playstation.com/";
+pub const NPSSO_URL: &str = "https://ca.account.sony.com/api/v1/ssocookie";
+
+/// The PlayStation App's client (the one Playnite and psn-api use).
+const CLIENT_ID: &str = "09515159-7237-4370-9b40-3806e67c0891";
+const CLIENT_BASIC: &str = "MDk1MTUxNTktNzIzNy00MzcwLTliNDAtMzgwNmU2N2MwODkxOnVjUGprYTV0bnRCMktxc1A=";
+const REDIRECT: &str = "com.scee.psxandroid.scecompcall://redirect";
+const SCOPE: &str = "psn:mobile.v2.core psn:clientapp";
+const AUTH_URL: &str = "https://ca.account.sony.com/api/authz/v3/oauth";
+/// Sony's saved query for the purchased list; another hash when Sony changes the query.
+const PURCHASED_HASH: &str = "827a423f6a8ddca4107ac01395af2ec0eafd8396fc7fa204aaf9b7ed2eefa168";
+
+/// Refresh tokens can rotate: one refresh (or sign-in) at a time. Also guards the file.
+static LOCK: Mutex<()> = Mutex::new(());
+
+fn token_file(data: &Path) -> PathBuf {
+    data.join("playstation.json")
+}
+
+fn load(data: &Path) -> Option<Value> {
+    serde_json::from_str(&std::fs::read_to_string(token_file(data)).ok()?).ok()
+}
+
+fn write(data: &Path, v: &Value) -> Result<()> {
+    let tmp = token_file(data).with_extension("json.tmp");
+    std::fs::write(&tmp, v.to_string())?;
+    std::fs::rename(&tmp, token_file(data))?;
+    Ok(())
+}
+
+/// Changes one field, unless the user signed out meanwhile. Call with `LOCK` held.
+fn set(data: &Path, key: &str, value: Value) {
+    let Some(mut v) = load(data) else { return };
+    if v[key] != value {
+        v[key] = value;
+        if let Err(e) = write(data, &v) {
+            log::warn!("saving the PlayStation sign-in state: {e:#}");
+        }
+    }
+}
+
+pub fn account(data: &Path) -> Option<Account> {
+    let v = load(data)?;
+    Some(Account {
+        name: v["name"].as_str().unwrap_or("PlayStation account").into(),
+        expired: v["expired"] == true,
+        problem: v["problem"].as_str().map(Into::into),
+    })
+}
+
+pub fn logout(data: &Path) {
+    let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = std::fs::remove_file(token_file(data));
+}
+
+/// Signs in with what `NPSSO_URL` shows (the token alone, or the whole JSON); returns the account's name.
+pub fn login(data: &Path, pasted: &str) -> Result<String> {
+    let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let npsso = npsso(pasted).context("there's no npsso token in that; sign in on playstation.com in the same browser, then open the token page again")?;
+    let code = code(&npsso)?;
+    let t = token(&[("grant_type", "authorization_code"), ("code", &code), ("redirect_uri", REDIRECT)])?;
+    let Some((access, Some(refresh))) = t else { bail!("Sony didn't accept the sign-in, try again") };
+    let name = online_id(&access).unwrap_or_else(|| "PlayStation account".into());
+    write(data, &json!({ "name": name, "refresh": seal(&refresh)? }))?;
+    Ok(name)
+}
+
+fn seal(refresh: &str) -> Result<String> {
+    crate::secret::seal(refresh).context("encrypting the PlayStation sign-in")
+}
+
+/// It goes into a header, so only letters and digits.
+fn npsso(pasted: &str) -> Option<String> {
+    let p = pasted.trim();
+    let raw = match serde_json::from_str::<Value>(p) {
+        Ok(v) if v.is_object() => v["npsso"].as_str()?.trim().to_string(),
+        _ => p.trim_matches('"').to_string(),
+    };
+    ((32..=256).contains(&raw.len()) && raw.chars().all(|c| c.is_ascii_alphanumeric())).then_some(raw)
+}
+
+/// NPSSO → one-time code, which Sony puts in a redirect to the PlayStation App.
+fn code(npsso: &str) -> Result<String> {
+    let url = format!(
+        "{AUTH_URL}/authorize?access_type=offline&client_id={CLIENT_ID}&response_type=code&redirect_uri={}&scope={}",
+        encode(REDIRECT),
+        encode(SCOPE)
+    );
+    throttle(&url);
+    let r = agent()
+        .get(&url)
+        .config()
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .build()
+        .header("Cookie", &format!("npsso={npsso}"))
+        .call()
+        // Its details could hold the address with the code.
+        .map_err(|_| anyhow::anyhow!("couldn't reach Sony"))?;
+    let to = r.headers().get("location").and_then(|l| l.to_str().ok()).unwrap_or("");
+    code_from(to).map_err(|e| e.unwrap_or_else(|| status_error(r.status().as_u16())))
+}
+
+/// The code in the redirect. Err(None): not one of Sony's answers.
+fn code_from(to: &str) -> Result<String, Option<anyhow::Error>> {
+    let query = to.split_once('?').map_or("", |q| q.1);
+    let get = |k: &str| query.split('&').find_map(|p| p.strip_prefix(k)?.strip_prefix('=')).filter(|v| !v.is_empty());
+    if let Some(c) = get("code").filter(|_| to.starts_with(REDIRECT)) {
+        return Ok(c.into());
+    }
+    match get("error") {
+        Some("login_required") => Err(Some(anyhow::anyhow!(
+            "Sony didn't accept the token; sign in on playstation.com again, then copy a new one"
+        ))),
+        Some(_) => Err(Some(anyhow::anyhow!("Sony refused the sign-in; open playstation.com and check if your account needs anything"))),
+        None => Err(None),
+    }
+}
+
+fn status_error(status: u16) -> anyhow::Error {
+    match status {
+        429 => anyhow::anyhow!("Sony is getting too many requests, try again later (HTTP 429)"),
+        s => anyhow::anyhow!("Sony answered HTTP {s}"),
+    }
+}
+
+/// (access, refresh) tokens; None when Sony says the code or refresh token is no longer valid.
+fn token(form: &[(&str, &str)]) -> Result<Option<(String, Option<String>)>> {
+    let url = format!("{AUTH_URL}/token");
+    throttle(&url);
+    let form = form.iter().copied().chain([("token_format", "jwt"), ("scope", SCOPE)]);
+    let req = agent().post(&url).config().http_status_as_error(false).build();
+    let mut r = req.header("Authorization", &format!("Basic {CLIENT_BASIC}")).send_form(form).context("couldn't reach Sony")?;
+    let status = r.status().as_u16();
+    let text = r.body_mut().read_to_string().unwrap_or_default();
+    parse_token(status, &serde_json::from_str(&text).unwrap_or(Value::Null))
+}
+
+/// Only Sony's own refusal counts as expired: not rate limits, outages or a firewall's 403 page.
+fn parse_token(status: u16, v: &Value) -> Result<Option<(String, Option<String>)>> {
+    let get = |k: &str| v[k].as_str().filter(|t| !t.is_empty()).map(String::from);
+    match (status, get("access_token")) {
+        (200, Some(a)) => Ok(Some((a, get("refresh_token")))),
+        (400..=403, _) if v["error"].is_string() => Ok(None),
+        _ => Err(status_error(status)),
+    }
+}
+
+/// A fresh access token; a new refresh token is saved.
+fn session(data: &Path) -> Result<String> {
+    let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let v = load(data).context("not signed in to PlayStation")?;
+    // Sealed for another Windows user or PC: as good as expired.
+    let t = match v["refresh"].as_str().and_then(crate::secret::open) {
+        Some(refresh) => token(&[("grant_type", "refresh_token"), ("refresh_token", &refresh)])?,
+        None => None,
+    };
+    // The token stays: a later refresh that works clears the mark.
+    let Some((access, refresh)) = t else {
+        set(data, "expired", true.into());
+        bail!("the PlayStation sign-in expired; sign in again in Settings → Stores");
+    };
+    if let Some(r) = refresh {
+        set(data, "refresh", seal(&r)?.into());
+    }
+    if v["expired"] == true {
+        set(data, "expired", false.into());
+    }
+    Ok(access)
+}
+
+fn get(url: &str, access: &str) -> Result<Value> {
+    throttle(url);
+    let req = agent().get(url).config().http_status_as_error(false).build();
+    let req = req.header("Authorization", &format!("Bearer {access}")).header("Accept-Language", "en-US");
+    // The purchased list wants it; the others ignore it.
+    let mut r = req.header("x-apollo-operation-name", "pn_psn").header("Content-Type", "application/json").call().context("couldn't reach Sony")?;
+    match r.status().as_u16() {
+        200 => r.body_mut().read_json().context("reading Sony's answer"),
+        s => Err(status_error(s)),
+    }
+}
+
+/// The account's public name. Only for show, so a failure doesn't matter.
+fn online_id(access: &str) -> Option<String> {
+    let v = get("https://us-prof.np.community.playstation.net/userProfile/v1/users/me/profile2?fields=onlineId", access)
+        .inspect_err(|e| log::warn!("PlayStation name not read: {e:#}"))
+        .ok()?;
+    v["profile"]["onlineId"].as_str().filter(|n| !n.is_empty()).map(String::from)
+}
+
+/// The account's games. If one list can't be read, the other one's games still come, and `Account::problem` says so.
+pub fn scan(data: &Path) -> Result<Vec<StoreGame>> {
+    if account(data).is_none() {
+        return Ok(Vec::new());
+    }
+    let access = session(data)?;
+    let (bought, played) = (purchased(&access), played(&access));
+    let failed = |what: &str, r: &Result<Vec<StoreGame>>| r.as_ref().err().map(|e| format!("couldn't read your {what}: {e:#}"));
+    let problems = [failed("purchased games", &bought), failed("played games and playtime", &played)];
+    let problem = problems.iter().flatten().cloned().collect::<Vec<_>>().join("; ");
+    if problems.iter().all(Option::is_some) {
+        bail!("{problem}");
+    }
+    if !problem.is_empty() {
+        log::warn!("PlayStation: {problem}");
+    }
+    {
+        let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set(data, "problem", if problem.is_empty() { Value::Null } else { problem.as_str().into() });
+    }
+    // Signed out meanwhile.
+    if account(data).is_none() {
+        return Ok(Vec::new());
+    }
+    let (bought, played) = (bought.unwrap_or_default(), played.unwrap_or_default());
+    log::info!("PlayStation account: {} purchased, {} played", bought.len(), played.len());
+    Ok(merge(bought, played))
+}
+
+/// One game per title id, with the played list's playtime.
+fn merge(bought: Vec<StoreGame>, played: Vec<StoreGame>) -> Vec<StoreGame> {
+    let mut out: Vec<StoreGame> = Vec::new();
+    let mut at: HashMap<String, usize> = HashMap::new();
+    for g in bought.into_iter().chain(played) {
+        match at.get(&g.id) {
+            Some(i) => out[*i].playtime_min = out[*i].playtime_min.max(g.playtime_min),
+            None => {
+                at.insert(g.id.clone(), out.len());
+                out.push(g);
+            }
+        }
+    }
+    out
+}
+
+/// Bought games, also the ones claimed with PlayStation Plus.
+fn purchased(access: &str) -> Result<Vec<StoreGame>> {
+    let ext = json!({ "persistedQuery": { "version": 1, "sha256Hash": PURCHASED_HASH } });
+    let (mut out, mut start) = (Vec::new(), 0);
+    loop {
+        let vars = json!({
+            "isActive": true, "platform": ["ps3", "ps4", "ps5"], "start": start, "size": 100,
+            "sortBy": "ACTIVE_DATE", "sortDirection": "desc",
+        });
+        let url = format!(
+            "https://web.np.playstation.com/api/graphql/v1/op?operationName=getPurchasedGameList&variables={}&extensions={}",
+            encode(&vars.to_string()),
+            encode(&ext.to_string())
+        );
+        let (games, next) = parse_purchased(&get(&url, access)?)?;
+        out.extend(games);
+        match next {
+            Some(n) if n > start => start = n,
+            Some(_) => bail!("Sony's list doesn't end"),
+            None => return Ok(out),
+        }
+    }
+}
+
+/// A page's games and where the next one starts. Refusals also come as HTTP 200, without a list.
+fn parse_purchased(v: &Value) -> Result<(Vec<StoreGame>, Option<i64>)> {
+    let list = &v["data"]["purchasedTitlesRetrieve"];
+    let (Some(games), Some(last)) = (list["games"].as_array(), list["pageInfo"]["isLast"].as_bool()) else {
+        bail!("Sony sent no list ({})", v["errors"][0]["message"].as_str().unwrap_or("no reason given"));
+    };
+    let games = games.iter().filter(|g| g["isPreOrder"] != true).filter_map(|g| game(g, g["platform"].as_str())).collect();
+    let page = |k: &str| list["pageInfo"][k].as_i64().context("Sony's list has no page position");
+    Ok((games, if last { None } else { Some(page("offset")? + page("size")?) }))
+}
+
+/// PS4 and PS5 games that were started, with their playtime.
+fn played(access: &str) -> Result<Vec<StoreGame>> {
+    let (mut out, mut offset) = (Vec::new(), 0);
+    loop {
+        let url = format!("https://m.np.playstation.com/api/gamelist/v2/users/me/titles?categories=ps4_game,ps5_native_game&limit=200&offset={offset}");
+        let (games, next) = parse_played(&get(&url, access)?)?;
+        out.extend(games);
+        match next {
+            Some(n) if n > offset => offset = n,
+            Some(_) => bail!("Sony's list doesn't end"),
+            None => return Ok(out),
+        }
+    }
+}
+
+fn parse_played(v: &Value) -> Result<(Vec<StoreGame>, Option<i64>)> {
+    let list = v["titles"].as_array().context("Sony sent no list")?;
+    let games = list
+        .iter()
+        .filter_map(|t| {
+            let platform = match t["category"].as_str()? {
+                "ps4_game" => "PS4",
+                "ps5_native_game" => "PS5",
+                _ => return None,
+            };
+            let minutes = t["playDuration"].as_str().and_then(minutes).filter(|m| *m > 0);
+            Some(StoreGame { playtime_min: minutes, ..game(t, Some(platform))? })
+        })
+        .collect();
+    Ok((games, v["nextOffset"].as_i64()))
+}
+
+/// Console names like Playnite's, so its imported rows match.
+fn game(t: &Value, platform: Option<&str>) -> Option<StoreGame> {
+    let id = t["titleId"].as_str().filter(|i| !i.is_empty())?;
+    let platform = match platform.unwrap_or("") {
+        "PS5" => "Sony PlayStation 5",
+        "PS4" => "Sony PlayStation 4",
+        "PS3" => "Sony PlayStation 3",
+        "PSVITA" => "Sony PlayStation Vita",
+        "PSP" => "Sony PlayStation Portable",
+        // Sony doesn't always know ("UNKNOWN"), but the id says it.
+        _ if id.starts_with("PPSA") => "Sony PlayStation 5",
+        _ if id.starts_with("CUSA") => "Sony PlayStation 4",
+        _ => return None,
+    };
+    let name = clean(t["name"].as_str()?);
+    (!name.is_empty()).then(|| StoreGame { id: id.into(), name, platform: Some(platform.into()), ..Default::default() })
+}
+
+fn clean(name: &str) -> String {
+    let name = name.replace(['™', '®', '©'], " ");
+    let mut words: Vec<&str> = name.split_whitespace().collect();
+    if let [.., a, b] = words[..] {
+        if words.len() > 2 && a.trim_start_matches('(').eq_ignore_ascii_case("full") && b.trim_end_matches(')').eq_ignore_ascii_case("game") {
+            words.truncate(words.len() - 2);
+        }
+    }
+    let name = words.join(" ");
+    name.trim_end_matches([' ', '-', '–']).replace(" :", ":")
+}
+
+/// "PT12H3M4S" (also with days) in minutes, rounded like the Playnite import.
+fn minutes(d: &str) -> Option<i64> {
+    let (days, time) = d.strip_prefix('P')?.split_once('T').unwrap_or((d.strip_prefix('P')?, ""));
+    let mut secs = 0.0;
+    for (part, units) in [(days, &[('D', 86400.0)][..]), (time, &[('H', 3600.0), ('M', 60.0), ('S', 1.0)][..])] {
+        let mut rest = part;
+        while let Some(end) = rest.find(|c: char| c.is_ascii_alphabetic()) {
+            let unit = units.iter().find(|(u, _)| rest[end..].starts_with(*u))?.1;
+            secs += rest[..end].parse::<f64>().ok()? * unit;
+            rest = &rest[end + 1..];
+        }
+    }
+    Some((secs as i64 + 30) / 60)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_pasted_tokens() {
+        let t = "aB3".repeat(20);
+        assert_eq!(npsso(&format!(" {t}\n")).as_deref(), Some(t.as_str()));
+        assert_eq!(npsso(&format!("\"{t}\"")).as_deref(), Some(t.as_str()));
+        assert_eq!(npsso(&format!("{{\"npsso\":\"{t}\"}}")).as_deref(), Some(t.as_str()));
+        assert_eq!(npsso(&"1".repeat(64)).map(|t| t.len()), Some(64));
+        for bad in ["", "short", "{\"error\":\"invalid_grant\"}", &format!("{t}; other=1"), &format!("{t}\r\nX: y")] {
+            assert_eq!(npsso(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn reads_the_redirect() {
+        assert_eq!(code_from("com.scee.psxandroid.scecompcall://redirect/?code=v3.Ab1&cid=1").unwrap(), "v3.Ab1");
+        assert!(code_from("https://my.account.sony.com/sonyacct/signin/?error=login_required&error_code=4165").unwrap_err().is_some());
+        assert!(code_from("https://example.com/?code=v3.x").unwrap_err().is_none());
+        assert!(code_from("").unwrap_err().is_none());
+    }
+
+    #[test]
+    fn only_sonys_refusal_means_expired() {
+        let refused = json!({ "error": "invalid_grant", "error_code": 4650 });
+        assert_eq!(parse_token(400, &refused).unwrap(), None);
+        assert_eq!(parse_token(400, &json!({ "error": "invalid_request" })).unwrap(), None);
+        assert!(parse_token(403, &Value::Null).is_err(), "a firewall page");
+        assert!(parse_token(429, &refused).is_err() && parse_token(503, &refused).is_err());
+        let ok = parse_token(200, &json!({ "access_token": "a", "refresh_token": "r" })).unwrap();
+        assert_eq!(ok, Some(("a".into(), Some("r".into()))));
+        assert_eq!(parse_token(200, &json!({ "access_token": "a" })).unwrap(), Some(("a".into(), None)));
+    }
+
+    #[test]
+    fn reads_the_lists() {
+        let page = |games: Value, last: bool| json!({ "data": { "purchasedTitlesRetrieve": { "games": games, "pageInfo": { "isLast": last, "offset": 100, "size": 100 } } } });
+        let games = json!([
+            { "titleId": "CUSA00001_00", "name": "Bloodborne™", "platform": "PS4" },
+            { "titleId": "PPSA00002_00", "name": "Some Game - Full Game", "platform": "UNKNOWN" },
+            { "titleId": "PPSA00003_00", "name": "Later", "platform": "PS5", "isPreOrder": true },
+            { "titleId": "XXXX00004_00", "name": "No console", "platform": null },
+        ]);
+        let (bought, next) = parse_purchased(&page(games, false)).unwrap();
+        let got: Vec<_> = bought.iter().map(|g| (g.id.as_str(), g.name.as_str(), g.platform.as_deref().unwrap())).collect();
+        assert_eq!(got, [("CUSA00001_00", "Bloodborne", "Sony PlayStation 4"), ("PPSA00002_00", "Some Game", "Sony PlayStation 5")]);
+        assert_eq!(next, Some(200));
+        assert_eq!(parse_purchased(&page(json!([]), true)).unwrap(), (vec![], None));
+        // What Sony really sends without a valid token.
+        let denied = json!({ "errors": [{ "message": "Access denied!" }], "data": { "purchasedTitlesRetrieve": null } });
+        assert!(parse_purchased(&denied).unwrap_err().to_string().contains("Access denied"));
+
+        let v = json!({ "nextOffset": null, "titles": [
+            { "titleId": "CUSA00001_00", "name": "Bloodborne™", "category": "ps4_game", "playDuration": "PT40H22M40S" },
+            { "titleId": "PPSA00005_00", "name": "Astro", "category": "ps5_native_game", "playDuration": "PT20S" },
+            { "titleId": "PCPC00006_00", "name": "On PC", "category": "pspc_game", "playDuration": "PT1H" },
+        ] });
+        let (played, next) = parse_played(&v).unwrap();
+        assert_eq!((played.len(), next), (2, None));
+        assert!(parse_played(&json!({ "error": {} })).is_err());
+        let all = merge(bought, played);
+        let got: Vec<_> = all.iter().map(|g| (g.id.as_str(), g.playtime_min)).collect();
+        assert_eq!(got, [("CUSA00001_00", Some(2423)), ("PPSA00002_00", None), ("PPSA00005_00", None)]);
+    }
+
+    #[test]
+    fn reads_durations() {
+        assert_eq!(minutes("PT228H56M33S"), Some(228 * 60 + 57));
+        assert_eq!(minutes("P1DT2H"), Some(26 * 60));
+        assert_eq!(minutes("PT1M29.5S"), Some(1));
+        assert_eq!((minutes("PT0S"), minutes("12h"), minutes("PT5X")), (Some(0), None, None));
+    }
+
+    #[test]
+    fn keeps_the_account_state() {
+        let dir = std::env::temp_dir().join(format!("gamut-psn-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Signed out: nothing is read, and a late result doesn't sign in again.
+        assert!(account(&dir).is_none() && scan(&dir).unwrap().is_empty());
+        set(&dir, "expired", true.into());
+        assert!(account(&dir).is_none());
+        // A token that can't be opened here counts as expired, without a request.
+        write(&dir, &json!({ "name": "Tag", "refresh": "not sealed" })).unwrap();
+        assert!(scan(&dir).is_err());
+        assert_eq!(account(&dir), Some(Account { name: "Tag".into(), expired: true, problem: None }));
+        logout(&dir);
+        assert!(account(&dir).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Sony's answer to a made-up token: `cargo test -p gamut-core -- --ignored refuses_a_made_up_npsso`
+    #[test]
+    #[ignore]
+    fn refuses_a_made_up_npsso() {
+        let dir = std::env::temp_dir().join(format!("gamut-psn-online-{}", std::process::id()));
+        let e = login(&dir, &"x1".repeat(32)).unwrap_err().to_string();
+        assert!(e.contains("didn't accept the token"), "{e}");
+    }
+}

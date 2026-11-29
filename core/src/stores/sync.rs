@@ -1,5 +1,5 @@
 //! Matching a store's games to library rows, and applying the user's choices.
-//! Rows are only ever linked by id (an earlier link, or the store link in a Playnite import);
+//! Rows are only ever linked by id (an earlier link, the store link in a Playnite import, or Playnite's id for it);
 //! same name or same folder is a doubt for the user, never merged on its own.
 use super::{Store, StoreGame};
 use crate::{health, Game, Library, Source};
@@ -24,6 +24,15 @@ pub struct Planned {
     pub m: Match,
     /// For new games: rows that look like this game elsewhere (Steam, another store, another edition).
     pub also: Vec<i64>,
+    /// A new console game named like another new one on that console (its version for another region, say).
+    pub twin: bool,
+}
+
+impl Planned {
+    /// New, and nothing in the library or the same list looks like it: safe to import.
+    pub fn is_clear(&self) -> bool {
+        self.m == Match::New && self.also.is_empty() && !self.twin
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -55,7 +64,7 @@ fn same_dir(a: &str, b: &str) -> bool {
 
 fn console(platform: &str) -> &str {
     let p = platform.trim();
-    p.strip_prefix("Microsoft ").unwrap_or(p)
+    p.strip_prefix("Microsoft ").or_else(|| p.strip_prefix("Sony ")).unwrap_or(p)
 }
 
 fn on_console(g: &Game, platform: &str) -> bool {
@@ -79,6 +88,29 @@ pub fn consoles_wanted(lib: &Library, store: Store) -> Result<bool> {
 
 /// What each store game is in the library. Games the user skipped are left out.
 pub fn plan(lib: &Library, store: Store, games: &[StoreGame]) -> Result<Vec<Planned>> {
+    plan_with(lib, store, games, &playnite_ids(lib, store, games)?)
+}
+
+/// Playnite's ids for this store's games, read only while one could still be linked by them.
+fn playnite_ids(lib: &Library, store: Store, games: &[StoreGame]) -> Result<HashMap<String, String>> {
+    let none = HashMap::new();
+    let (Some(plugin), Some(dir)) = (store.playnite_plugin(), crate::playnite::default_dir()) else { return Ok(none) };
+    let (links, skipped) = (lib.store_links(store.name())?, lib.store_skipped(store.name())?);
+    let linked: std::collections::HashSet<i64> = links.values().copied().collect();
+    let open = games.iter().any(|g| !links.contains_key(&g.id) && !skipped.contains(&g.id));
+    let rows = || anyhow::Ok(lib.all()?.iter().any(|g| g.playnite_id.is_some() && !linked.contains(&g.id) && health::store(g) == store.name()));
+    if !open || !rows()? {
+        return Ok(none);
+    }
+    // Without them (Playnite is open, say) names still match, as doubts.
+    Ok(crate::playnite::store_ids(&dir, plugin).unwrap_or_else(|e| {
+        log::warn!("{}: Playnite's ids not read: {e:#}", store.name());
+        none
+    }))
+}
+
+/// `playnite`: Playnite's id → the store's id, see `playnite::store_ids`.
+fn plan_with(lib: &Library, store: Store, games: &[StoreGame], playnite: &HashMap<String, String>) -> Result<Vec<Planned>> {
     let links = lib.store_links(store.name())?;
     let skipped = lib.store_skipped(store.name())?;
     let all = lib.all()?;
@@ -93,6 +125,11 @@ pub fn plan(lib: &Library, store: Store, games: &[StoreGame]) -> Result<Vec<Plan
         .collect();
     let loose: Vec<(i64, String)> = all.iter().filter(|g| pc(g) && !linked.contains(&g.id)).map(|g| (g.id, health::loose_key(&g.name))).collect();
     let exists = |id: &i64| all.iter().any(|g| g.id == *id);
+    let from_playnite = |g: &Game, sid: &str| {
+        let id = g.playnite_id.as_ref().and_then(|p| playnite.get(&p.to_lowercase()));
+        id.is_some_and(|id| store.same_id(id, sid)) && health::store(g) == store.name()
+    };
+    let mut new_names = std::collections::HashSet::new();
     let mut out = Vec::new();
     for sg in games {
         // Same game, other spelling of its id: keep the one it's saved under.
@@ -120,7 +157,7 @@ pub fn plan(lib: &Library, store: Store, games: &[StoreGame]) -> Result<Vec<Plan
         let launches = |g: &&&Game| store.launches(&sg.id, &format!("{} {}", g.exe.as_deref().unwrap_or(""), g.args.as_deref().unwrap_or("")));
         let m = if let Some(id) = links.get(&sg.id).filter(|id| exists(id)) {
             Match::Linked(*id)
-        } else if let Some(g) = unlinked.iter().find(launches) {
+        } else if let Some(g) = unlinked.iter().find(|g| from_playnite(g, &sg.id)).or_else(|| unlinked.iter().find(launches)) {
             Match::Exact(g.id)
         } else if let Some(g) = unlinked.iter().find(|g| store.owns_dir(&sg.id, g.install_dir.as_deref().unwrap_or(""))) {
             // An old import of it, maybe next to a scanned copy: then the user picks.
@@ -136,18 +173,20 @@ pub fn plan(lib: &Library, store: Store, games: &[StoreGame]) -> Result<Vec<Plan
         } else {
             Match::Doubt(hits)
         };
-        let mut also = Vec::new();
+        let (mut also, mut twin) = (Vec::new(), false);
         if m == Match::New {
             let k = health::loose_key(&sg.name);
             match &sg.platform {
                 None => also.extend(loose.iter().filter(|(_, x)| !k.is_empty() && *x == k).map(|(id, _)| *id)),
                 Some(p) => {
-                    let rows = all.iter().filter(|g| on_console(g, p) && !linked.contains(&g.id));
+                    // Linked rows too: a console game can have several ids (one per region).
+                    let rows = all.iter().filter(|g| on_console(g, p));
                     also.extend(rows.filter(|g| !k.is_empty() && health::loose_key(plain_name(&g.name, p)) == k).map(|g| g.id));
+                    twin = !k.is_empty() && !new_names.insert((p.clone(), k));
                 }
             }
         }
-        out.push(Planned { game: sg.clone(), m, also });
+        out.push(Planned { game: sg.clone(), m, also, twin });
     }
     Ok(out)
 }
@@ -459,6 +498,60 @@ mod tests {
         let pc = lib.add_custom(&Game::new_custom("Minecraft".into(), None)).unwrap();
         take_over(&lib, pc, links["CONSOLE_4"]).unwrap();
         assert_eq!(lib.store_links("Xbox").unwrap()["CONSOLE_4"], links["CONSOLE_4"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn playnite_ids_link_console_rows() {
+        let (mut lib, dir) = tmp_lib("psn");
+        let (ps4, ps5) = ("Sony PlayStation 4", "Sony PlayStation 5");
+        let add = |name: &str, platform: &str, pid: &str, exe: Option<&str>| {
+            let mut g = Game::new_custom(name.into(), exe.map(String::from));
+            (g.platform, g.store, g.playnite_id) = (Some(platform.into()), Some("PlayStation".into()), Some(pid.into()));
+            (g.installed, g.playtime_min) = (exe.is_some(), 100);
+            g
+        };
+        // Same name on both consoles, a renamed row, one with the id but another store, and one Playnite has no id for.
+        let mut moved = add("Moved", ps4, "D", None);
+        moved.store = Some("Epic".into());
+        let rows = [add("Stray", ps5, "A", None), add("Stray", ps4, "B", None), add("My name", ps4, "C", None), moved, add("Bloodborne", ps4, "E", None)];
+        lib.import_playnite(&rows).unwrap();
+        let id = |pid: &str| lib.all().unwrap().iter().find(|g| g.playnite_id.as_deref() == Some(pid)).unwrap().id;
+        let known: HashMap<String, String> = [("a", "PPSA1"), ("b", "CUSA1"), ("c", "CUSA2"), ("d", "CUSA3")].map(|(a, b)| (a.into(), b.into())).into();
+        let game = |id: &str, name: &str, p: &str, min| StoreGame { platform: Some(p.into()), playtime_min: min, ..sg(id, name) };
+        let games = [
+            game("CUSA1", "Stray", ps4, Some(50)),
+            game("PPSA1", "Stray", ps5, Some(500)),
+            game("CUSA2", "Control", ps4, None),
+            game("CUSA3", "Moved", ps4, None),
+            game("CUSA4", "Bloodborne", ps4, None),
+            game("CUSA5", "Journey", ps4, None),
+            game("CUSA6", "JOURNEY", ps4, None),
+            game("PPSA6", "Journey", ps5, None),
+        ];
+        let p = plan_with(&lib, Store::PlayStation, &games, &known).unwrap();
+        let got: Vec<_> = p.iter().map(|p| (p.m.clone(), p.is_clear())).collect();
+        let exact = |pid| (Match::Exact(id(pid)), false);
+        let moved = p[3].m == Match::New && p[3].also == [id("D")];
+        assert!(moved, "{:?}", p[3]);
+        assert_eq!(got[..3], [exact("B"), exact("A"), exact("C")]);
+        assert_eq!(got[4..], [(Match::Doubt(vec![id("E")]), false), (Match::New, true), (Match::New, false), (Match::New, true)]);
+        // Without Playnite: same name on the same console, for the user to check.
+        let q = plan_with(&lib, Store::PlayStation, &games[..3], &HashMap::new()).unwrap();
+        assert_eq!(q.iter().map(|p| p.m.clone()).collect::<Vec<_>>(), [Match::Doubt(vec![id("B")]), Match::Doubt(vec![id("A")]), Match::New]);
+
+        let ids = (id("A"), id("B"), id("C"));
+        apply(&mut lib, Store::PlayStation, &p, |p| p.is_clear().then_some(Decision::Import)).unwrap();
+        let row = |id| lib.get(id).unwrap().unwrap();
+        // Playtime only goes up, and names stay the user's.
+        assert_eq!((row(ids.0).playtime_min, row(ids.1).playtime_min, row(ids.2).name.as_str()), (500, 100, "My name"));
+        assert!(!row(ids.0).installed && row(ids.0).exe.is_none() && !row(ids.0).needs_install());
+        assert!(consoles_wanted(&lib, Store::PlayStation).unwrap());
+        // The other region's version now has the imported one as a look-alike.
+        let links = lib.store_links("PlayStation").unwrap();
+        let again = plan_with(&lib, Store::PlayStation, &games[6..7], &known).unwrap();
+        assert_eq!((again[0].m.clone(), again[0].also.clone()), (Match::New, vec![links["CUSA5"]]));
+        assert_eq!(missing(&lib, Store::PlayStation, &[]).unwrap(), 0);
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -385,22 +385,29 @@ impl Workers {
             // A failed read says why itself.
             if r.is_ok() {
                 sign_in_expired(store, &paths.root, &tx, true);
+                if let Some(p) = store.account(&paths.root).and_then(|a| a.problem) {
+                    let _ = tx.send(Event::Error(format!("{}: {p}", store.name())));
+                }
             }
             let _ = tx.send(Event::StoreReview(store, r.map_err(|e| format!("{e:#}"))));
             ctx.request_repaint();
         });
     }
 
-    /// Signs in to Epic with a pasted authorization code.
-    pub fn epic_login(&self, code: String) {
-        let Some(busy) = self.start_store(Store::Epic) else { return };
+    /// Signs in to a store (Epic or PlayStation) with the code or token the user pasted.
+    pub fn paste_login(&self, store: Store, pasted: String) {
+        use gamut_core::stores::{epic, playstation};
+        let Some(busy) = self.start_store(store) else { return };
         let (root, tx, ctx) = (self.paths.root.clone(), self.tx.clone(), self.ctx.clone());
         std::thread::spawn(move || {
-            let r = gamut_core::stores::epic::login(&root, &code);
+            let r = match store {
+                Store::PlayStation => playstation::login(&root, &pasted),
+                _ => epic::login(&root, &pasted),
+            };
             busy.store(false, Ordering::SeqCst);
             let _ = tx.send(match r {
-                Ok(name) => Event::SignedIn(Store::Epic, name),
-                Err(e) => Event::Error(format!("Epic sign-in failed: {e:#}")),
+                Ok(name) => Event::SignedIn(store, name),
+                Err(e) => Event::Error(format!("{} sign-in failed: {e:#}", store.name())),
             });
             ctx.request_repaint();
         });
@@ -1218,7 +1225,7 @@ fn run_backup(paths: &Paths, s: &gamut_core::backup::Settings, tx: &Sender<Event
 
 /// Syncs a store: links follow it; while its sync is on, new games are imported. Doubts wait for the user.
 fn sync_store(paths: &Paths, store: Store, tx: &Sender<Event>, quiet: bool, cfg: &RwLock<Config>) {
-    use gamut_core::stores::sync::{self, Decision, Match};
+    use gamut_core::stores::sync::{self, Decision};
     let scan = store.scan(&paths.root);
     let expired = sign_in_expired(store, &paths.root, tx, !quiet);
     let r = scan.and_then(|mut games| {
@@ -1230,7 +1237,7 @@ fn sync_store(paths: &Paths, store: Store, tx: &Sender<Event>, quiet: bool, cfg:
             games.retain(|g| g.platform.is_none());
         }
         let plan = sync::plan(&lib, store, &games)?;
-        let mut a = sync::apply(&mut lib, store, &plan, |p| (on && p.m == Match::New && p.also.is_empty()).then_some(Decision::Import))?;
+        let mut a = sync::apply(&mut lib, store, &plan, |p| (on && p.is_clear()).then_some(Decision::Import))?;
         a.pending = if on { a.pending } else { 0 };
         a.updated += sync::missing(&lib, store, &games)?;
         Ok(a)

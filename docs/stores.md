@@ -1,4 +1,4 @@
-# Stores (GOG, Epic, Xbox, …)
+# Stores (GOG, Epic, Xbox, PlayStation, …)
 
 `core/src/stores/` (one file per store + `sync.rs`), `app/src/ui/stores.rs` (Settings → Stores, review dialog), `workers.rs` (`store_review`, `sync_store`, `watch_install`).
 
@@ -14,9 +14,9 @@
 
 ## Matching (`sync::plan`)
 1. Linked before → follows the store.
-2. Exact: an unlinked custom row whose exe/args contain the store link (`Store::launches`, e.g. Playnite's `openGameView/<id>`) → linked.
+2. Exact: an unlinked custom row whose exe/args contain the store link (`Store::launches`, e.g. Playnite's `openGameView/<id>`), or a row of this store whose Playnite `GameId` is the store id → linked. The second needs `Store::playnite_plugin` and Playnite's `games.db` in its default folder (`playnite::store_ids`), read only while some game and some row are still unlinked; if it can't be read (Playnite open, portable or gone), those rows are doubts by name.
 3. Doubt: same name (`health::numeral_key`) or same folder as an unlinked custom PC row with no store or this one (never Steam, another store's or a console row: linking rewrites the row) → the user picks (same game / import / don't), never merged automatically.
-4. New. `Planned.also` lists look-alikes on Steam, other stores or other editions (`health::loose_key`): unticked in the review, and left for it by syncs.
+4. New. `Planned.also` lists look-alikes on Steam, other stores or other editions (`health::loose_key`): unticked in the review, and left for it by syncs. For console games they include linked rows, and `Planned.twin` marks a second new game with the same name on that console: one game can have several ids (per region). Only `Planned::is_clear` games import on their own.
 
 First import goes through the review dialog (Settings → Stores → Import games…), which turns on "Keep in sync" (`config.stores`). Synced on start, hourly and with Refresh after the Steam scan: links follow, new games without look-alikes import (only while the store's sync is on), the rest wait ("Review…").
 
@@ -51,10 +51,21 @@ First import goes through the review dialog (Settings → Stores → Import game
 - Same calls and client id as Playnite's plugin: Microsoft code → access/refresh tokens → Xbox user token → XSTS session → titlehub `titlehistory` (PC games with a package name) + userstats `MinutesPlayed` (missing for some accounts).
 - Console games (`StoreGame.platform` set): titles for a console without a PC package; only types named like apps are left out. Games on both are PC games, unless Xbox gives no PC package (Playnite drops those). Id `CONSOLE_<titleId>`; platform: the oldest console in `devices` (newer ones run older games), named like Playnite's ("Microsoft Xbox 360"). Fields follow Playnite's code; they worked with a real account.
 - Playtime: the one real account checked got minutes for most One and Series games, but none for Xbox 360 games.
-- They match only rows of the same console, ignoring its name at the end ("Banjo-Kazooie Xbox 360"), always as doubts. `follow` sets only store, playtime and a not-installed state for rows without an exe; never the launch, so emulator setups stay. `missing` skips them. Nothing starts or installs them, so Play is disabled.
+- They match only rows of the same console (`sync::on_console`), ignoring its name at the end ("Banjo-Kazooie Xbox 360"), always as doubts. `follow` sets only store, playtime and a not-installed state for rows without an exe; never the launch, so emulator setups stay. `missing` skips them. Nothing starts or installs them, so Play is disabled.
 - Syncs leave console games out until one was linked or imported in the review (`sync::consoles_wanted`; skipping them all isn't a yes), so the whole history never imports unasked.
 - The list is *played* titles: not owned-but-never-started games or the Game Pass catalog. Some may no longer be in the Store or the subscription, so Install only opens their page.
 - Why a window: device-code sign-in is refused for this client id, and the final page removes the code from the address (`removed=true`), so pasting isn't reliable. The code is taken from the navigation itself, which is cancelled.
 - Window: `gamut.exe --signin xbox`, its own process (one winit event loop per process), started before the lock and the log. It prints `code:…`, `error:…` or an empty line (closed). It closes when its stdin closes, so it never outlives Gamut. Gamut exchanges the code.
 - `<data>\xbox.json`: gamertag and the DPAPI-encrypted refresh token, which rotates (one refresh at a time); no token = expired. `<data>\xbox-games.json`: the last list read, used when the account can't be read so installed games still sync. Neither is in backups; sign out deletes both.
 - `XErr` codes (no Xbox profile, country, child account) get their own messages; the code meanings aren't from Microsoft's docs.
+
+## PlayStation (`stores/playstation.rs`)
+- Every game is a console game (`console_id`): `follow` sets only store and playtime, nothing starts or installs it, and syncs add games only once one was linked. Without an account there's nothing to scan, so Import is disabled.
+- Sign-in: the user signs in on playstation.com in their own browser, then pastes the NPSSO token (or the whole JSON) from `ca.account.sony.com/api/v1/ssocookie`, like Playnite's current plugin (PlayStation Library by XenorPLxx). No sign-in window: that plugin's users had captchas, connection errors and a locked account with embedded ones.
+- NPSSO (only letters and digits, as it goes into a Cookie header) → `authorize` without following its redirect → the code in `Location` → access and refresh tokens, with the PlayStation App's client id. The NPSSO is never saved or logged. psn-api's docs say a sign-in lasts about two months.
+- `<data>\playstation.json`: name, DPAPI-encrypted refresh token (one refresh at a time; a new one is saved if Sony sends it), `expired`, `problem`. Not in backups; sign out deletes it. Only HTTP 400–403 with Sony's own JSON error marks it expired (and keeps the token; a refresh that works clears it): not 429, outages or a firewall's 403 page. Sony answers a bad refresh token with `invalid_request`, so error names aren't checked.
+- Purchased list (PlayStation Plus claims included, pre-orders not): the website's GraphQL `getPurchasedGameList`, a saved query known by its hash; if Sony changes the query, the hash has to change too. Refusals come as HTTP 200 with a null list, so a missing list is an error. Sent with the app's token, as psn-api does (Playnite uses website cookies).
+- Played list: `gamelist/v2` (`ps4_game`, `ps5_native_game`; not `pspc_game`), with `playDuration` ("PT12H3M4S"). Both are merged by title id (`CUSA…` = PS4, `PPSA…` = PS5), which is Playnite's `GameId`.
+- If one list fails, the other is still used: `Account::problem` keeps why, shown in Settings and after a review. Only both failing fails the scan.
+- PS3 and Vita: only purchased games, if Sony lists any. Playnite can also add games from trophy lists (optional); Gamut doesn't.
+- Tested: Sony's refusal of a made-up NPSSO (`refuses_a_made_up_npsso`), the errors without a token, and matching against a copied library. The sign-in and fields haven't been checked with a real account.

@@ -31,7 +31,7 @@ static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// The signed-in account.
 pub fn account(data: &Path) -> Option<super::Account> {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(token_file(data)).ok()?).ok()?;
-    Some(super::Account { name: v["name"].as_str().unwrap_or("Epic account").into(), expired: v["expired"] == true })
+    Some(super::Account { name: v["name"].as_str().unwrap_or("Epic account").into(), expired: v["expired"] == true, problem: None })
 }
 
 pub fn logout(data: &Path) {
