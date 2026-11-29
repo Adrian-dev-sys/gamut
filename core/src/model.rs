@@ -199,6 +199,26 @@ impl Game {
         })
     }
 
+    /// The emulator a console game starts with, by its exe ("pcsx2-qt.exe" is PCSX2).
+    pub fn emulator(&self) -> Option<String> {
+        const NAMES: [(&str, &str); 8] = [
+            ("retroarch", "RetroArch"), ("pcsx2", "PCSX2"), ("rpcs3", "RPCS3"), ("ppsspp", "PPSSPP"),
+            ("duckstation", "DuckStation"), ("xemu", "xemu"), ("melonds", "melonDS"), ("mgba", "mGBA"),
+        ];
+        let console = self.platform.as_deref().is_some_and(|p| !p.trim().is_empty() && !p.contains("PC"));
+        let has_args = self.args.as_deref().is_some_and(|a| !a.trim().is_empty());
+        if self.source != Source::Custom || !console || !has_args {
+            return None;
+        }
+        let file = self.exe.as_deref()?.trim().rsplit(['\\', '/']).next()?.to_lowercase();
+        let stem = file.strip_suffix(".exe")?;
+        if let Some((_, n)) = NAMES.iter().find(|(k, _)| stem.starts_with(k)) {
+            return Some(n.to_string());
+        }
+        let mut word = stem.split(|c: char| !c.is_alphanumeric()).find(|w| !w.is_empty())?.chars();
+        word.next().map(|c| c.to_uppercase().chain(word).collect())
+    }
+
     /// The file an emulator is given: the first quoted absolute path in the arguments,
     /// else an unquoted one running to the end ("-- D:\Roms\Game (USA).iso") that exists.
     pub fn rom(&self) -> Option<String> {

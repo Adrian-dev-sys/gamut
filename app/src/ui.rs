@@ -220,6 +220,8 @@ pub struct GamutApp {
     completions: Vec<(String, usize)>,
     completion_query: String,
     platforms: Vec<(String, usize)>,
+    /// Consoles with both emulator and store copies, see `mixed_platforms`.
+    mixed: HashSet<String>,
     tags: Vec<(String, usize)>,
     tag_query: String,
     platform_query: String,
@@ -359,6 +361,7 @@ impl GamutApp {
         let (lib, repair_notice) = Library::open_checked(&paths.db)?;
         let games = lib.all()?;
         let (platforms, tags) = facets(&games);
+        let mixed = mixed_platforms(&games);
         let stores = store_facets(&games);
         let completions = completion_facets(&games);
         let workers = Workers::start(&cc.egui_ctx, paths.clone(), cfg.clone());
@@ -393,6 +396,7 @@ impl GamutApp {
             completions,
             completion_query: String::new(),
             platforms,
+            mixed,
             tags,
             tag_query: String::new(),
             platform_query: String::new(),
@@ -524,7 +528,7 @@ impl GamutApp {
             Ok(g) => self.games = g,
             Err(e) => self.toasts.error(format!("{e:#}")),
         }
-        (self.platforms, self.tags) = facets(&self.games);
+        (self.platforms, self.tags, self.mixed) = { let (p, t) = facets(&self.games); (p, t, mixed_platforms(&self.games)) };
         self.stores = store_facets(&self.games);
         self.completions = completion_facets(&self.games);
         self.load_collections();
@@ -1533,7 +1537,7 @@ impl GamutApp {
                     }
                     // Platform pill right of the title (Steam, PS5, Switch…).
                     let title_w = {
-                        let tag = painter.layout_no_wrap(short_platform(g), FontId::proportional(11.5), TEXT_DIM());
+                        let tag = painter.layout_no_wrap(platform_tag(g, &self.mixed), FontId::proportional(11.5), TEXT_DIM());
                         let pill = Rect::from_min_size(
                             pos2(x + card_w - tag.size().x - 10.0, cover.bottom() + 6.0),
                             tag.size() + vec2(10.0, 4.0),
@@ -1862,6 +1866,9 @@ impl GamutApp {
                         let released = g.release_date.as_deref().map(util::release);
                         card(ui, "Details", |ui| {
                             fact(ui, "Source", source);
+                            if let Some(e) = g.emulator() {
+                                fact(ui, "Emulator", &e);
+                            }
                             for (k, v) in [
                                 ("Platform", &g.platform),
                                 ("Developer", &g.developer),
@@ -2028,7 +2035,7 @@ impl GamutApp {
         self.toasts.success(format!("Saved {}.", g.name));
         // New tags/platforms should show up in the filters right away.
         self.reload_one(id);
-        (self.platforms, self.tags) = facets(&self.games);
+        (self.platforms, self.tags, self.mixed) = { let (p, t) = facets(&self.games); (p, t, mixed_platforms(&self.games)) };
         self.stores = store_facets(&self.games);
         self.completions = completion_facets(&self.games);
         match &ed.icon_file {
@@ -2614,7 +2621,7 @@ impl GamutApp {
             Ok(n) => {
                 log::info!("scanner \"{}\": tagged {n} of {} games", s.name, add.len());
                 self.reload_all();
-                (self.platforms, self.tags) = facets(&self.games);
+                (self.platforms, self.tags, self.mixed) = { let (p, t) = facets(&self.games); (p, t, mixed_platforms(&self.games)) };
         self.stores = store_facets(&self.games);
                 self.toasts.success(format!("Tagged {n} games from {}.", s.dir.trim()));
             }
@@ -2632,7 +2639,7 @@ impl GamutApp {
         self.lib.add_scanned(&rows, &s.platform)?;
         log::info!("scanner \"{}\": added {} games from {}", s.name, picked.len(), s.dir);
         self.reload_all();
-        (self.platforms, self.tags) = facets(&self.games);
+        (self.platforms, self.tags, self.mixed) = { let (p, t) = facets(&self.games); (p, t, mixed_platforms(&self.games)) };
         self.stores = store_facets(&self.games);
         self.workers.kick();
         Ok(picked.len())
@@ -3213,6 +3220,31 @@ fn facet_picker(ui: &mut Ui, id: &str, all: &str, current: &str, query: &mut Str
         query.clear();
     }
     pick
+}
+
+/// Consoles with both emulator and store copies: there the platform alone doesn't tell them apart.
+fn mixed_platforms(games: &[Game]) -> HashSet<String> {
+    let (mut emulated, mut owned) = (HashSet::new(), HashSet::new());
+    for g in games.iter().filter(|g| g.source == Source::Custom) {
+        if g.emulator().is_some() {
+            emulated.extend(platforms_of(g));
+        } else if !gamut_core::health::store(g).is_empty() {
+            owned.extend(platforms_of(g));
+        }
+    }
+    emulated.intersection(&owned).map(|p| p.to_string()).collect()
+}
+
+/// `short_platform`, plus the emulator or store on mixed consoles ("X360 · Xenia", "X360 · Xbox").
+fn platform_tag(g: &Game, mixed: &HashSet<String>) -> String {
+    let tag = short_platform(g);
+    if mixed.is_empty() || !platforms_of(g).any(|p| mixed.contains(p)) {
+        return tag;
+    }
+    match g.emulator().unwrap_or_else(|| gamut_core::health::store(g).to_string()) {
+        s if s.is_empty() => tag,
+        s => format!("{tag} · {s}"),
+    }
 }
 
 /// Compact platform label for a card ("PS5", "Switch", "Steam", "GOG").

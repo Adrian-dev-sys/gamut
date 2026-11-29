@@ -65,4 +65,6 @@ Kept cheap: they only repaint while running.
   otherwise they get a second row that wraps. When the tabs and buttons don't fit, the buttons fold into a "Menu" button.
 
 ## Store filter
+On consoles with both emulator and store copies (`mixed_platforms`), the card and list platform adds which one it is: "X360 · Xenia", "X360 · Xbox" (`platform_tag`; entries with neither stay "X360"). Other consoles keep the short label, as long tags squeeze titles. Details → Emulator shows it for every emulated game.
+
 "All stores" next to the platform picker (`store_of`: Steam, the row's `store`, or "No store"). Saved in config (`store`) and available to dynamic collections (`Rule.store`).
