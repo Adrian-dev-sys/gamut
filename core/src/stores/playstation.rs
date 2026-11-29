@@ -140,7 +140,7 @@ fn status_error(status: u16) -> anyhow::Error {
 fn token(form: &[(&str, &str)]) -> Result<Option<(String, Option<String>)>> {
     let url = format!("{AUTH_URL}/token");
     throttle(&url);
-    let form = form.iter().copied().chain([("token_format", "jwt"), ("scope", SCOPE)]);
+    let form = form.iter().copied().chain([("token_format", "jwt")]);
     let req = agent().post(&url).config().http_status_as_error(false).build();
     let mut r = req.header("Authorization", &format!("Basic {CLIENT_BASIC}")).send_form(form).context("couldn't reach Sony")?;
     let status = r.status().as_u16();
@@ -164,7 +164,7 @@ fn session(data: &Path) -> Result<String> {
     let v = load(data).context("not signed in to PlayStation")?;
     // Sealed for another Windows user or PC: as good as expired.
     let t = match v["refresh"].as_str().and_then(crate::secret::open) {
-        Some(refresh) => token(&[("grant_type", "refresh_token"), ("refresh_token", &refresh)])?,
+        Some(refresh) => token(&[("grant_type", "refresh_token"), ("refresh_token", &refresh), ("scope", SCOPE)])?,
         None => None,
     };
     // The token stays: a later refresh that works clears the mark.
@@ -457,5 +457,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("gamut-psn-online-{}", std::process::id()));
         let e = login(&dir, &"x1".repeat(32)).unwrap_err().to_string();
         assert!(e.contains("didn't accept the token"), "{e}");
+        // Made-up codes and refresh tokens are refused, not errors.
+        assert_eq!(token(&[("grant_type", "authorization_code"), ("code", "v3.x"), ("redirect_uri", REDIRECT)]).unwrap(), None);
+        assert_eq!(token(&[("grant_type", "refresh_token"), ("refresh_token", "x"), ("scope", SCOPE)]).unwrap(), None);
     }
 }
