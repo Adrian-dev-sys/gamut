@@ -1,11 +1,14 @@
 //! EA App: owned games and playtime from EA's web API after the user signs in (window in `app/src/signin.rs`),
 //! installed ones from the registry value EA names for each game. Docs: docs/stores.md.
-use super::{Account, StoreGame};
+use super::achievements::{trouble, unlocked_at, HttpError, Trouble};
+use super::{Account, Store, StoreGame};
+use crate::achievements::{Achievement, Fetched};
+use crate::dlc::{ByGame, Dlc};
 use crate::http::{agent, encode, throttle};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -19,14 +22,21 @@ const API_URL: &str = "https://service-aggregation-layer.juno.ea.com/graphql";
 /// Opens the EA App's library.
 pub const LIBRARY: &str = "origin2://library/open";
 
-const PLAYER: &str = "query { me { player { displayName } } }";
+const PLAYER: &str = "query { me { player { psd displayName } } }";
 /// Only EA's own storefront: copies on Steam or Epic come from there.
-const OWNED: &str = "query owned($limit: Int, $next: String) { me { ownedGameProducts(
+const OWNED: &str = "query owned($type: [GameProductType!]!, $limit: Int, $next: String) { me { ownedGameProducts(
     locale: \"DEFAULT\" entitlementEnabled: true storefronts: [EA] platforms: [PC]
-    type: [DIGITAL_FULL_GAME, PACKAGED_FULL_GAME] paging: { limit: $limit, next: $next }
+    type: $type paging: { limit: $limit, next: $next }
   ) { next items { originOfferId product {
-    name gameSlug isUngatedTrial trialDetails { trialType } baseItem { gameType } gameProductUser { ownershipMethods }
+    name gameSlug isUngatedTrial trialDetails { trialType } gameProductUser { ownershipMethods }
+    baseItem { title gameType baseGameSlug keyArt { largestImage { path } } packArt { largestImage { path } } }
   } } } } }";
+const GAMES: [&str; 2] = ["DIGITAL_FULL_GAME", "PACKAGED_FULL_GAME"];
+const EXTRAS: [&str; 2] = ["DIGITAL_EXTRA_CONTENT", "PACKAGED_EXTRA_CONTENT"];
+/// As PlayniteAchievements asks it.
+const ACHIEVEMENTS: &str = "query achievements($id: String!, $psd: String!) {
+    achievements(offerId: $id, playerPsd: $psd, showHidden: true, locale: \"US\") {
+      id achievements { id name description awardCount date } } }";
 const OFFERS: &str = "query offers($ids: [String!]!) {
     legacyOffers(offerIds: $ids, locale: \"DEFAULT\") { offerId: id contentId installCheckOverride } }";
 const PLAYTIME: &str = "query played($slugs: [String!]!) {
@@ -96,6 +106,7 @@ pub fn logout(data: &Path) {
     let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _ = std::fs::remove_file(token_file(data));
     let _ = std::fs::remove_file(games_file(data));
+    crate::dlc::forget(data, Store::Ea);
 }
 
 /// What a page the sign-in window opens means: None = keep going, Ok = signed in.
@@ -200,6 +211,7 @@ pub fn login(data: &Path, cookies: &str) -> Result<String> {
     let name = v["me"]["player"]["displayName"].as_str().unwrap_or("EA account").to_string();
     // It could be another account's.
     let _ = std::fs::remove_file(games_file(data));
+    crate::dlc::forget(data, Store::Ea);
     write(&token_file(data), &json!({ "name": name, "cookies": seal(&cookies)? }).to_string())?;
     Ok(name)
 }
@@ -238,7 +250,7 @@ fn query(access: &str, query: &str, variables: Value) -> Result<Value> {
 fn parse_answer(status: u16, mut v: Value) -> Result<Value> {
     let errors = v["errors"].as_array().map_or(0, Vec::len);
     if status != 200 || errors > 0 || !v["data"].is_object() {
-        bail!("EA refused the request or part of it (HTTP {status}, {errors} errors)");
+        return Err(HttpError(status, format!("EA refused the request or part of it (HTTP {status}, {errors} errors)")).into());
     }
     Ok(v["data"].take())
 }
@@ -257,6 +269,7 @@ fn post(access: Option<&str>, query: &str, variables: Value) -> Result<(u16, Val
 pub fn scan(data: &Path) -> Result<Vec<StoreGame>> {
     let access = session(data);
     let read = access.as_ref().map_err(|e| anyhow::anyhow!("{e:#}")).and_then(|a| owned(a, &saved(data)));
+    let dlc = access.as_ref().ok().zip(read.as_ref().ok()).map(|(a, games)| addons(a, games));
     let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if !token_file(data).exists() {
         bail!("not signed in to EA");
@@ -265,6 +278,10 @@ pub fn scan(data: &Path) -> Result<Vec<StoreGame>> {
         Ok(games) => {
             write(&games_file(data), &serde_json::to_string(&games)?)?;
             set(data, "problem", Value::Null);
+            // A failed read keeps the last list.
+            if let Some(Err(e)) = dlc.map(|d| d.and_then(|d| crate::dlc::save(data, Store::Ea, &d))) {
+                log::warn!("EA's DLC not read: {e:#}");
+            }
             drop(_one);
             let times = access.map(|a| playtime(&a, &games)).unwrap_or_default();
             (games, times)
@@ -301,18 +318,9 @@ pub fn installed(data: &Path) -> Vec<StoreGame> {
 
 /// The owned games. Link and install details don't change, so known ones are kept.
 fn owned(access: &str, known: &[Owned]) -> Result<Vec<Owned>> {
-    let (mut games, mut next, mut left_out) = (Vec::<Owned>::new(), Value::Null, BTreeMap::new());
-    for page in 0.. {
-        let v = query(access, OWNED, json!({ "limit": 100, "next": next })).context("reading the games list")?;
-        let to = parse_owned(&v, &mut games, &mut left_out)?;
-        if to.is_null() || to == "" {
-            break;
-        }
-        // A list cut short would look like removed games.
-        if to == next || page == 50 {
-            bail!("EA's games list doesn't end");
-        }
-        next = to;
+    let (mut games, mut left_out) = (Vec::<Owned>::new(), BTreeMap::new());
+    for v in pages(access, &GAMES).context("reading the games list")? {
+        parse_owned(&v, &mut games, &mut left_out)?;
     }
     let subscription = games.iter().filter(|g| g.subscription).count();
     log::info!("EA account: {} games, {subscription} only by subscription, left out {left_out:?}", games.len());
@@ -332,13 +340,47 @@ fn owned(access: &str, known: &[Owned]) -> Result<Vec<Owned>> {
     Ok(games)
 }
 
-/// Adds a page's games; returns where the next page starts (null = none).
-fn parse_owned(v: &Value, games: &mut Vec<Owned>, left_out: &mut BTreeMap<&'static str, usize>) -> Result<Value> {
-    let list = &v["me"]["ownedGameProducts"];
-    for e in list["items"].as_array().context("EA sent no games list")? {
+/// Every page of what's owned of these types, or an error: a list cut short would look like removed games.
+fn pages(access: &str, types: &[&str]) -> Result<Vec<Value>> {
+    let (mut out, mut next) = (Vec::new(), Value::Null);
+    while out.len() < 50 {
+        let v = query(access, OWNED, json!({ "type": types, "limit": 100, "next": next }))?;
+        let to = v["me"]["ownedGameProducts"]["next"].clone();
+        out.push(v);
+        if to.is_null() || to == "" {
+            return Ok(out);
+        }
+        if to == next {
+            break;
+        }
+        next = to;
+    }
+    bail!("EA's list doesn't end")
+}
+
+fn items(v: &Value) -> Result<&Vec<Value>> {
+    v["me"]["ownedGameProducts"]["items"].as_array().context("EA sent no list")
+}
+
+/// An item's id and name.
+fn named(e: &Value) -> Option<(&str, String)> {
+    Some((e["originOfferId"].as_str().filter(|i| !i.is_empty())?, clean(&e["product"]["name"])?))
+}
+
+fn clean(name: &Value) -> Option<String> {
+    Some(name.as_str()?.replace(['™', '®', '©'], "").trim().to_string()).filter(|n| !n.is_empty())
+}
+
+fn by_subscription(p: &Value) -> bool {
+    let methods: Vec<&str> = p["gameProductUser"]["ownershipMethods"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    !methods.is_empty() && methods.iter().all(|m| SUBSCRIPTIONS.contains(m))
+}
+
+/// Adds a page's games.
+fn parse_owned(v: &Value, games: &mut Vec<Owned>, left_out: &mut BTreeMap<&'static str, usize>) -> Result<()> {
+    for e in items(v)? {
         let p = &e["product"];
-        let name = p["name"].as_str().map(|n| n.replace(['™', '®', '©'], "").trim().to_string()).filter(|n| !n.is_empty());
-        let (Some(id), Some(name)) = (e["originOfferId"].as_str().filter(|i| !i.is_empty()), name) else {
+        let Some((id, name)) = named(e) else {
             *left_out.entry("no id or name").or_default() += 1;
             continue;
         };
@@ -351,12 +393,135 @@ fn parse_owned(v: &Value, games: &mut Vec<Owned>, left_out: &mut BTreeMap<&'stat
             *left_out.entry(*why).or_default() += 1;
             continue;
         }
-        let methods: Vec<&str> = p["gameProductUser"]["ownershipMethods"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-        let subscription = !methods.is_empty() && methods.iter().all(|m| SUBSCRIPTIONS.contains(m));
         let slug = p["gameSlug"].as_str().unwrap_or_default().into();
-        games.push(Owned { id: id.into(), name, slug, subscription, ..Default::default() });
+        games.push(Owned { id: id.into(), name, slug, subscription: by_subscription(p), ..Default::default() });
     }
-    Ok(list["next"].clone())
+    Ok(())
+}
+
+/// The owned add-ons of `games`.
+fn addons(access: &str, games: &[Owned]) -> Result<ByGame> {
+    let (mut out, mut left_out) = (ByGame::new(), BTreeMap::new());
+    for v in pages(access, &EXTRAS).context("reading the add-ons list")? {
+        parse_addons(&v, games, &mut out, &mut left_out)?;
+    }
+    let n = out.values().map(Vec::len).sum::<usize>();
+    log::info!("EA account: {n} add-ons of {} games, left out {left_out:?}", out.len());
+    Ok(out)
+}
+
+/// Adds a page's add-ons to the games they name (every edition). In-game currency isn't DLC.
+fn parse_addons(v: &Value, games: &[Owned], out: &mut ByGame, left_out: &mut BTreeMap<&'static str, usize>) -> Result<()> {
+    for e in items(v)? {
+        let (p, base) = (&e["product"], &e["product"]["baseItem"]);
+        let Some((id, name)) = named(e) else {
+            *left_out.entry("no id or name").or_default() += 1;
+            continue;
+        };
+        let of: Vec<&Owned> = games.iter().filter(|g| !g.slug.is_empty() && base["baseGameSlug"] == g.slug.as_str()).collect();
+        let why = [(base["gameType"] == "CURRENCY", "currency"), (by_subscription(p), "subscription"), (of.is_empty(), "no owned game")];
+        if let Some((_, why)) = why.iter().find(|w| w.0) {
+            *left_out.entry(*why).or_default() += 1;
+            continue;
+        }
+        // Full size is over 1500 px wide; EA's image server can scale.
+        let image = ["keyArt", "packArt"].iter().filter_map(|k| base[k]["largestImage"]["path"].as_str()).find(|i| i.starts_with("https://"));
+        let image = image.map(|i| if i.starts_with("https://app-images.ea.com/") && !i.contains('?') { format!("{i}?w=460") } else { i.into() });
+        // Some bundles are only named after their game.
+        let name = if of.iter().any(|g| g.name == name) { clean(&base["title"]).unwrap_or(name) } else { name };
+        for g in of {
+            let list = out.entry(g.id.clone()).or_default();
+            if list.iter().all(|d| d.id != id) {
+                list.push(Dlc { id: id.into(), name: name.clone(), image: image.clone(), url: None });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A session for reading achievements.
+pub struct Achievements {
+    access: String,
+    /// The player's id, which the request needs.
+    psd: String,
+}
+
+impl Achievements {
+    pub fn open(data: &Path) -> Result<Self> {
+        let access = session(data)?;
+        let v = query(&access, PLAYER, json!({})).context("reading the account")?;
+        let psd = match &v["me"]["player"]["psd"] {
+            Value::String(s) if !s.is_empty() => s.clone(),
+            Value::Number(n) => n.to_string(),
+            _ => bail!("EA sent no player id"),
+        };
+        Ok(Achievements { access, psd })
+    }
+
+    /// EA has nothing cheaper than the lists. They aren't kept for `fetch`: one from before an unlock would be saved.
+    pub fn stamps(&self, ids: &[String]) -> Result<HashMap<String, String>> {
+        let mut out = HashMap::new();
+        for id in ids {
+            match self.list(id) {
+                Ok(l) if l.is_empty() => {}
+                Ok(l) => {
+                    out.insert(id.clone(), stamp(&l));
+                }
+                Err(e) if trouble(&e) != Trouble::Game => return Err(e),
+                Err(e) => log::warn!("EA achievements of {id} not read: {e:#}"),
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn fetch(&self, id: &str) -> Result<Fetched> {
+        let items = self.list(id)?;
+        Ok(if items.is_empty() { Fetched::None } else { Fetched::List { items, full: true } })
+    }
+
+    fn list(&self, id: &str) -> Result<Vec<Achievement>> {
+        parse_achievements(&query(&self.access, ACHIEVEMENTS, json!({ "id": id, "psd": self.psd }))?)
+    }
+}
+
+fn stamp(list: &[Achievement]) -> String {
+    let done = || list.iter().filter(|a| a.unlocked > 0);
+    format!("{}/{},{}", done().count(), list.len(), done().map(|a| a.unlocked).max().unwrap_or(0))
+}
+
+/// All sets of a game (its expansions can have their own). EA has no icons, rarity or hidden marks.
+fn parse_achievements(v: &Value) -> Result<Vec<Achievement>> {
+    let sets = match v.get("achievements") {
+        // Without errors (`query` fails on those), this game has none.
+        Some(Value::Null) => return Ok(Vec::new()),
+        s => s.and_then(Value::as_array).context("EA sent no achievements list")?,
+    };
+    let text = |v: &Value| match v {
+        Value::Number(n) => n.to_string(),
+        v => v.as_str().unwrap_or_default().trim().to_string(),
+    };
+    let mut out: Vec<Achievement> = Vec::new();
+    for s in sets {
+        for a in s["achievements"].as_array().into_iter().flatten() {
+            let (id, mut name) = (text(&a["id"]), text(&a["name"]));
+            let got = match &a["awardCount"] {
+                Value::Null => false,
+                n => n.as_i64().context("EA sent an unknown unlock count")? > 0,
+            };
+            if id.is_empty() {
+                bail!("EA sent an achievement without an id");
+            }
+            if name.is_empty() {
+                name = "Hidden achievement".into();
+            }
+            let key = format!("{}:{id}", text(&s["id"]));
+            if out.iter().all(|x| x.key != key) {
+                let unlocked = if got { unlocked_at(a["date"].as_str()) } else { 0 };
+                out.push(Achievement { key, name, description: text(&a["description"]), unlocked, ..Default::default() });
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn add_offers(games: &mut [Owned], v: &Value) {
@@ -522,7 +687,7 @@ mod tests {
     #[test]
     fn reads_the_lists() {
         let (mut games, mut left_out) = (Vec::new(), BTreeMap::new());
-        assert_eq!(parse_owned(&page(), &mut games, &mut left_out).unwrap(), json!("100"));
+        parse_owned(&page(), &mut games, &mut left_out).unwrap();
         let got: Vec<_> = games.iter().map(|g| (g.id.as_str(), g.name.as_str(), g.subscription)).collect();
         assert_eq!(got, [("OFB-EAST:1", "One", false), ("4", "Play", true), ("5", "Both", false), ("6", "Unknown", false)]);
         assert_eq!(left_out, BTreeMap::from([("repeated", 1), ("trial", 1), ("not a game", 1), ("no id or name", 2)]));
@@ -535,6 +700,55 @@ mod tests {
         let t = |s: Value| json!({"me": {"recentGames": {"items": [{"gameSlug": "a", "totalPlayTimeSeconds": s}]}}});
         assert_eq!((parse_playtime(&t(json!(7200)), "a"), parse_playtime(&t(json!(7200)), "b")), (Some(120), None));
         assert_eq!((parse_playtime(&t(Value::Null), "a"), parse_playtime(&json!({"me": null}), "a")), (None, None));
+    }
+
+    #[test]
+    fn finds_addons() {
+        let game = |id: &str, slug: &str| Owned { id: id.into(), name: "One".into(), slug: slug.into(), ..Default::default() };
+        let games = [game("g1", "one"), game("g1-deluxe", "one"), game("g2", "")];
+        let item = |id: &str, kind: &str, base: Value, how: &str| {
+            json!({"originOfferId": id, "product": {"name": format!("{id}™"), "gameProductUser": {"ownershipMethods": [how]},
+                "baseItem": {"title": "One: Pack®", "gameType": kind, "baseGameSlug": base, "keyArt": null, "packArt": {"largestImage": {"path": "https://app-images.ea.com/a.jpg"}}}}})
+        };
+        let v = json!({"me": {"ownedGameProducts": {"next": null, "items": [
+            item("a", "EXPANSION_PACK", json!("one"), "PURCHASE"),
+            item("a", "EXPANSION_PACK", json!("one"), "PURCHASE"),
+            item("One", "BUNDLE_PACK", json!("one"), "PURCHASE"),
+            item("b", "CURRENCY", json!("one"), "PURCHASE"),
+            item("c", "MICRO_CONTENT", json!("one"), "VAULT"),
+            item("d", "MICRO_CONTENT", json!("other"), "PURCHASE"),
+            item("e", "MICRO_CONTENT", json!(""), "PURCHASE"),
+            json!({"originOfferId": "f", "product": null}),
+        ]}}});
+        let (mut out, mut left_out) = (ByGame::new(), BTreeMap::new());
+        parse_addons(&v, &games, &mut out, &mut left_out).unwrap();
+        let d = |id: &str, name: &str| Dlc { id: id.into(), name: name.into(), image: Some("https://app-images.ea.com/a.jpg?w=460".into()), url: None };
+        let both = vec![d("a", "a"), d("One", "One: Pack")];
+        assert_eq!(out, ByGame::from([("g1".into(), both.clone()), ("g1-deluxe".into(), both)]));
+        assert_eq!(left_out, BTreeMap::from([("currency", 1), ("subscription", 1), ("no owned game", 2), ("no id or name", 1)]));
+        assert!(parse_addons(&json!({"me": null}), &games, &mut out, &mut left_out).is_err());
+    }
+
+    #[test]
+    fn reads_achievements() {
+        let a = |id: Value, n: i64, date: Value| json!({"id": id, "name": "N", "description": null, "awardCount": n, "date": date});
+        let v = json!({"achievements": [
+            {"id": "base", "achievements": [a(json!("1"), 1, json!("2020-01-02T03:04:05.000Z")), a(json!("2"), 0, json!("2020-01-02T03:04:05Z"))]},
+            {"id": "dlc", "achievements": [a(json!(1), 2, Value::Null), a(json!(1), 2, Value::Null)]},
+            {"id": "null", "achievements": [{"id": "1", "name": null, "awardCount": null}]},
+            {"id": "empty", "achievements": null},
+        ]});
+        let list = parse_achievements(&v).unwrap();
+        let got: Vec<_> = list.iter().map(|a| (a.key.as_str(), a.unlocked)).collect();
+        assert_eq!(got, [("base:1", 1577934245), ("base:2", 0), ("dlc:1", 1), ("null:1", 0)]);
+        assert_eq!(stamp(&list), "2/4,1577934245");
+        assert_eq!(parse_achievements(&json!({"achievements": null})).unwrap(), []);
+        assert_eq!(parse_achievements(&json!({"achievements": []})).unwrap(), []);
+        // An odd answer only skips its game.
+        assert_eq!(trouble(&parse_achievements(&json!({})).unwrap_err()), Trouble::Game);
+        assert!(parse_achievements(&json!({"achievements": [{"id": "x", "achievements": [a(json!(""), 1, Value::Null)]}]})).is_err());
+        assert_eq!(trouble(&parse_answer(401, Value::Null).unwrap_err()), Trouble::Store);
+        assert_eq!(trouble(&parse_answer(200, json!({"data": {}, "errors": [1]})).unwrap_err()), Trouble::Game);
     }
 
     #[test]
@@ -567,7 +781,9 @@ mod tests {
     #[test]
     #[ignore = "network"]
     fn ea_knows_the_queries() {
-        let vars = [(PLAYER, json!({})), (OWNED, json!({"limit": 100, "next": null})), (PLAYTIME, json!({"slugs": ["dead-space"]}))];
+        let list = |types: [&str; 2]| (OWNED, json!({"type": types, "limit": 100, "next": null}));
+        let one = (ACHIEVEMENTS, json!({"id": "Origin.OFR.50.0000557", "psd": "1"}));
+        let vars = [(PLAYER, json!({})), list(GAMES), list(EXTRAS), (PLAYTIME, json!({"slugs": ["dead-space"]})), one];
         for (q, v) in vars {
             assert_eq!(post(None, q, v).unwrap().0, 401, "{q}");
         }

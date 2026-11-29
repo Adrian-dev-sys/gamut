@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-const STORES: [Store; 5] = [Store::Gog, Store::Epic, Store::Ubisoft, Store::Xbox, Store::PlayStation];
+const STORES: [Store; 6] = [Store::Gog, Store::Epic, Store::Ubisoft, Store::Ea, Store::Xbox, Store::PlayStation];
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Dlc {

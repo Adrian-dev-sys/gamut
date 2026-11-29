@@ -24,14 +24,14 @@ Long checkout paths break MSVC linking (LNK1104): set `CARGO_TARGET_DIR` to a sh
 - `docs/reshade.md` – automatic per-game ReShade install (download, API detection, existing-setup skip).
 - `docs/launching.md` – launch pipeline, exit detection, close/force-close, auto HDR, tray icon, start with Windows.
 - `docs/descriptions.md` – description images (AVIF via WIC, alpha) and Steam clips (Media Foundation playback).
-- `docs/achievements.md` – achievement cache, Steam, RetroAchievements and store (GOG, Xbox, PlayStation) fetching, refresh rules, Achievements tab.
+- `docs/achievements.md` – achievement cache, Steam, RetroAchievements and store (GOG, Xbox, PlayStation, EA App) fetching, refresh rules, Achievements tab.
 - `docs/statistics.md` – Statistics tab, play session logging (Gamut-timed + Steam scan deltas), Steam as playtime master.
 - `docs/grid.md` – grid sort order, list mode, keyboard cursor, multi-select, bulk actions, controller, big screen.
 - `docs/backups.md` – backups: DB snapshot zip + settings, art mirror, rotation, schedule, staged restore on restart; data folder storage and clearing.
 - `docs/themes.md` – theme.toml: palette, corner radius, spacing, text size, fonts, hot reload.
 - `docs/security.md` – API key encryption (DPAPI), download checks, link/launch trust.
 - `docs/stores.md` – store imports (GOG, Epic, Ubisoft Connect, EA App, Xbox, PlayStation, …): links table, matching/review, install button, sync, per-store notes.
-- `docs/dlc.md` – DLC tab: owned DLC from Steam's, GOG Galaxy's, Epic's, Ubisoft Connect's, Xbox's and PlayStation's data.
+- `docs/dlc.md` – DLC tab: owned DLC from Steam's, GOG Galaxy's, Epic's, Ubisoft Connect's, the EA App's, Xbox's and PlayStation's data.
 - `docs/collections.md` – Collections tab: hand-filled and dynamic (filter) collections, storage, tiles.
 - `docs/scanners.md` – folder scanners: finding game folders/collections, main exe guess, name cleanup, review and import.
 - `docs/game-details.md` – sorting name, user score, notes, links, extra actions, before/after scripts, install size, icon, save folder (PCGamingWiki), HowLongToBeat, Playnite extras, uninstall.

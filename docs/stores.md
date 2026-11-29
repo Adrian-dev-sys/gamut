@@ -63,8 +63,8 @@ First import goes through the review dialog (Settings → Stores → Import game
 - Play and Install: `origin2://game/launch/?offerIds=<contentId>` for both, as in Playnite (the EA App offers to install); Play is timed by watching the install folder. Without a content id: `origin2://library/open`. Uninstall: the Windows uninstaller for the folder, if there is one.
 - Playtime: `recentGames` by `gameSlug`, one game at a time as Playnite does. Editions share a slug, so they get the same time. If it fails, only the times are missing.
 - The Steam rule (`steam_first`) is Ubisoft's only.
-- Not built yet: DLC (`ownedGameProducts` also takes `DIGITAL_EXTRA_CONTENT` and `PACKAGED_EXTRA_CONTENT`) and achievements (`achievements(offerId, playerPsd, …)`, no icons; see PlayniteAchievements). EA accepts the queries; the answers haven't been seen.
-- Tested: the queries' shape, `legacyOffers`, EA's answer without cookies, and matching (by Playnite's ids, including "Origin" rows) with a made-up list against a copied library. Installs only with made-up data. The sign-in and everything after it, Play, Install and Uninstall haven't been tried.
+- DLC: see `docs/dlc.md`. Achievements: see `docs/achievements.md`.
+- Tested: the queries' shape, `legacyOffers`, EA's answer without cookies, and matching (by Playnite's ids, including "Origin" rows) with a made-up list against a copied library. Installs only with made-up data. Sign-in, import and playtime worked with a real account. Play, Install and Uninstall haven't been tried.
 
 ## Xbox / Microsoft Store (`stores/xbox.rs`)
 - Installed games (found without an account): packages under `HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages` (`PackageRootFolder`) that have a `MicrosoftGame.config`. Older UWP games without that file are found only if the account's cached list has them. The highest version of a package wins.
@@ -101,4 +101,4 @@ First import goes through the review dialog (Settings → Stores → Import game
 - Tested: Sony's refusal of a made-up NPSSO (`refuses_a_made_up_npsso`), the errors without a token, and matching against a copied library. The sign-in and import worked with a real account; PlayStation Plus detection hasn't been confirmed.
 
 ## Achievements
-- GOG, Xbox and PlayStation: see `docs/achievements.md`.
+- GOG, Xbox, PlayStation and the EA App: see `docs/achievements.md`.

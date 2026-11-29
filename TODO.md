@@ -17,7 +17,7 @@
 - [ ] **Emulator auto-scanners** – point at ROM folders, detect the system (RetroArch, Dolphin, PCSX2, RPCS3, Ryujinx/yuzu forks, Cemu, DuckStation, PPSSPP…), create entries with the right launch command, then fetch metadata and covers per platform
 - [x] Ubisoft Connect (owned and installed games from its files, DLC)
 - [x] EA App: owned games and playtime from the account (sign-in window), installed games
-- [ ] EA App: DLC and achievements
+- [x] EA App: DLC and achievements
 - [ ] Battle.net
 
 ## Library & UI

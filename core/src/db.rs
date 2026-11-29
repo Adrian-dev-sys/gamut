@@ -889,7 +889,7 @@ impl Library {
              WHERE (?1 AND g.source = 'steam' AND (g.playtime_min > 0 OR g.last_played > 0)
                     AND (s.game_id IS NULL OR g.last_played > s.fetched))
                 OR (?2 AND g.source = 'custom' AND g.platform IS NOT NULL AND (g.ra_id IS NULL AND NOT EXISTS
-                        (SELECT 1 FROM store_links l WHERE l.game_id = g.id AND l.store IN ('GOG', 'Xbox', 'PlayStation'))
+                        (SELECT 1 FROM store_links l WHERE l.game_id = g.id AND l.store IN ('GOG', 'Xbox', 'PlayStation', 'EA App'))
                     OR (g.ra_id > 0 AND (g.playtime_min > 0 OR g.last_played > 0)
                         AND (s.game_id IS NULL OR g.last_played > s.fetched))))
              ORDER BY g.ra_id IS NOT NULL, g.last_played DESC LIMIT 1"
@@ -903,7 +903,7 @@ impl Library {
         let mut st = self.conn.prepare_cached(
             "SELECT g.id, l.store, l.store_id, s.stamp FROM store_links l JOIN games g ON g.id = l.game_id
              LEFT JOIN achievement_state s ON s.game_id = g.id
-             WHERE l.store IN ('GOG', 'Xbox', 'PlayStation') AND g.source = 'custom' AND COALESCE(g.ra_id, 0) <= 0
+             WHERE l.store IN ('GOG', 'Xbox', 'PlayStation', 'EA App') AND g.source = 'custom' AND COALESCE(g.ra_id, 0) <= 0
                 AND (?1 IS NULL OR g.id = ?1)
              ORDER BY g.id, l.store = COALESCE(g.store, '') DESC, l.store, l.store_id",
         )?;

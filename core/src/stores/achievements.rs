@@ -1,6 +1,6 @@
-//! Achievements and trophies of store games: GOG (Galaxy's database), Xbox and PlayStation (the account).
+//! Achievements and trophies of store games: GOG (Galaxy's database), Xbox, PlayStation and EA (the account).
 //! Docs: docs/achievements.md.
-use super::{gog, playstation, xbox_account, Store};
+use super::{ea, gog, playstation, xbox_account, Store};
 use crate::achievements::Fetched;
 use anyhow::{bail, Result};
 use std::collections::HashMap;
@@ -28,6 +28,7 @@ pub enum Reader {
     Gog(HashMap<String, gog::GameAchievements>),
     Xbox(xbox_account::Achievements),
     PlayStation(playstation::Trophies),
+    Ea(ea::Achievements),
 }
 
 impl Reader {
@@ -36,7 +37,8 @@ impl Reader {
             Store::Gog => Reader::Gog(gog::achievements()?),
             Store::Xbox => Reader::Xbox(xbox_account::Achievements::open(data)?),
             Store::PlayStation => Reader::PlayStation(playstation::Trophies::open(data)?),
-            Store::Epic | Store::Ubisoft | Store::Ea => bail!("{} achievements aren't supported", store.name()),
+            Store::Ea => Reader::Ea(ea::Achievements::open(data)?),
+            Store::Epic | Store::Ubisoft => bail!("{} achievements aren't supported", store.name()),
         })
     }
 
@@ -46,6 +48,7 @@ impl Reader {
             Reader::Gog(m) => Ok(ids.iter().filter_map(|id| Some((id.clone(), m.get(id)?.stamp()?))).collect()),
             Reader::Xbox(x) => Ok(ids.iter().filter_map(|id| Some((id.clone(), x.stamp(id)?))).collect()),
             Reader::PlayStation(p) => p.stamps(ids),
+            Reader::Ea(e) => e.stamps(ids),
         }
     }
 
@@ -58,6 +61,7 @@ impl Reader {
             },
             Reader::Xbox(x) => x.fetch(id),
             Reader::PlayStation(p) => p.fetch(id),
+            Reader::Ea(e) => e.fetch(id),
         }
     }
 }
