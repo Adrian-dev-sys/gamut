@@ -34,7 +34,7 @@ Hidden games don't count.
 ## Counting
 - Display only; the library isn't changed. `genre()` joins names that Steam and IGDB write differently; a genre counts once per game.
 - Platform is the first one listed; Steam games without one count as PC (Windows). Stores come from `health::store`.
-- Best rated (`best_unplayed`): no playtime, a status of none / Not Played / Plan to Play, and both scores (one alone is often a
+- Best rated (`best_unplayed`): no playtime, a status (`Game::status()`) of none / Not Played / Plan to Play, and both scores (one alone is often a
   few votes). Titles played on another platform are left out and copies shown once, both by `loose_key`.
 - Left out: developers (several names for the same one), user scores and HowLongToBeat totals (few games have them), and what the
   Achievements tab shows.

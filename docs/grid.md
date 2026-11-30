@@ -37,14 +37,27 @@
   D-pad/left stick repeat after 380 ms, every 95 ms. `GamutApp::handle_pad` ignores input while Gamut's
   window isn't focused (a game is in front). A = open/Play, B = back/clear, X = favorite, Y = search,
   Start/Options/Create = game menu (`game_menu_window`, the right-click menu as a dialog), LB/RB = top tabs
-  (filter tabs in big screen), LT/RT = page, View/PS = big screen.
+  (quick filters and then the pages in big screen), LT/RT = page, R3 = big screen's filters, View/PS = big
+  screen. L3 does nothing: it's easy to press while moving.
 - Dialogs with controller: `raw_input_hook` sends Tab/Shift+Tab for the D-pad (text fields keep arrows),
   Enter for A, Escape for B (B also closes the simple confirm dialogs). A dialog opened from the controller
   gets a Tab so its first widget is focused; ✕ buttons aren't focusable. One focus move per frame; extra
   input waits in `pad_later`.
-- Big screen (`toggle_big`, F11, top-bar button, View): full screen, zoom ×1.35, filter tabs instead of the
-  normal bar, a button-hint footer, cursor always placed. Leaving restores zoom and windowed mode;
-  `track_window` pauses meanwhile so the saved placement isn't overwritten.
+- Big screen (`toggle_big`, F11, top-bar button, View; `ui/big.rs`): full screen, zoom ×1.35, its own bar, a
+  button-hint footer, cursor always placed. The bar's tabs are `BIG_TABS` (quick filters), Collections,
+  Achievements, Statistics and Screenshots; the library adds a row with the search, Filters (lit and clearable),
+  sort, "x of y games" and Random game. With no games shown, A clears the search and filters. Grid only, and no
+  Save as collection. Leaving restores zoom and windowed mode; `track_window` pauses meanwhile so the saved
+  placement isn't overwritten.
+- Filters and sort popup (`FilterPop`, R3 or the bar's buttons): Store, Platform, Tag, Status and Sort by.
+  Left/right or LB/RB changes section, A picks (again to turn off), X clears the filters, B/R3 closes. It edits
+  the same filters as the Filters panel. `handle_pad` gives it the controller first, like `search_pop`.
+- Achievements, Statistics and Screenshots with controller (`ui/pages.rs`, in and out of big screen): the D-pad
+  moves egui's focus, as in the details popup. The first move focuses an invisible anchor at the top middle and
+  sends Down, so it lands on what's on screen; after a game or screenshot closes, it goes back to the last item.
+  `PageFocus::after` outlines the focused item and scrolls to it (egui doesn't). Right stick and LT/RT scroll.
+  Text fields keep the arrows, so there the D-pad sends Tab; B closes an open dropdown first.
+- Screenshot viewer with controller: left/right or LB/RB browses, B closes; A does nothing, so it can't delete.
 - Details popup with controller: `raw_input_hook` turns D-pad/A into arrow/Enter key events while it's open,
   so egui's own focus moves between its buttons/tabs and Enter clicks the focused one. Opening a game from the
   controller or keyboard focuses Play (`focus_play`); the focused widget gets a white border (`kb_focus`).

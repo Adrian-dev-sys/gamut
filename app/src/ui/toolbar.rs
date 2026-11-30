@@ -31,12 +31,12 @@ const RANDOM: usize = 4;
 const PANEL_W: f32 = 490.0;
 
 /// One searchable dropdown in the Filters panel.
-struct Facet<'a> {
-    label: &'static str,
-    all: &'static str,
-    picked: &'a mut String,
-    query: &'a mut String,
-    items: &'a [(String, usize)],
+pub(super) struct Facet<'a> {
+    pub(super) label: &'static str,
+    pub(super) all: &'static str,
+    pub(super) picked: &'a mut String,
+    pub(super) query: &'a mut String,
+    pub(super) items: &'a [(String, usize)],
 }
 
 /// The library's part of the bar.
@@ -244,7 +244,7 @@ fn lit() -> (Color32, Stroke) {
 }
 
 /// Draws a button as switched on.
-fn lit_ui<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub(super) fn lit_ui<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let style = ui.style().clone();
     let (fill, stroke) = lit();
     let w = &mut ui.visuals_mut().widgets;
@@ -302,7 +302,7 @@ fn controls_ui(ui: &mut Ui, c: &mut Controls, f: Fit, asks: &mut Vec<Ask>) {
     }
 }
 
-fn x_rect(r: Rect) -> Rect {
+pub(super) fn x_rect(r: Rect) -> Rect {
     Rect::from_center_size(r.right_center() - vec2(14.0, 0.0), vec2(20.0, 20.0))
 }
 
@@ -443,7 +443,7 @@ fn games_text(n: usize) -> String {
 }
 
 /// "128 of 2,950 games", or just the number when nothing is narrowed down or it isn't out of `all`.
-fn count_text(shown: usize, all: usize, narrowed: bool) -> String {
+pub(super) fn count_text(shown: usize, all: usize, narrowed: bool) -> String {
     if narrowed && shown < all { format!("{} of {}", num(shown as i64), games_text(all)) } else { games_text(shown) }
 }
 
@@ -523,7 +523,7 @@ impl GamutApp {
         }
     }
 
-    fn open_tab(&mut self, i: usize, now: f64) {
+    pub(super) fn open_tab(&mut self, i: usize, now: f64) {
         if i < 2 {
             self.collection = None;
         }
@@ -555,17 +555,23 @@ impl GamutApp {
         }
     }
 
+    /// Clears the search and filters.
+    pub(super) fn show_all(&mut self) {
+        self.search.clear();
+        self.filter = Filter::All;
+        self.facets().into_iter().for_each(String::clear);
+    }
+
     /// Fills the library's place while no game is shown.
     pub(super) fn no_games(&mut self, ui: &mut Ui) {
         let (text, button) = empty_text(!self.games.is_empty(), self.collection.is_some(), !self.search.trim().is_empty(), self.filtered());
         ui.vertical_centered(|ui| {
             ui.add_space((ui.available_height() / 2.0 - 40.0).max(0.0));
             ui.label(theme::note(text));
-            // Big screen has its own filter tabs.
-            if button.filter(|_| self.big.is_none()).is_some_and(|b| ui.button(b).clicked()) {
-                self.search.clear();
-                self.filter = Filter::All;
-                self.facets().into_iter().for_each(String::clear);
+            // In big screen, A does it too (see handle_pad).
+            let label = button.map(|b| if self.big.is_some() { format!("{b}  (A)") } else { b.into() });
+            if label.is_some_and(|b| ui.button(b).clicked()) {
+                self.show_all();
             }
         });
     }

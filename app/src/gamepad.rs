@@ -25,6 +25,8 @@ pub enum Pad {
     Menu,
     /// North (Y / Triangle).
     Search,
+    /// Right stick pressed (R3): big screen's filters and sort.
+    Filters,
     /// Right stick held up (-1) / down (1), repeated while held.
     Scroll(i8),
     /// PS/Guide or Create/View held + R1/RB (Steam's chord): screenshot, even while a game has focus.
@@ -57,14 +59,14 @@ pub fn start(ctx: egui::Context) -> Receiver<Pad> {
 /// Pressed buttons that map to actions, plus the direction a pad is pushing.
 #[derive(Default, Clone, Copy, PartialEq, Debug)]
 struct PadState {
-    buttons: [bool; 11],
+    buttons: [bool; 12],
     dir: Option<Nav>,
     /// Right stick vertical: -1 up, 1 down.
     scroll: i8,
 }
 
 /// Order of `PadState::buttons`.
-const ACTIONS: [Pad; 11] = [
+const ACTIONS: [Pad; 12] = [
     Pad::Confirm,
     Pad::Back,
     Pad::Favorite,
@@ -76,6 +78,7 @@ const ACTIONS: [Pad; 11] = [
     Pad::BigScreen,
     Pad::Menu,
     Pad::Search,
+    Pad::Filters,
 ];
 
 /// One device's last state and when its held direction repeats next.
@@ -267,6 +270,7 @@ fn gilrs_action(b: Button) -> Option<Pad> {
         Button::RightTrigger2 => Pad::Nav(Nav::PageDown),
         Button::Select | Button::Mode => Pad::BigScreen,
         Button::Start => Pad::Menu,
+        Button::RightThumb => Pad::Filters,
         _ => return None,
     })
 }
@@ -359,6 +363,7 @@ fn parse(r: &[u8], dualsense: bool) -> Option<PadState> {
         ps & 0x01 != 0,       // PS
         shoulder & 0x20 != 0, // Options
         face & 0x80 != 0,     // Triangle
+        shoulder & 0x80 != 0, // R3
     ];
     Some(PadState { buttons, dir, scroll })
 }
@@ -377,6 +382,22 @@ mod tests {
         let s = parse(&r, true).unwrap();
         assert_eq!(s.dir, Some(Nav::Up));
         assert!(s.buttons[0] && s.buttons[4] && !s.buttons[1]);
+    }
+
+    #[test]
+    fn r3_opens_the_filters() {
+        let (mut usb, mut short) = ([0u8; 64], [0u8; 10]);
+        (usb[0], usb[9]) = (0x01, 0x80);
+        (short[0], short[6]) = (0x01, 0x80);
+        for s in [parse(&usb, true).unwrap(), parse(&short, false).unwrap()] {
+            let mut out = Vec::new();
+            Src::default().update(PadState { buttons: s.buttons, ..Default::default() }, Instant::now(), &mut out);
+            assert_eq!(out, [Pad::Filters]);
+        }
+        // L3 is easy to press by accident while moving.
+        usb[9] = 0x40;
+        assert!(!parse(&usb, true).unwrap().buttons.contains(&true));
+        assert_eq!(gilrs_action(Button::RightThumb), Some(Pad::Filters));
     }
 
     #[test]

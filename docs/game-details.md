@@ -3,7 +3,7 @@
 Columns on `games` (added in `db.rs` `ADDED_COLS`): `sort_name`, `user_score`, `notes`, `links` (JSON `[Link]`), `actions` (JSON `[PlayAction]`), `script_before`, `script_after`, `install_size` (bytes), `save_dir`, `display` (JSON `display::DisplayMode`). Icons are files at `Paths::icon(id)` (`icons/<id>.img`), no column.
 
 ## Boxes under Play
-- `theme::tile` boxes (`details::tiles`) are painted at their exact size, so the row wraps. A dot colors Status, Completion (`theme::completion_color`; always shown, "Not set" without a status) and HDR. Completion's box is also tinted in its dot's color, unless that's gray.
+- `theme::tile` boxes (`details::tiles`) are painted at their exact size, so the row wraps. A dot colors Status, Completion (`theme::completion_color`; always shown: `Game::status()`, so "Played" for a played game without a status, else "Not set") and HDR. Completion's box is also tinted in its dot's color, unless that's gray.
 - "HDR on launch" is `auto_hdr`, shown for games that can be started here. "No" means Gamut leaves Windows HDR alone, not that the game has no HDR.
 
 ## Colors

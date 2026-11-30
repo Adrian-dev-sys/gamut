@@ -18,9 +18,11 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
 mod backups;
+mod big;
 mod collections;
 pub(crate) mod details;
 mod list;
+mod pages;
 mod storage;
 mod stores;
 mod toolbar;
@@ -104,6 +106,15 @@ impl Shown {
     fn replaces(&self, last: &mut Option<Shown>) -> bool {
         last.as_ref() != Some(self) && last.replace(self.clone()).is_some()
     }
+}
+
+/// Takes egui's focus off anything but a text field; true if it did.
+fn drop_focus(ctx: &egui::Context) -> bool {
+    let id = ctx.memory(|m| m.focused()).filter(|id| egui::text_edit::TextEditState::load(ctx, *id).is_none());
+    if let Some(id) = id {
+        ctx.memory_mut(|m| m.surrender_focus(id));
+    }
+    id.is_some()
 }
 
 fn random() -> u64 {
@@ -285,6 +296,10 @@ pub struct GamutApp {
     detail_seen: Option<i64>,
     detail_fresh: bool,
     search_pop: Option<crate::search_pop::SearchPop>,
+    filter_pop: Option<big::FilterPop>,
+    page_focus: pages::PageFocus,
+    /// The tab drawn last frame.
+    tab_seen: usize,
     /// Big screen mode: the zoom factor to restore when leaving it.
     big: Option<f32>,
     thumbs: ThumbCache,
@@ -460,6 +475,9 @@ impl GamutApp {
             detail_seen: None,
             detail_fresh: false,
             search_pop: None,
+            filter_pop: None,
+            page_focus: Default::default(),
+            tab_seen: 0,
             big: None,
             workers,
             hero: None,
@@ -863,6 +881,7 @@ impl GamutApp {
     fn toggle_big(&mut self, ctx: &egui::Context) {
         match self.big.take() {
             Some(zoom) => {
+                self.filter_pop = None;
                 ctx.set_zoom_factor(zoom);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
             }
@@ -870,54 +889,12 @@ impl GamutApp {
                 self.big = Some(ctx.zoom_factor());
                 ctx.set_zoom_factor(ctx.zoom_factor() * 1.35);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
-                (self.ach_tab, self.stats_tab, self.shots_tab) = (None, None, false);
                 if self.filter == Filter::Hidden {
                     self.filter = Filter::All;
                 }
                 self.kb_focus = true;
             }
         }
-    }
-
-    /// Big screen top bar: filter tabs and the way out.
-    fn big_bar(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            theme::logo(ui);
-            ui.add_space(24.0);
-            let in_coll = self.coll_tab || self.collection.is_some();
-            for (f, label) in BIG_TABS {
-                if ui.selectable_label(self.filter == f && !in_coll, RichText::new(label).size(17.0)).clicked() {
-                    self.filter = f;
-                    (self.coll_tab, self.collection) = (false, None);
-                }
-                ui.add_space(4.0);
-            }
-            if ui.selectable_label(in_coll, RichText::new("Collections").size(17.0)).clicked() {
-                (self.coll_tab, self.collection) = (true, None);
-            }
-            if let Some(c) = self.collection.and_then(|id| self.collections.iter().find(|c| c.id == id)) {
-                ui.label(RichText::new(format!("›  {}", c.name)).size(17.0).color(Color32::WHITE));
-            }
-            ui.add_space(16.0);
-            let label = if self.search.is_empty() { "Search  (Y)".to_string() } else { format!("Search: {}", self.search) };
-            if ui.button(RichText::new(label).size(15.0)).clicked() {
-                self.search_pop = Some(crate::search_pop::SearchPop::new());
-            }
-            if !self.search.is_empty() && ui.button(RichText::new("Clear").size(15.0)).clicked() {
-                self.search.clear();
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button(RichText::new("Exit big screen").size(15.0)).clicked() {
-                    let ctx = ui.ctx().clone();
-                    self.toggle_big(&ctx);
-                }
-                if ui.add_enabled(!self.view.is_empty(), egui::Button::new(RichText::new("Random game").size(15.0))).clicked() {
-                    let ctx = ui.ctx().clone();
-                    self.random_game(&ctx);
-                }
-                ui.label(RichText::new(format!("{} games", self.view.len())).color(TEXT_DIM()).size(15.0));
-            });
-        });
     }
 
     /// Controller buttons; ignored while Gamut isn't the focused window (e.g. a game is being played).
@@ -938,10 +915,33 @@ impl GamutApp {
             }
             return;
         }
+        if let Some(mut pop) = self.filter_pop.take() {
+            let (mut open, mut leave) = (true, false);
+            for p in events {
+                match p {
+                    Pad::BigScreen => leave = true,
+                    p => open &= !pop.pad(p, &mut self.choices()),
+                }
+                if leave || !open {
+                    break;
+                }
+            }
+            if leave {
+                self.toggle_big(ctx);
+            } else if open {
+                self.filter_pop = Some(pop);
+            }
+            return;
+        }
         for p in events {
             let grid = self.ach_tab.is_none() && self.stats_tab.is_none() && !self.shots_tab && !self.coll_tab;
             match p {
                 Pad::BigScreen => self.toggle_big(ctx),
+                Pad::Filters if self.big.is_some() && grid && !self.popup() && !self.any_dialog() => {
+                    self.open_filters(0);
+                    return;
+                }
+                Pad::Filters => {}
                 // In dialogs the D-pad/A drive egui focus (raw_input_hook); B cancels simple ones.
                 Pad::Back if self.any_dialog() => {
                     (self.confirm_play, self.game_menu, self.confirm_stop, self.confirm_hooks) = (None, None, None, None);
@@ -963,6 +963,9 @@ impl GamutApp {
                 Pad::Nav(Nav::PageUp) if self.popup() => self.scroll_details(-420.0),
                 Pad::Nav(Nav::PageDown) if self.popup() => self.scroll_details(420.0),
                 Pad::Scroll(d) if self.selected.is_some() => self.scroll_details(d as f32 * 60.0),
+                Pad::Scroll(d) if self.page() => self.page_focus.scroll += d as f32 * 60.0,
+                Pad::Nav(Nav::PageUp) if self.page() => self.page_focus.scroll -= 420.0,
+                Pad::Nav(Nav::PageDown) if self.page() => self.page_focus.scroll += 420.0,
                 Pad::Scroll(_) | Pad::Screenshot => {}
                 Pad::Nav(_) => {}
                 Pad::Search if !self.popup() => {
@@ -981,6 +984,7 @@ impl GamutApp {
                 },
                 Pad::Confirm => match self.selected {
                     Some(id) => actions.push(Action::Play(id)),
+                    None if grid && self.big.is_some() && self.view.is_empty() => self.show_all(),
                     None if grid => match self.cursor.filter(|_| self.kb_focus) {
                         Some(id) => {
                             self.selected = Some(id);
@@ -999,15 +1003,8 @@ impl GamutApp {
                 }
                 // Big screen: filter tabs. Otherwise the top tabs (Library, Achievements, Statistics).
                 Pad::PrevTab | Pad::NextTab if !self.popup() && self.big.is_some() => {
-                    // The filter tabs, then Collections.
-                    let n = BIG_TABS.len() as isize + 1;
-                    let i = if self.coll_tab || self.collection.is_some() { n - 1 } else { BIG_TABS.iter().position(|(f, _)| *f == self.filter).unwrap_or(0) as isize };
-                    let d = if matches!(p, Pad::NextTab) { 1 } else { -1 };
-                    let to = (i + d).rem_euclid(n) as usize;
-                    (self.coll_tab, self.collection) = (to == BIG_TABS.len(), None);
-                    if let Some((f, _)) = BIG_TABS.get(to) {
-                        self.filter = *f;
-                    }
+                    let d = if matches!(p, Pad::NextTab) { 1 } else { big::TABS - 1 };
+                    self.open_big_tab((self.big_tab() + d) % big::TABS, ctx.input(|i| i.time));
                     self.cursor = None;
                     self.scroll_to = Some(0.0);
                 }
@@ -1029,6 +1026,12 @@ impl GamutApp {
             }
             self.kb_focus = true;
         }
+    }
+
+    /// Achievements, Statistics or Screenshots, with nothing over it.
+    fn page(&self) -> bool {
+        let shown = self.ach_tab.is_some() || self.stats_tab.is_some() || self.shots_tab;
+        shown && self.selected.is_none() && !self.any_dialog()
     }
 
     /// B / Esc-like step back: closes the game, clears the selection, leaves a collection or a tab.
@@ -1096,6 +1099,7 @@ impl GamutApp {
             || self.picker.is_some()
             || self.ra_pick.is_some()
             || self.search_pop.is_some()
+            || self.filter_pop.is_some()
             || self.confirm_play.is_some()
             || self.confirm_hooks.is_some()
             || self.game_menu.is_some()
@@ -2797,24 +2801,6 @@ fn context_menu(ui: &mut Ui, g: &Game, colls: &[Collection], actions: &mut Vec<A
     }
 }
 
-/// Big screen footer: what the controller buttons do.
-fn big_hints(ui: &mut Ui) {
-    ui.horizontal(|ui| {
-        for (k, v) in [("A", "Open / Play"), ("B", "Back"), ("X", "Favorite"), ("Y", "Search"), ("Start", "Menu"), ("LB/RB", "Filter"), ("LT/RT", "Page"), ("View / PS", "Exit big screen")] {
-            egui::Frame::new()
-                .fill(CARD_HI())
-                .corner_radius(CornerRadius::same(4))
-                .inner_margin(egui::Margin::symmetric(7, 2))
-                .show(ui, |ui| ui.label(RichText::new(k).strong().size(14.0)));
-            ui.label(RichText::new(v).color(TEXT_DIM()).size(14.0));
-            ui.add_space(14.0);
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(RichText::new("Keyboard: arrows, Enter, Esc, F11").color(TEXT_DIM()).size(13.0));
-        });
-    });
-}
-
 /// Right-click menu on a multi-selection.
 fn bulk_menu(ui: &mut Ui, n: usize, colls: &[Collection], active: Option<&Collection>, actions: &mut Vec<Action>) {
     ui.label(RichText::new(format!("{n} selected")).color(TEXT_DIM()));
@@ -3195,7 +3181,10 @@ impl eframe::App for GamutApp {
     /// keys so egui moves focus between its buttons and presses the focused one.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         use crate::gamepad::Pad;
-        let dialog = self.any_dialog() && self.search_pop.is_none();
+        // These take the controller directly.
+        let own_input = self.search_pop.is_some() || self.filter_pop.is_some() || self.shots.viewer.is_some();
+        let dialog = self.any_dialog() && !own_input;
+        let page = self.page();
         let details = self.popup() && !self.any_dialog();
         let focused = ctx.memory(|m| m.focused());
         let mut has_focus = focused.is_some();
@@ -3204,9 +3193,12 @@ impl eframe::App for GamutApp {
         if let Some((from, d)) = self.nav_probe.take() {
             if details && focused == Some(from) {
                 self.scroll_details(d);
+            } else if page && focused == Some(from) {
+                self.page_focus.scroll += d;
+                ctx.request_repaint();
             }
         }
-        if self.osk.is_some() && (text_field.is_none() || self.search_pop.is_some()) {
+        if self.osk.is_some() && (text_field.is_none() || own_input) {
             self.osk = None;
         }
         if let Some(osk) = self.osk.as_mut() {
@@ -3258,6 +3250,11 @@ impl eframe::App for GamutApp {
             has_focus = true;
         }
         self.was_dialog = dialog;
+        if page && self.page_focus.step(ctx) {
+            push(raw, Key::ArrowDown, false);
+            return;
+        }
+        let menu_open = page && egui::Popup::is_any_open(ctx);
         let mut events = std::mem::take(&mut self.pad_later);
         events.extend(self.pad.try_iter());
         let mut moved = false;
@@ -3266,13 +3263,36 @@ impl eframe::App for GamutApp {
                 continue;
             }
             // egui applies one focus move per frame; the rest wait for the next one.
-            if moved && matches!(p, Pad::Nav(_) | Pad::Confirm) && (dialog || details) {
+            if moved && matches!(p, Pad::Nav(_) | Pad::Confirm) && (dialog || details || page) {
                 self.pad_later.extend_from_slice(&events[i..]);
                 ctx.request_repaint();
                 break;
             }
+            if self.shots.viewer.is_some() {
+                let key = match p {
+                    Pad::Nav(Nav::Left) | Pad::PrevTab => Some(Key::ArrowLeft),
+                    Pad::Nav(Nav::Right) | Pad::NextTab => Some(Key::ArrowRight),
+                    Pad::Back => Some(Key::Escape),
+                    Pad::BigScreen => {
+                        self.pad_buf.push(p);
+                        None
+                    }
+                    _ => None,
+                };
+                // Nothing under it keeps focus, or the arrows would move that too.
+                if let Some(id) = focused {
+                    ctx.memory_mut(|m| m.surrender_focus(id));
+                }
+                if let Some(key) = key {
+                    push(raw, key, false);
+                }
+                continue;
+            }
+            // Text fields keep the arrows, and an open dropdown needs Esc before B leaves the page.
+            let field = text_field.is_some() && page;
             // Dialogs are mostly forms whose text fields keep the arrows, so the D-pad steps with Tab.
-            let key = match (p, dialog) {
+            let key = match (p, dialog || field) {
+                (Pad::Back, _) if menu_open => Some((Key::Escape, false)),
                 (Pad::Nav(Nav::Up | Nav::Left), true) => Some((Key::Tab, true)),
                 (Pad::Nav(Nav::Down | Nav::Right), true) => Some((Key::Tab, false)),
                 (Pad::Nav(Nav::Up), false) => Some((Key::ArrowUp, false)),
@@ -3281,17 +3301,24 @@ impl eframe::App for GamutApp {
                 (Pad::Nav(Nav::Right), false) => Some((Key::ArrowRight, false)),
                 (Pad::Confirm, _) if has_focus => Some((Key::Enter, false)),
                 (Pad::Confirm, true) => Some((Key::Tab, false)),
-                (Pad::Back, true) => Some((Key::Escape, false)),
+                (Pad::Back, true) if dialog => Some((Key::Escape, false)),
                 _ => None,
             };
             // A on a text field opens the on-screen keyboard instead.
-            if p == Pad::Confirm && text_field.is_some() && self.search_pop.is_none() {
+            if p == Pad::Confirm && text_field.is_some() && !own_input {
                 self.osk = Some(crate::osk::Osk::new());
                 self.pad_later.extend_from_slice(&events[i + 1..]);
                 ctx.request_repaint();
                 break;
             }
-            match key.filter(|_| dialog || details) {
+            match key.filter(|_| dialog || details || page) {
+                // The first move only picks where to start.
+                Some((k, _)) if page && !has_focus && k != Key::Escape => {
+                    self.page_focus.seek = true;
+                    self.kb_focus = true;
+                    moved = true;
+                    ctx.request_repaint();
+                }
                 // Details opened with the mouse: the first move lands on Play.
                 Some(_) if details && !has_focus => {
                     self.focus_play = true;
@@ -3299,9 +3326,9 @@ impl eframe::App for GamutApp {
                     moved = true;
                 }
                 Some((key, shift)) => {
-                    if details && matches!(key, Key::ArrowUp | Key::ArrowDown) {
+                    if (details || page) && matches!(key, Key::ArrowUp | Key::ArrowDown) {
                         if let Some(f) = focused {
-                            self.nav_probe = Some((f, if key == Key::ArrowUp { -160.0 } else { 160.0 }));
+                            self.nav_probe = Some((f, if key == Key::ArrowUp { -pages::STEP } else { pages::STEP }));
                             ctx.request_repaint();
                         }
                     }
@@ -3310,7 +3337,7 @@ impl eframe::App for GamutApp {
                     moved = matches!(p, Pad::Nav(_) | Pad::Confirm);
                     has_focus = true;
                     // B also reaches handle_pad, which closes the simple dialogs.
-                    if key == Key::Escape {
+                    if key == Key::Escape && !menu_open {
                         self.pad_buf.push(p);
                     }
                 }
@@ -3333,7 +3360,7 @@ impl eframe::App for GamutApp {
             Some(Err(e)) => self.toasts.error(format!("Restoring the backup failed: {e}")),
             None => {}
         }
-        if !self.coll_tab {
+        if !self.coll_tab && self.collection.is_none() {
             self.coll_seed = 0;
         }
         self.shots.begin_frame(&ctx);
@@ -3411,7 +3438,7 @@ impl eframe::App for GamutApp {
         theme::hgradient(ui.painter(), line, ACCENT().gamma_multiply(0.7), theme::ACCENT_2().gamma_multiply(0.15));
         egui::Panel::bottom("status")
             .frame(egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(18, 5)))
-            .show(ui, |ui| if self.big.is_some() { big_hints(ui) } else { self.status_bar(ui) });
+            .show(ui, |ui| if self.big.is_some() { big::hints(ui) } else { self.status_bar(ui) });
         // List mode with a game open: the list narrows to the left (like Playnite), details take the rest.
         let side_open = self.selected.filter(|_| self.side());
         if side_open.is_some() {
@@ -3428,6 +3455,20 @@ impl eframe::App for GamutApp {
                 // Switching tabs cross-fades the content in.
                 let tab = if self.ach_tab.is_some() { 1 } else if self.stats_tab.is_some() { 2 } else if self.shots_tab { 3 } else if self.coll_tab { 4 } else { 0 };
                 ui.multiply_opacity(theme::appear(&ctx, egui::Id::unique("tab_fade").with(tab), 0.18));
+                // Focus left on a button in the bar would keep the arrows from the next tab.
+                if self.tab_seen != tab {
+                    self.tab_seen = tab;
+                    self.page_focus = Default::default();
+                    drop_focus(&ctx);
+                }
+                let page = self.page();
+                if page {
+                    // A click takes over from the controller.
+                    if ctx.input(|i| i.pointer.any_pressed()) && drop_focus(&ctx) {
+                        self.kb_focus = self.big.is_some();
+                    }
+                    self.page_focus.before(ui);
+                }
                 let clicked = match (self.ach_tab.as_mut(), self.stats_tab.as_mut()) {
                     (Some(ov), _) => {
                         let busy = !self.workers.ach_busy.lock().unwrap().is_empty();
@@ -3461,9 +3502,13 @@ impl eframe::App for GamutApp {
                         None
                     }
                 };
+                if page && self.kb_focus {
+                    self.page_focus.after(&ctx);
+                }
                 if let Some(id) = clicked {
                     self.selected = Some(id);
                     self.opened_at = ui.input(|i| i.time);
+                    self.focus_play = ui.input(|i| i.key_pressed(Key::Enter));
                 }
             });
 
@@ -3558,6 +3603,7 @@ impl eframe::App for GamutApp {
                 self.close_search();
             }
         }
+        self.filter_window(&ctx);
         self.health_window(&ctx, &mut actions);
         self.editor_window(&ctx);
         self.settings_window(&ctx);
