@@ -128,22 +128,13 @@ const STUB: Duration = Duration::from_secs(150);
 /// Waits for the started program, then for a game it may have handed over to. Returns (minutes, start_unix).
 fn watch(mut child: Child, name: &str, dirs: &[PathBuf], s: &Session) -> Option<(i64, i64)> {
     let (t0, start_unix) = (Instant::now(), crate::now());
-    let mut full_secs = 0;
-    let mut status = child.try_wait();
-    while matches!(status, Ok(None)) && t0.elapsed() < QUICK {
-        std::thread::sleep(Duration::from_secs(1));
-        full_secs += crate::procs::is_fullscreen(child.id()) as u32;
-        status = child.try_wait();
-    }
-    if matches!(status, Ok(None)) {
-        status = child.wait().map(Some);
-    }
+    let status = child.wait();
     let mut played = t0.elapsed();
     // Cleared while `child` still holds its handle, so Windows can't have reused the id yet.
     *s.pid.lock().unwrap() = None;
     status.ok()?;
-    let appear = if dirs.is_empty() { Duration::ZERO } else { appear_wait(played, full_secs) };
-    log::info!("{name} exited after {} s (fullscreen for {full_secs} s, waiting up to {} s for another program)", played.as_secs(), appear.as_secs());
+    let appear = if dirs.is_empty() { Duration::ZERO } else { appear_wait(played) };
+    log::info!("{name} exited after {} s (waiting up to {} s for another program)", played.as_secs(), appear.as_secs());
     if played < STUB && !dirs.is_empty() {
         let running = || !crate::procs::under(dirs).is_empty();
         if follow(running, appear, Duration::from_secs(2), s) {
@@ -154,14 +145,9 @@ fn watch(mut child: Child, name: &str, dirs: &[PathBuf], s: &Session) -> Option<
     Some(((played.as_secs() as i64 + 30) / 60, start_unix))
 }
 
-/// How long to wait for another program after the started one exits. One that was fullscreen was the game;
-/// launchers, which can be slow to start theirs, stay in a window.
-fn appear_wait(played: Duration, full_secs: u32) -> Duration {
-    Duration::from_secs(match full_secs {
-        _ if played >= QUICK => 0,
-        10.. => 10,
-        _ => 180,
-    })
+/// How long to wait for another program after the started one exits. Launchers can be slow to start their game.
+fn appear_wait(played: Duration) -> Duration {
+    Duration::from_secs(if played < QUICK { 180 } else { 0 })
 }
 
 /// Waits up to `appear` for the game, then until it's gone. False if it never appeared; a stopped session ends both.
@@ -209,11 +195,10 @@ mod tests {
     const MS: Duration = Duration::from_millis(1);
 
     #[test]
-    fn waits_less_after_a_fullscreen_program() {
+    fn waits_only_after_a_quick_exit() {
         let s = Duration::from_secs;
-        assert_eq!(appear_wait(s(60), 45), s(10));
-        assert_eq!(appear_wait(s(60), 3), s(180));
-        assert_eq!(appear_wait(s(100), 0), s(0));
+        assert_eq!(appear_wait(s(60)), s(180));
+        assert_eq!(appear_wait(s(100)), s(0));
     }
 
     #[test]
