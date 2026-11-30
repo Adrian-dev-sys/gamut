@@ -16,7 +16,7 @@ Columns on `games` (added in `db.rs` `ADDED_COLS`): `sort_name`, `user_score`, `
 - Everything sits on `BG` (popup and list mode), in `theme::card`s. Achievements are `theme::item`s outside a card, unlocked ones lighter; DLC are lighter boxes inside one. Inside a card, use `well()` or `CARD_HI`: `CARD` wouldn't show.
 
 ## Edit game popup (`editor.rs`)
-- Also Add game. Same layers as the game page, but always in Gamut's own colors (`tint::brand`), not the cover's. The header (small cover, name, completion, scores as typed) and the Save bar stay in place; only the tab scrolls.
+- Also Add game. Same layers as the game page, but plain (see themes.md), not in the cover's colors; only the header (`tint::brand`) and the main buttons have a gradient. The header (small cover, name, completion, scores as typed) and the Save bar stay in place; only the tab scrolls.
 - Each group of fields is a `theme::card`. Draw text fields and dropdowns inside `field_ui` (`field`, `text`, `short`, `combo`). It isn't a `ui.scope`: those don't wrap, so fields would push the popup wider. Dropdowns are truncated for the same reason. Widths that depend on text go through `scaled`.
 - The header's cover is loaded by the popup itself: `small_thumbs` changes size with the page behind it.
 - `every_tab_fits` draws every tab at several window sizes; nothing may make the popup wider.

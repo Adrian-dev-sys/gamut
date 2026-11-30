@@ -366,13 +366,13 @@ impl Editor {
             .stroke(Stroke::new(1.0, theme::BORDER()))
             .corner_radius(12)
             .shadow(ctx.global_style().visuals.window_shadow);
-        theme::popup(ctx, egui::Id::unique("editor"), frame, Color32::TRANSPARENT, |ui| tint::brand(|| {
+        theme::popup(ctx, egui::Id::unique("editor"), frame, Color32::TRANSPARENT, |ui| {
             ui.set_min_size(size);
             ui.set_max_size(size);
             let all = Rect::from_min_size(ui.cursor().min, size);
             let (head, rest) = all.split_top_bottom_at_y(all.top() + HEADER);
             let (body, foot) = rest.split_top_bottom_at_y(rest.bottom() - FOOTER);
-            ui.scope_builder(UiBuilder::new().max_rect(head), |ui| self.header(ui, &mut open));
+            ui.scope_builder(UiBuilder::new().max_rect(head), |ui| tint::brand(|| self.header(ui, &mut open)));
             let tabs = Rect::from_min_max(body.min + vec2(PAD, 12.0), body.max - vec2(PAD, 0.0));
             let tabs = ui.scope_builder(UiBuilder::new().max_rect(tabs), |ui| self.tabs(ui)).response.rect;
             let body = body.with_min_y(tabs.bottom() + 12.0);
@@ -401,7 +401,7 @@ impl Editor {
                     out = EditorOutcome::Save;
                 }
             });
-        }));
+        });
         if !open {
             EditorOutcome::Cancel
         } else {
@@ -512,7 +512,7 @@ impl Editor {
     fn footer(&mut self, ui: &mut Ui, open: &mut bool) -> bool {
         let rect = ui.max_rect();
         let bottom = CornerRadius { nw: 0, ne: 0, sw: 11, se: 11 };
-        ui.painter().rect_filled(rect, bottom, tint::mix(theme::PANEL(), tint::BAR));
+        ui.painter().rect_filled(rect, bottom, theme::PANEL());
         ui.painter().hline(rect.x_range(), rect.top(), Stroke::new(1.0, theme::edge()));
         let inner = UiBuilder::new().max_rect(rect.shrink2(vec2(PAD, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center));
         ui.scope_builder(inner, |ui| {
@@ -1386,7 +1386,7 @@ fn chip(ui: &mut Ui, text: &str, id: egui::Id, on_card: bool) -> bool {
     let cut = galley.elided;
     let (h, x) = (24.0, 18.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(10.0 + galley.size().x + 6.0 + x + 3.0, h), egui::Sense::hover());
-    let (fill, edge) = if on_card { (tint::mix(CARD_HI(), tint::ITEM), theme::edge()) } else { (CARD(), CARD_HI()) };
+    let (fill, edge) = if on_card { (CARD_HI(), theme::edge()) } else { (CARD(), CARD_HI()) };
     ui.painter().rect(rect, CornerRadius::same(12), fill, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
     ui.painter().galley(egui::pos2(rect.left() + 10.0, rect.center().y - galley.size().y / 2.0), galley, TEXT());
     if cut {

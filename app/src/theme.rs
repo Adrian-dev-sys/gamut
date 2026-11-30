@@ -616,18 +616,13 @@ mod tests {
     #[test]
     fn fields_stand_out_on_cards() {
         let _colors = COLORS.read();
-        let check = || {
-            let (fill, edge, focus) = field_colors();
-            let card = tint::mix_dim(CARD(), tint::CARD_TOP);
-            for bg in [card, fill, CARD().lerp_to_gamma(well(), 0.45)] {
-                assert!(tint::contrast(edge, bg) >= 3.0 && tint::contrast(focus, bg) >= 3.0, "{bg:?}");
-            }
-            let hover = fill.lerp_to_gamma(TEXT_DIM(), 0.08);
-            let hint = hover.lerp_to_gamma(TEXT(), egui::Visuals::dark().weak_text_alpha);
-            assert!(tint::contrast(TEXT(), hover) >= 7.0 && tint::contrast(hint, hover) >= 4.5);
-            assert!(tint::contrast(focus, fill.lerp_to_gamma(ACCENT(), SELECTED)) >= 4.5, "selected text");
-        };
-        check();
-        tint::brand(check);
+        let (fill, edge, focus) = field_colors();
+        for bg in [CARD(), fill, CARD().lerp_to_gamma(well(), 0.45)] {
+            assert!(tint::contrast(edge, bg) >= 3.0 && tint::contrast(focus, bg) >= 3.0, "{bg:?}");
+        }
+        let hover = fill.lerp_to_gamma(TEXT_DIM(), 0.08);
+        let hint = hover.lerp_to_gamma(TEXT(), egui::Visuals::dark().weak_text_alpha);
+        assert!(tint::contrast(TEXT(), hover) >= 7.0 && tint::contrast(hint, hover) >= 4.5);
+        assert!(tint::contrast(focus, fill.lerp_to_gamma(ACCENT(), SELECTED)) >= 4.5, "selected text");
     }
 }

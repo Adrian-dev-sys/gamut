@@ -48,7 +48,7 @@ pub fn scoped<R>(color: Color32, fade: f32, add: impl FnOnce() -> R) -> R {
     with(color, None, fade, add)
 }
 
-/// Draws with surfaces in Gamut's own colors: accent, with gradients to accent 2.
+/// Draws with Gamut's own colors: accent, with gradients to accent 2. For headers only: on whole pages it's too much.
 pub fn brand<R>(add: impl FnOnce() -> R) -> R {
     with(theme::ACCENT(), Some(theme::ACCENT_2()), 1.0, add)
 }
@@ -176,7 +176,7 @@ pub fn fade(ctx: &Context, rect: Rect, radius: impl Into<CornerRadius>, color: C
 /// The background of a card's title. Outside game pages it's plain, with a thin line below it that goes from
 /// accent to accent 2: a gradient behind every title was too much.
 pub fn strip(ctx: &Context, rect: Rect, radius: CornerRadius) -> Shape {
-    if active() && SECOND.get().is_none() {
+    if active() {
         let [from, to] = ends(CARD_HI(), STRIP);
         return Shape::Vec(vec![Shape::rect_filled(rect, radius, to), fade(ctx, rect, radius, from, false)]);
     }
@@ -455,14 +455,12 @@ mod tests {
         let page = scoped(ACCENT(), 1.0, parts);
         assert_eq!(fill(&page[0]), Some((scoped(ACCENT(), 1.0, || mix(CARD_HI(), ITEM)), false)));
         assert!(fill(&page[1]).is_some_and(|f| f.1), "game pages keep their gradient");
-        // Edit game, and pages without a tint.
-        for own in [brand(parts), parts()] {
-            assert_eq!(fill(&own[0]), Some((CARD_HI(), false)));
-            let Shape::Mesh(line) = &own[1] else { panic!("no line") };
-            assert_eq!(line.calc_bounds(), rect.with_min_y(38.0));
-            assert!(hsv(line.vertices[1].color)[0] > hsv(line.vertices[0].color)[0] + 0.05, "blue, then purple");
-            assert!(line.vertices.iter().all(|v| contrast(v.color, CARD_HI()) >= 3.0));
-        }
+        let own = parts();
+        assert_eq!(fill(&own[0]), Some((CARD_HI(), false)));
+        let Shape::Mesh(line) = &own[1] else { panic!("no line") };
+        assert_eq!(line.calc_bounds(), rect.with_min_y(38.0));
+        assert!(hsv(line.vertices[1].color)[0] > hsv(line.vertices[0].color)[0] + 0.05, "blue, then purple");
+        assert!(line.vertices.iter().all(|v| contrast(v.color, CARD_HI()) >= 3.0));
     }
 
     #[test]
