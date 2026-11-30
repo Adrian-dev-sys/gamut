@@ -21,6 +21,7 @@ mod shots_view;
 mod signin;
 mod lookup;
 mod notify;
+mod palette;
 mod picker;
 mod sound;
 mod startup;

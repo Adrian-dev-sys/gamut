@@ -7,9 +7,12 @@
 - Hot reload: a `Watcher` thread checks the file's mtime once a second and wakes the UI (works while idle); a bad file (unknown key, bad color, missing font) shows an error toast and keeps the previous theme. Deleting the file returns to the built-in theme.
 - Not themed: gold (`achievements::GOLD`, also for middling scores), shadows, backdrops, a few one-off paint colors.
 - Layers, all from the theme's colors, on a `BG` page: `card` (raised, title strip; raises its buttons with `raised_widgets`), `tile` (label over a value, optional dot), `toolbar` (tabs and filters, readable selection) and `item` (list entry, edge without a shadow). Parts: `edge()`, `well()` (sunken) and `card_shadow()`. Used by Statistics and the game page so far.
-- Tint (`tint.rs`), game page only: `details()` draws inside `tint::scoped` with the cover's dominant color (`ThumbCache::color`: its strongest hue, not an average, as red and blue would make purple), or the accent color for gray or missing covers. It fades in once the cover has loaded.
+- Tint (`tint.rs`), game page only: `details()` draws inside `tint::scoped` with the color that fills most of the cover (`ThumbCache::page_color`), also when it's black, gray or cream. Missing covers use `BG` with some accent. It fades in once the cover has loaded.
 - The layers get their share of it through `tint::mix`, which changes nothing outside `scoped`, so other pages keep their look. `STRENGTH` scales it all; the constants below it are per layer. `tile_lit` (Completion) has its own color, so neither the cover nor `STRENGTH` changes it.
-- Every tint is darkened to the same luminance (`deep`). Dark orange is brown, so orange becomes an ember red, or gold when it's closer to yellow. `blend` keeps tints saturated on the bluish surfaces.
+- `palette::main` (on the thumbnail threads, under 2 ms) groups a 64×96 sample into 8 colors (k-means in OKLab) and picks by area, with some preference for colorful ones (`COLORFUL`). Skin, wood and leather tones get no such preference, and near-white counts half. The grid glow still uses the strongest hue (`ThumbCache::color`).
+- The page gets that color as it is. Don't darken it: dark cream and orange turn brown. Only near-white is darkened (`MAX_LUMINANCE`), as it would glare.
+- So pages can be light: text needs a card, tile or button behind it. Only the white title is right on the page, with its own `title_shadow`.
+- Cards and tiles stay dark: `mix`, `blend` (bright text) and `mix_dim` (dim text and links) stop where text would be hard to read. Colors darker than a surface are lightened first, so black covers don't hide the cards. Outlines use `line`.
 - Use `tint::hsv` for hues: egui's `Hsva` is linear, which crowds the warm hues together.
-- On tinted boxes, use `tint::ink` (text) and `tint::legible` (marks); the tests check the contrast for all hues with the built-in theme.
+- On tinted boxes, use `tint::ink` (text) and `tint::legible` (marks); the tests check the contrast for all kinds of colors with the built-in theme.
 - `tint::fade` paints gradients that can have round corners (a fading texture on a normal rectangle).

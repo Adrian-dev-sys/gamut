@@ -1700,7 +1700,7 @@ impl GamutApp {
             area = area.vertical_scroll_offset((self.detail_off + d).max(0.0));
         }
         let focus_play = std::mem::take(&mut self.focus_play);
-        let (tint, fade) = tint::cover(ui.ctx(), id, self.thumbs.color(id), g.has_cover && !self.thumbs.failed(id));
+        let (tint, fade) = tint::cover(ui.ctx(), id, self.thumbs.page_color(id), g.has_cover && !self.thumbs.failed(id));
         let out = tint::scoped(tint, fade, || area.show(ui, |ui| {
             let w = ui.available_width();
             // The list's side panel is narrow: smaller cover and margins.
@@ -1766,6 +1766,7 @@ impl GamutApp {
             job.wrap.max_rows = 2;
             let galley = ui.painter().layout_job(job);
             let tpos = pos2(text_x, banner.bottom() - galley.size().y - 14.0);
+            tint::title_shadow(ui, Rect::from_min_size(tpos, galley.size()));
             ui.painter().galley_with_override_text_color(tpos + vec2(0.0, 2.0), galley.clone(), Color32::from_black_alpha(200));
             ui.painter().galley(tpos, galley, Color32::WHITE);
 

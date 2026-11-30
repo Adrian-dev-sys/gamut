@@ -17,10 +17,10 @@ struct Queue {
 
 pub struct ThumbCache {
     queue: Arc<(Mutex<Queue>, Condvar)>,
-    rx: Receiver<(i64, Option<(Color32, ColorImage, u32)>)>,
+    rx: Receiver<(i64, Option<([Color32; 2], ColorImage, u32)>)>,
     tex: HashMap<i64, (TextureHandle, u64)>,
-    /// Each cover's main color (for the grid glow); kept after the texture is evicted.
-    colors: HashMap<i64, Color32>,
+    /// Each cover's glow and page colors; kept after the texture is evicted.
+    colors: HashMap<i64, [Color32; 2]>,
     missing: HashSet<i64>,
     wanted: Vec<i64>,
     frame: u64,
@@ -47,7 +47,7 @@ impl ThumbCache {
                     id
                 };
                 let w = width.load(Ordering::Relaxed);
-                let img = load(&paths, id, w).map(|i| (main_color(&i), i, w));
+                let img = load(&paths, id, w).map(|i| ([main_color(&i), crate::palette::main(&i)], i, w));
                 queue.0.lock().unwrap().in_flight.remove(&id);
                 if tx.send((id, img)).is_err() {
                     break;
@@ -131,7 +131,12 @@ impl ThumbCache {
 
     /// The cover's main color, once its thumbnail has loaded.
     pub fn color(&self, id: i64) -> Option<Color32> {
-        self.colors.get(&id).copied()
+        self.colors.get(&id).map(|c| c[0])
+    }
+
+    /// The color of most of the cover, which can also be black or grey. For its page.
+    pub fn page_color(&self, id: i64) -> Option<Color32> {
+        self.colors.get(&id).map(|c| c[1])
     }
 
     /// The game's cover couldn't be loaded.

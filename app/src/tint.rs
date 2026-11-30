@@ -5,16 +5,21 @@ use std::cell::Cell;
 
 /// How strong the tint is everywhere; 0 = none.
 const STRENGTH: f32 = 1.0;
-/// Every tint's luminance, so a yellow cover is no harder to read on than a blue one.
-const LUMINANCE: f32 = 0.09;
+/// The page gets the cover's own color. Only near-white is darkened, to this luminance, as it would glare.
+const MAX_LUMINANCE: f32 = 0.66;
+/// Surfaces stay dark enough for this contrast with their text, where there's dim text, or only bright.
+const DIM_TEXT: f32 = 4.5;
+const BRIGHT_TEXT: f32 = 7.0;
+
+/// Opacity of the shadow behind the title. Enough for white text on a white page.
+const TITLE_SHADOW: u8 = 120;
 
 // How much of the tint each surface gets, at its strongest end.
-pub const PAGE: f32 = 0.5;
-pub const STRIP: f32 = 0.6;
-pub const TILE: f32 = 0.35;
-pub const CARD_TOP: f32 = 0.16;
-pub const BAR: f32 = 0.25;
-pub const ITEM: f32 = 0.15;
+pub const STRIP: f32 = 0.5;
+pub const TILE: f32 = 0.3;
+pub const CARD_TOP: f32 = 0.14;
+pub const BAR: f32 = 0.2;
+pub const ITEM: f32 = 0.14;
 pub const EDGE: f32 = 0.35;
 pub const ROW: f32 = 0.1;
 
@@ -39,7 +44,7 @@ pub fn scoped<R>(color: Color32, fade: f32, add: impl FnOnce() -> R) -> R {
             TINT.set(self.0);
         }
     }
-    let _restore = Restore(TINT.replace(Some((deep(color), fade))));
+    let _restore = Restore(TINT.replace(Some((crate::palette::darkened(color, MAX_LUMINANCE), fade))));
     add()
 }
 
@@ -52,39 +57,53 @@ pub fn cover(ctx: &Context, game: i64, color: Option<Color32>, has_cover: bool) 
         ctx.data_mut(|d| d.insert_temp(key, c));
     }
     let fade = ctx.animate_bool_with_time(key.with("fade"), color.is_some() || !has_cover, 0.35);
-    (color.unwrap_or(theme::ACCENT()), fade)
+    (color.unwrap_or_else(no_cover), fade)
+}
+
+/// The page's color without a cover.
+fn no_cover() -> Color32 {
+    theme::BG().lerp_to_gamma(theme::ACCENT(), 0.3)
 }
 
 pub fn active() -> bool {
     TINT.get().is_some()
 }
 
-/// `base` with some of the tint; unchanged without one.
+/// The page's color at its strongest, just below the banner.
+fn page() -> Color32 {
+    TINT.get().map_or(theme::BG(), |(c, fade)| theme::BG().lerp_to_gamma(c, fade * STRENGTH))
+}
+
+/// `base` with some of the tint, for bright text; unchanged without one.
 pub fn mix(base: Color32, amount: f32) -> Color32 {
-    TINT.get().map_or(base, |(c, fade)| blend(base, c, (amount * fade * STRENGTH).clamp(0.0, 1.0)))
+    TINT.get().map_or(base, |(c, fade)| blend(base, c, amount * fade * STRENGTH))
 }
 
-/// Mixes in some of a `deep` color. The theme's bluish surfaces would dull warm ones, so it brings the saturation back.
-pub fn blend(base: Color32, deep: Color32, amount: f32) -> Color32 {
-    let mixed = base.lerp_to_gamma(deep, amount);
-    mixed.lerp_to_gamma(at_luminance(deep, luminance(mixed)), (amount * 1.3).min(1.0))
+/// `mix` for surfaces with dim text and links.
+pub fn mix_dim(base: Color32, amount: f32) -> Color32 {
+    [theme::TEXT_DIM(), theme::ACCENT()].into_iter().fold(mix(base, amount), |c, text| readable(c, base, text, DIM_TEXT))
 }
 
-/// The color's hue at a fixed, dark luminance.
-pub fn deep(color: Color32) -> Color32 {
-    let [h, s, _] = hsv(color);
-    let (h, s) = not_brown(h * 360.0).map_or((h, s.clamp(0.45, 0.58)), |hue| (hue / 360.0, 0.68));
-    let [r, g, b] = egui::ecolor::rgb_from_hsv((h, s, 1.0)).map(|v| (v * 255.0).round() as u8);
-    at_luminance(Color32::from_rgb(r, g, b), LUMINANCE)
+/// `mix` for outlines, which have no text on them.
+pub fn line(base: Color32, amount: f32) -> Color32 {
+    TINT.get().map_or(base, |(c, fade)| base.lerp_to_gamma(lightened(c, luminance(base)), amount * fade * STRENGTH))
 }
 
-/// Dark orange is brown, so it becomes an ember red, or gold when it's closer to yellow. None for other hues.
-fn not_brown(hue: f32) -> Option<f32> {
-    match hue {
-        8.0..34.0 => Some(egui::remap(hue, 8.0..=34.0, 8.0..=12.0)),
-        34.0..50.0 => Some(egui::remap(hue, 34.0..=50.0, 44.0..=50.0)),
-        _ => None,
-    }
+/// `color`, moved towards `base` until `text` is readable on it, or as readable as on `base`.
+fn readable(color: Color32, base: Color32, text: Color32, ratio: f32) -> Color32 {
+    until(color, base, text, ratio.min(contrast(text, base)))
+}
+
+/// `base` with some of `color`, but only as much as leaves bright text readable.
+pub fn blend(base: Color32, color: Color32, amount: f32) -> Color32 {
+    // Darker colors don't darken surfaces, or they'd disappear on the page: only their hue counts.
+    let target = lightened(color, luminance(base));
+    readable(base.lerp_to_gamma(target, amount), base, theme::TEXT(), BRIGHT_TEXT)
+}
+
+/// `color`, lightened to at least that luminance.
+fn lightened(color: Color32, min: f32) -> Color32 {
+    (0..=40).map(|i| color.lerp_to_gamma(Color32::WHITE, i as f32 / 40.0)).find(|c| luminance(*c) >= min).unwrap_or(Color32::WHITE)
 }
 
 /// Hue, saturation and value from the sRGB channels, each 0 to 1. egui's `Hsva` is linear,
@@ -94,20 +113,7 @@ pub fn hsv(c: Color32) -> [f32; 3] {
     egui::ecolor::hsv_from_rgb([r, g, b]).into()
 }
 
-/// The same hue and saturation at another luminance.
-fn at_luminance(color: Color32, target: f32) -> Color32 {
-    let mut rgb = [color.r(), color.g(), color.b()].map(f32::from);
-    let now = |rgb: [f32; 3]| rgb.map(|v| v.round() as u8);
-    for _ in 0..3 {
-        let [r, g, b] = now(rgb);
-        let k = (target / luminance(Color32::from_rgb(r, g, b)).max(0.0001)).powf(1.0 / 2.2);
-        rgb = rgb.map(|v| v * k);
-    }
-    let [r, g, b] = now(rgb);
-    Color32::from_rgb(r, g, b)
-}
-
-fn luminance(c: Color32) -> f32 {
+pub fn luminance(c: Color32) -> f32 {
     let c = Rgba::from(c);
     0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b()
 }
@@ -159,12 +165,18 @@ fn ramp(ctx: &Context, down: bool) -> TextureHandle {
 
 /// Fades the banner's `art` into the page's color, and that into the normal background, with fine grain on top.
 pub fn banner_fade(ui: &Ui, art: Rect) {
-    let page = mix(theme::BG(), PAGE);
+    let page = page();
     let below = Rect::from_min_size(art.left_bottom(), egui::vec2(art.width(), PAGE_FADE));
     rows(ui, art, None, |t| Color32::TRANSPARENT.lerp_to_gamma(page, ease(t)));
     rows(ui, below, None, |t| page.lerp_to_gamma(theme::BG(), ease(t)));
     let grainy = Rect::from_min_size(art.min, art.size() * egui::vec2(1.0, 1.5));
     rows(ui, grainy, Some(grain(ui.ctx())), |t| Color32::from_white_alpha((GRAIN * (t * std::f32::consts::PI).sin()).round() as u8));
+}
+
+/// A soft shadow that keeps the white title readable on light banners and pages.
+pub fn title_shadow(ui: &Ui, title: Rect) {
+    let shadow = egui::epaint::Shadow { offset: [0, 0], blur: 56, spread: 28, color: Color32::from_black_alpha(TITLE_SHADOW) };
+    ui.painter().add(shadow.as_shape(title, 12));
 }
 
 /// Starts and ends slowly, so neither end of a fade shows as a line.
@@ -255,6 +267,7 @@ mod tests {
 
     #[test]
     fn nothing_changes_without_a_tint() {
+        let _colors = theme::COLORS.read();
         for c in [BG(), PANEL(), CARD(), CARD_HI()] {
             assert_eq!((mix(c, 1.0), ink(TEXT_DIM(), c)), (c, TEXT_DIM()));
         }
@@ -269,21 +282,28 @@ mod tests {
     }
 
     #[test]
-    fn tints_keep_their_color() {
-        for h in 0..72 {
-            let [r, g, b] = egui::ecolor::rgb_from_hsv((h as f32 / 72.0, 0.65, 0.93)).map(|v| (v * 255.0) as u8);
-            let color = Color32::from_rgb(r, g, b);
-            assert!((luminance(deep(color)) - LUMINANCE).abs() < 0.006, "{color:?}: {}", luminance(deep(color)));
-            let [hue, s, _] = hsv(scoped(color, 1.0, || mix(BG(), PAGE)));
-            assert!(s > 0.45, "{color:?} is dull: {s}");
-            assert!(!(20.0..38.0).contains(&(hue * 360.0)), "{color:?} is brown: {}", hue * 360.0);
+    fn pages_keep_the_covers_color() {
+        let _colors = theme::COLORS.read();
+        let page_of = |c: [u8; 3]| scoped(Color32::from_rgb(c[0], c[1], c[2]), 1.0, page);
+        for c in [[149, 58, 152], [27, 27, 26], [0, 0, 0], [96, 48, 30], [202, 205, 136], [216, 197, 170], [255, 206, 20]] {
+            let got = page_of(c);
+            assert!(got.to_array().iter().zip(c).all(|(a, b)| a.abs_diff(b) <= 1), "{c:?}: {got:?}");
         }
-        assert_eq!(blend(BG(), deep(Color32::RED), 0.0), BG());
-        assert!((hsv(Color32::from_rgb(255, 128, 0))[0] * 360.0 - 30.0).abs() < 1.0);
+        // Near-white is darker, but otherwise the same color.
+        for c in [[255, 250, 235], [255, 255, 255]] {
+            let (got, want) = (crate::palette::lab(page_of(c)), crate::palette::lab(Color32::from_rgb(c[0], c[1], c[2])));
+            assert!(luminance(page_of(c)) <= MAX_LUMINANCE && luminance(page_of(c)) > MAX_LUMINANCE - 0.02);
+            let ratio = |c: crate::palette::Lab| [c[1] / c[0], c[2] / c[0]];
+            assert!(ratio(got).iter().zip(ratio(want)).all(|(a, b)| (a - b).abs() < 0.02), "{c:?}");
+        }
+        assert_eq!(page(), BG(), "no tint");
+        assert_eq!(scoped(Color32::RED, 0.0, page), BG(), "not faded in yet");
+        assert!(luminance(scoped(Color32::BLACK, 1.0, || mix(CARD_HI(), STRIP))) >= luminance(CARD_HI()) - 0.002, "black doesn't darken cards");
     }
 
     #[test]
     fn untinted_tiles_keep_their_dots() {
+        let _colors = theme::COLORS.read();
         let mut out = Context::default().run_ui(Default::default(), |ui| _ = theme::tile(ui, "Label", "Value", Some(DANGER())));
         out.textures_delta.clear();
         assert!(out.shapes.iter().any(|s| matches!(&s.shape, Shape::Circle(c) if c.fill == DANGER())));
@@ -291,6 +311,7 @@ mod tests {
 
     #[test]
     fn covers_fade_in_and_textures_are_reused() {
+        let _colors = theme::COLORS.read();
         let ctx = Context::default();
         let mut grains = vec![];
         let mut frame = |time: f64, color: Option<Color32>, has_cover: bool| {
@@ -305,35 +326,38 @@ mod tests {
             got.unwrap()
         };
         let (first, down, right) = frame(0.0, None, true);
-        assert_eq!(first, (ACCENT(), 0.0), "no tint until the cover has loaded");
+        assert_eq!(first, (no_cover(), 0.0), "no tint until the cover has loaded");
         assert_ne!(down, right);
         let fades: Vec<_> = (1..60).map(|i| frame(i as f64 / 60.0, Some(Color32::RED), true)).collect();
         assert!(fades.iter().all(|f| f.0 .0 == Color32::RED && (f.1, f.2) == (down, right)));
         assert!(fades.iter().any(|f| f.0 .1 > 0.0 && f.0 .1 < 1.0) && fades[58].0 .1 == 1.0);
         assert_eq!(frame(1.1, None, true).0, (Color32::RED, 1.0), "kept while a new cover loads");
-        assert_eq!(frame(1.2, None, false).0, (ACCENT(), 1.0), "no cover");
+        assert_eq!(frame(1.2, None, false).0, (no_cover(), 1.0), "no cover");
         assert!(grains.iter().all(|g| *g == grains[0]));
     }
 
     #[test]
     fn every_cover_color_stays_readable() {
-        let hues = (0..36).flat_map(|h| [0.45, 0.9].map(|s| Color32::from(egui::ecolor::Hsva::new(h as f32 / 36.0, s, 0.85, 1.0))));
-        for color in hues.chain([ACCENT(), Color32::WHITE, Color32::BLACK]) {
+        let _colors = theme::COLORS.read();
+        // Every kind of color: 24 hues at several saturations and brightnesses, with grays, black and white.
+        let all = (0..24).flat_map(|h| (0..=4).flat_map(move |s| (0..=5).map(move |v| [h as f32 / 24.0, s as f32 / 4.0, v as f32 / 5.0])));
+        for [h, s, v] in all {
+            let [r, g, b] = egui::ecolor::rgb_from_hsv((h, s, v)).map(|v| (v * 255.0).round() as u8);
+            let color = Color32::from_rgb(r, g, b);
             scoped(color, 1.0, || {
                 let check = |what: &str, text: Color32, bg: Color32, min: f32| {
                     let got = contrast(text, bg);
                     assert!(got >= min, "{what} on {bg:?} for {color:?}: {got:.2}");
                 };
-                let card = mix(CARD(), CARD_TOP);
+                let card = mix_dim(CARD(), CARD_TOP);
                 check("labels", TEXT_DIM(), card, 4.5);
                 check("links", ACCENT(), card, 4.5);
                 check("description", Color32::from_rgb(196, 202, 214), card, 7.0);
                 check("titles", TEXT(), mix(CARD_HI(), STRIP), 7.0);
                 check("tabs", TEXT(), mix(PANEL(), BAR), 7.0);
                 check("buttons", TEXT(), mix(CARD_HI(), ITEM), 7.0);
-                check("page text", TEXT_DIM(), mix(BG(), PAGE), 4.5);
                 for row in [CARD_HI(), CARD().lerp_to_gamma(theme::well(), 0.45)] {
-                    check("session rows", TEXT_DIM(), mix(row, ROW), 4.5);
+                    check("session rows", TEXT_DIM(), mix_dim(row, ROW), 4.5);
                 }
                 for bg in [mix(CARD_HI(), TILE), mix(CARD_HI(), ITEM), mix(CARD(), ITEM)] {
                     check("values", TEXT(), bg, 7.0);
@@ -353,20 +377,25 @@ mod tests {
 
     #[test]
     fn title_is_readable_on_a_white_banner() {
+        let _colors = theme::COLORS.read();
         assert_eq!([0.0, 0.5, 1.0].map(ease), [0.0, 0.5, 1.0]);
-        scoped(Color32::YELLOW, 1.0, || {
-            let page = mix(BG(), PAGE);
+        scoped(Color32::WHITE, 1.0, || {
+            let page = page();
             for h in [200.0, 380.0, 700.0] {
                 // `y` below the banner's top. The title is large text, which needs 3:1.
-                let at = |y: f32| contrast(Color32::WHITE, Color32::WHITE.lerp_to_gamma(page, ease(y / (h * ART))));
+                let at = |y: f32| {
+                    let bg = Color32::WHITE.lerp_to_gamma(page, ease(y / (h * ART)));
+                    contrast(Color32::WHITE, bg.lerp_to_gamma(Color32::BLACK, TITLE_SHADOW as f32 / 255.0))
+                };
                 assert!(at(h - 50.0) >= 3.0, "title, {h}: {}", at(h - 50.0));
-                assert!(at(h) >= 4.5, "below the banner, {h}: {}", at(h));
+                assert!(at(h) >= 3.0, "below the banner, {h}: {}", at(h));
             }
         });
     }
 
     #[test]
     fn buttons_and_badges_are_readable() {
+        let _colors = theme::COLORS.read();
         for c in [ACCENT(), ACCENT_2(), GOOD(), Color32::YELLOW] {
             let hot = solid(c).lerp_to_gamma(Color32::WHITE, 0.08);
             assert!(contrast(Color32::WHITE, hot) >= 4.5, "{c:?}");

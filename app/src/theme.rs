@@ -295,7 +295,7 @@ pub fn completion_color(status: &str) -> Color32 {
 
 /// Edge of raised boxes: clearer than BORDER, which nearly disappears on cards.
 pub fn edge() -> Color32 {
-    tint::mix(BORDER().lerp_to_gamma(TEXT_DIM(), 0.3), tint::EDGE)
+    tint::line(BORDER().lerp_to_gamma(TEXT_DIM(), 0.3), tint::EDGE)
 }
 
 /// Sunken areas inside cards, such as bar tracks and empty heatmap cells.
@@ -332,7 +332,7 @@ pub fn tile(ui: &mut egui::Ui, label: &str, value: &str, dot: Option<Color32>) -
 
 /// A `tile` lit in its dot's color.
 pub fn tile_lit(ui: &mut egui::Ui, label: &str, value: &str, color: Color32) -> egui::Response {
-    paint_tile(ui, label, value, Some(color), tint::blend(CARD_HI(), tint::deep(color), tint::TILE))
+    paint_tile(ui, label, value, Some(color), tint::blend(CARD_HI(), color, tint::TILE))
 }
 
 /// `lit` is the color at the top; it fades into `CARD_HI`.
@@ -395,7 +395,7 @@ pub fn card<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -
     let shown = frame.show(ui, content);
     if let Some([idx, _]) = under {
         let rect = shown.response.rect.shrink(1.0);
-        ui.painter().set(idx, tint::fade(ui.ctx(), rect, 9, tint::mix(CARD(), tint::CARD_TOP), true));
+        ui.painter().set(idx, tint::fade(ui.ctx(), rect, 9, tint::mix_dim(CARD(), tint::CARD_TOP), true));
     }
     shown.inner
 }
@@ -552,12 +552,17 @@ pub fn to_top_button(ui: &mut egui::Ui, view: egui::Rect, offset: f32) -> bool {
     r.clicked()
 }
 
+/// Tests run in parallel: those that check colors read-lock this, and the one that changes them write-locks it.
+#[cfg(test)]
+pub static COLORS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn template_loads_and_errors_keep_the_theme() {
+        let _colors = COLORS.write();
         let dir = std::env::temp_dir().join(format!("gamut-theme-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = file(&dir);
