@@ -27,7 +27,7 @@ First import goes through the review dialog (Settings → Stores → Import game
 ## GOG (`stores/gog.rs`)
 - Owned: Galaxy's `C:\ProgramData\GOG.com\Galaxy\storage\galaxy-2.0.db`, read from a temp copy (with -wal/-shm). `LibraryReleases` ⨝ `ReleaseProperties` where `isDlc = 0 AND isVisibleInLibrary = 1` (drops DLCs, packs/bundles and duplicate editions, matching Playnite's list), title from `GamePieces` type `title`.
 - Installed: `HKLM\SOFTWARE\WOW6432Node\GOG.com\Games\<id>` (`gameID`, `gameName`, `path`; `dependsOn` set = DLC, skipped). Launch: the primary `FileTask` in `<path>\goggame-<id>.info` (path, arguments, workingDir relative to the folder), else the registry `exe`.
-- Launchers: a tracked exe that exits within 90 s (e.g. Cyberpunk's REDprelauncher) is followed by watching processes in the game's folder (up to 3 min to appear, or 10 s if the exe had its own game-sized window; see `launching.md`).
+- Launchers: a tracked exe that exits within 90 s (e.g. Cyberpunk's REDprelauncher) is followed by watching processes in the game's folder (up to 3 min to appear, or 10 s if the exe was fullscreen; see `launching.md`).
 - Without Galaxy only registry-installed games are found. Uninstall uses the Windows uninstaller for the folder (GOG installers register one).
 
 ## Epic (`stores/epic.rs`)

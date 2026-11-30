@@ -37,9 +37,15 @@ pub fn close(pids: &[u32]) -> usize {
     sys::close_windows(pids)
 }
 
-/// Whether the process shows a window big enough to be a game (not a small splash screen or a console).
-pub fn has_game_window(pid: u32) -> bool {
-    sys::has_window(pid, 640, 400)
+/// Whether the process shows a window covering a whole monitor, as games do and launchers don't.
+pub fn is_fullscreen(pid: u32) -> bool {
+    sys::is_fullscreen(pid)
+}
+
+/// Whether `w` covers all of `m`; both are (left, top, right, bottom).
+#[cfg(windows)]
+fn covers(w: (i32, i32, i32, i32), m: (i32, i32, i32, i32)) -> bool {
+    w.0 <= m.0 && w.1 <= m.1 && w.2 >= m.2 && w.3 >= m.3
 }
 
 /// Terminates the processes; returns how many were killed.
@@ -135,6 +141,7 @@ pub fn pe_imports(path: &Path) -> Option<(bool, Vec<String>)> {
 mod sys {
     use std::path::PathBuf;
     use windows_sys::Win32::Foundation::{CloseHandle, HWND, INVALID_HANDLE_VALUE, LPARAM, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
     };
@@ -143,7 +150,7 @@ mod sys {
         TerminateProcess,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetClassNameW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
+        EnumWindows, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
     };
 
     pub fn processes() -> Vec<(u32, PathBuf)> {
@@ -212,10 +219,9 @@ mod sys {
         ctx.n
     }
 
-    pub fn has_window(pid: u32, min_w: i32, min_h: i32) -> bool {
+    pub fn is_fullscreen(pid: u32) -> bool {
         struct Ctx {
             pid: u32,
-            min: (i32, i32),
             found: bool,
         }
         unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> windows_sys::core::BOOL {
@@ -223,15 +229,16 @@ mod sys {
             let mut pid = 0u32;
             unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
             if pid == ctx.pid && unsafe { IsWindowVisible(hwnd) } != 0 {
-                let (mut r, mut class) = (RECT::default(), [0u16; 64]);
-                let sized = unsafe { GetWindowRect(hwnd, &mut r) } != 0 && r.right - r.left >= ctx.min.0 && r.bottom - r.top >= ctx.min.1;
-                let n = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) }.max(0) as usize;
-                // Windows reports a console's window as belonging to the program running in it.
-                ctx.found |= sized && String::from_utf16_lossy(&class[..n]) != "ConsoleWindowClass";
+                let mut r = RECT::default();
+                let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                let ok = unsafe {
+                    GetWindowRect(hwnd, &mut r) != 0 && GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi) != 0
+                };
+                ctx.found |= ok && super::covers((r.left, r.top, r.right, r.bottom), (mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right, mi.rcMonitor.bottom));
             }
             1
         }
-        let mut ctx = Ctx { pid, min: (min_w, min_h), found: false };
+        let mut ctx = Ctx { pid, found: false };
         unsafe { EnumWindows(Some(each), &mut ctx as *mut Ctx as LPARAM) };
         ctx.found
     }
@@ -249,7 +256,7 @@ mod sys {
     pub fn close_windows(_: &[u32]) -> usize {
         0
     }
-    pub fn has_window(_: u32, _: i32, _: i32) -> bool {
+    pub fn is_fullscreen(_: u32) -> bool {
         false
     }
 }
@@ -264,6 +271,17 @@ mod tests {
         let (is64, names) = pe_imports(&exe).unwrap();
         assert_eq!(is64, cfg!(target_pointer_width = "64"));
         assert!(names.iter().any(|n| n == "kernel32.dll"), "{names:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_a_whole_monitor_is_fullscreen() {
+        let second = (2560, 0, 6000, 1440);
+        assert!(covers(second, second));
+        assert!(covers((2559, -1, 6001, 1441), second));
+        // A launcher, and a maximized window above the taskbar.
+        assert!(!covers((3600, 300, 4880, 1020), second));
+        assert!(!covers((2552, -8, 6008, 1400), second));
     }
 
     #[test]
