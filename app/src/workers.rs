@@ -1452,7 +1452,6 @@ impl Tracker {
         };
         std::thread::spawn(move || {
             let r = handle.join();
-            log::info!("{name} exited");
             release_specialk(sk, name, true);
             drop(hdr);
             // Only here, after the releases: the game can be started again once it's no longer running.

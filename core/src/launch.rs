@@ -114,8 +114,8 @@ pub fn launch_with(g: &Game, env: &[(String, String)]) -> Result<Launched> {
             }
             let child = cmd.spawn()?;
             let session = Arc::new(Session { pid: Mutex::new(Some(child.id())), ..Default::default() });
-            let (dirs, s) = (crate::procs::game_dirs(g), session.clone());
-            Ok(Launched::Tracked(std::thread::spawn(move || watch(child, &dirs, &s)), session))
+            let (name, dirs, s) = (g.name.clone(), crate::procs::game_dirs(g), session.clone());
+            Ok(Launched::Tracked(std::thread::spawn(move || watch(child, &name, &dirs, &s)), session))
         }
     }
 }
@@ -126,7 +126,7 @@ const QUICK: Duration = Duration::from_secs(90);
 const STUB: Duration = Duration::from_secs(150);
 
 /// Waits for the started program, then for a game it may have handed over to. Returns (minutes, start_unix).
-fn watch(mut child: Child, dirs: &[PathBuf], s: &Session) -> Option<(i64, i64)> {
+fn watch(mut child: Child, name: &str, dirs: &[PathBuf], s: &Session) -> Option<(i64, i64)> {
     let (t0, start_unix) = (Instant::now(), crate::now());
     let mut window_secs = 0;
     let mut status = child.try_wait();
@@ -142,10 +142,13 @@ fn watch(mut child: Child, dirs: &[PathBuf], s: &Session) -> Option<(i64, i64)> 
     // Cleared while `child` still holds its handle, so Windows can't have reused the id yet.
     *s.pid.lock().unwrap() = None;
     status.ok()?;
+    let appear = if dirs.is_empty() { Duration::ZERO } else { appear_wait(played, window_secs) };
+    log::info!("{name} exited after {} s (game window seen for {window_secs} s, waiting up to {} s for another program)", played.as_secs(), appear.as_secs());
     if played < STUB && !dirs.is_empty() {
         let running = || !crate::procs::under(dirs).is_empty();
-        if follow(running, appear_wait(played, window_secs), Duration::from_secs(2), s) {
+        if follow(running, appear, Duration::from_secs(2), s) {
             played = t0.elapsed();
+            log::info!("{name}: the program it started exited too");
         }
     }
     Some(((played.as_secs() as i64 + 30) / 60, start_unix))
