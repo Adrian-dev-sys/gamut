@@ -572,8 +572,9 @@ fn tiles(ui: &mut Ui, colls: &[Collection], ids: &[Option<i64>], stats: &Stats, 
     (cols, click)
 }
 
-/// White outline for the keyboard / controller cursor.
+/// White outline for the keyboard / controller cursor; its inner line hides the edge of `corners`.
 fn cursor_ring(p: &egui::Painter, rect: Rect) {
+    p.rect_stroke(rect, RADIUS, Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
     p.rect_stroke(rect, RADIUS, Stroke::new(3.0, Color32::WHITE), StrokeKind::Outside);
 }
 
@@ -694,7 +695,7 @@ mod tests {
     fn tiles_fit_and_match_the_columns() {
         let _colors = theme::COLORS.read();
         let ctx = egui::Context::default();
-        let dir = std::env::temp_dir().join(format!("gamut-coll-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("gamut-coll-ui-{}", std::process::id()));
         let mut thumbs = ThumbCache::new(&ctx, gamut_core::Paths::at(dir.clone()).unwrap(), 0);
         let long = "A really long collection name that goes on and on, and then on for much longer than anyone would ever need it to be";
         let colls: Vec<Collection> = (0..9)
