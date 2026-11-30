@@ -390,7 +390,7 @@ fn totals(games: &[&Game], names: &Names, sessions: &[(i64, i64, i64)], unlocks:
         let store = Some(health::store(g)).filter(|s| !s.is_empty()).unwrap_or("No store");
         let s = stores.entry(store.into()).or_default();
         (s.0, s.1) = (s.0 + 1, s.1 + g.playtime_min);
-        let status = g.completion.as_deref().map(str::trim).filter(|c| !c.is_empty()).unwrap_or("Not set");
+        let status = g.status().unwrap_or("Not set");
         *completion.entry(status.into()).or_default() += 1.0;
     }
     let mut stores: Vec<Row> = stores
@@ -473,7 +473,7 @@ fn totals(games: &[&Game], names: &Names, sessions: &[(i64, i64, i64)], unlocks:
 /// Never played on any platform or store, by the average of both scores (one alone is often from a few votes).
 fn best_unplayed<'a>(games: &[&'a Game]) -> Vec<(&'a Game, i64)> {
     let fresh = |g: &Game| {
-        let status = g.completion.as_deref().unwrap_or("").trim().to_lowercase();
+        let status = g.status().unwrap_or("").to_lowercase();
         g.playtime_min == 0 && matches!(status.as_str(), "" | "not played" | "plan to play")
     };
     let played: HashSet<String> = games.iter().filter(|g| !fresh(g)).map(|g| health::loose_key(&g.name)).collect();

@@ -13,8 +13,29 @@ const RADIUS: CornerRadius = CornerRadius::same(10);
 /// The built-in Favorites tile; not stored in the database.
 pub(super) const FAVORITES: i64 = -1;
 
-/// Per collection: games in it and up to 9 covers, most recently played first.
+/// Per collection: games in it and up to 9 random covers.
 pub(super) type Stats = HashMap<i64, (usize, Vec<i64>)>;
+
+/// Counts each collection's games and picks its covers; the same `seed` picks the same ones.
+fn pick_covers(colls: &[Collection], games: &[Game], seed: u64) -> Stats {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let one = |c: &Collection| {
+        let mut n = 0;
+        let mut covers = Vec::new();
+        for g in games.iter().filter(|g| !g.hidden && contains(c, g)) {
+            n += 1;
+            if g.has_cover {
+                let mut h = DefaultHasher::new();
+                (seed, c.id, g.id).hash(&mut h);
+                covers.push((h.finish(), g.id));
+            }
+        }
+        covers.sort_unstable();
+        covers.truncate(9);
+        (c.id, (n, covers.into_iter().map(|(_, id)| id).collect()))
+    };
+    colls.iter().map(one).collect()
+}
 
 /// Create or edit dialog. `add`: games that go into a new hand-filled collection.
 pub(super) struct CollDialog {
@@ -140,27 +161,9 @@ impl GamutApp {
     }
 
     fn stats(&mut self) {
-        if self.coll_stats.is_some() {
-            return;
+        if self.coll_stats.is_none() {
+            self.coll_stats = Some(pick_covers(&self.collections, &self.games, self.coll_seed));
         }
-        let mut order: Vec<&Game> = self.games.iter().filter(|g| !g.hidden).collect();
-        order.sort_by_key(|g| std::cmp::Reverse((g.last_played, g.added)));
-        let stats = self
-            .collections
-            .iter()
-            .map(|c| {
-                let mut n = 0;
-                let mut covers = Vec::new();
-                for g in order.iter().filter(|g| contains(c, g)) {
-                    n += 1;
-                    if g.has_cover && covers.len() < 9 {
-                        covers.push(g.id);
-                    }
-                }
-                (c.id, (n, covers))
-            })
-            .collect();
-        self.coll_stats = Some(stats);
     }
 
     /// Opens the new collection dialog with the library's current filters.
@@ -262,6 +265,9 @@ impl GamutApp {
 
     /// The Collections tab.
     pub(super) fn collections_home(&mut self, ui: &mut Ui) {
+        if self.coll_seed == 0 {
+            (self.coll_seed, self.coll_stats) = (random().max(1), None);
+        }
         self.stats();
         let stats = self.coll_stats.take().unwrap_or_default();
         // Keyboard: arrows and Enter (the controller goes through handle_pad).
@@ -700,6 +706,27 @@ mod tests {
                 assert!(px(clip.right()) <= rect.right() * ppp && px(clip.bottom()) <= rect.bottom() * ppp, "{rect:?} at {ppp}");
             }
         }
+    }
+
+    #[test]
+    fn covers_are_picked_at_random() {
+        let games: Vec<Game> = (0..40)
+            .map(|i| Game { id: i, has_cover: i % 2 == 0, hidden: i == 0, ..Game::new_custom(format!("Game {i}"), None) })
+            .collect();
+        let coll = |id, games: std::ops::Range<i64>| Collection { id, name: String::new(), rule: None, games: games.collect(), steam: None, sort: None };
+        let colls = [coll(1, 0..30), coll(2, 0..30), coll(3, 0..5)];
+        let a = pick_covers(&colls, &games, 7);
+        assert_eq!((a[&1].0, a[&1].1.len()), (29, 9));
+        let mut few = a[&3].1.clone();
+        few.sort();
+        assert_eq!((a[&3].0, few), (4, vec![2, 4]));
+        assert!(a[&1].1.iter().all(|id| *id > 0 && *id < 30 && id % 2 == 0));
+        // The same until the seed changes, whatever happens to the games.
+        let mut played = games.clone();
+        played[20].last_played = 5;
+        assert_eq!(a, pick_covers(&colls, &played, 7));
+        assert_ne!(a[&1], pick_covers(&colls, &games, 8)[&1]);
+        assert_ne!(a[&1].1, a[&2].1);
     }
 
     #[test]

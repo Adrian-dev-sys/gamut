@@ -112,6 +112,18 @@ pub struct PlayAction {
 }
 
 impl Game {
+    /// Completion status; a played game without one, or still Not Played, is Played.
+    pub fn status(&self) -> Option<&str> {
+        let saved = self.completion.as_deref().map(str::trim).filter(|c| !c.is_empty());
+        // Not `play_count`: starting an install counts too.
+        let played = self.playtime_min > 0 || self.last_played > 0;
+        match saved {
+            None if played => Some("Played"),
+            Some(c) if played && c.eq_ignore_ascii_case("not played") => Some("Played"),
+            s => s,
+        }
+    }
+
     pub fn new_custom(name: String, exe: Option<String>) -> Self {
         Game {
             id: 0,

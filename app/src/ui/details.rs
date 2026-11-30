@@ -30,7 +30,7 @@ pub(super) fn tiles(ui: &mut Ui, g: &Game, running: bool, ach: Option<String>) {
         theme::tile(ui, "Time played", &util::playtime(g.playtime_min), None);
         theme::tile(ui, "Added", &if g.added > 0 { util::date(g.added) } else { "Unknown".into() }, None);
         theme::tile(ui, "Status", status, Some(if running || g.installed { GOOD() } else { TEXT_DIM() }));
-        let completion = g.completion.as_deref().map(str::trim).filter(|c| !c.is_empty()).unwrap_or("Not set");
+        let completion = g.status().unwrap_or("Not set");
         match theme::completion_color(completion) {
             c if c == TEXT_DIM() => theme::tile(ui, "Completion", completion, Some(c)),
             c => theme::tile_lit(ui, "Completion", completion, c),

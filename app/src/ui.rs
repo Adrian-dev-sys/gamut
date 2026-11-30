@@ -88,6 +88,32 @@ const SORT_LABELS: [(Sort, &str); 9] = [
 /// Grid order for completion statuses; anything unknown sorts after these.
 const COMPLETION_ORDER: [&str; 8] = ["Playing", "Beaten", "Completed", "Played", "On Hold", "Plan to Play", "Not Played", "Abandoned"];
 
+/// Everything that picks which games are listed, and in what order.
+#[derive(Clone, PartialEq)]
+struct Shown {
+    search: String,
+    filter: Filter,
+    sort: Sort,
+    /// Store, platform, tag and status.
+    picked: [String; 4],
+    collection: Option<i64>,
+}
+
+impl Shown {
+    /// Remembers this one; true if it differs from the last (the first one doesn't count).
+    fn replaces(&self, last: &mut Option<Shown>) -> bool {
+        last.as_ref() != Some(self) && last.replace(self.clone()).is_some()
+    }
+}
+
+fn random() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    std::collections::hash_map::RandomState::new().build_hasher().finish()
+}
+
+/// Plus the number of games, so new ones show up.
+type ViewKey = (Shown, usize);
+
 /// The library filters (hidden games only under Hidden); empty strings mean any.
 fn matches(g: &Game, filter: Filter, store: &str, platform: &str, tag: &str, completion: &str) -> bool {
     let pass = match filter {
@@ -126,7 +152,7 @@ fn store_facets(games: &[Game]) -> Vec<(String, usize)> {
 
 /// A game's completion status; games without one count as "Not Played".
 fn completion_of(g: &Game) -> &str {
-    g.completion.as_deref().filter(|c| !c.is_empty()).unwrap_or("Not Played")
+    g.status().unwrap_or("Not Played")
 }
 
 fn key_of<T: PartialEq + Copy>(table: &[(T, &'static str)], v: T) -> &'static str {
@@ -208,7 +234,9 @@ pub struct GamutApp {
     lib: Library,
     games: Vec<Game>,
     view: Vec<usize>,
-    view_key: Option<(String, Filter, Sort, usize, String, String)>,
+    view_key: Option<ViewKey>,
+    /// What the list last showed; a change jumps to its top.
+    view_shown: Option<Shown>,
     search: String,
     filter: Filter,
     sort: Sort,
@@ -337,6 +365,8 @@ pub struct GamutApp {
     coll_cols: usize,
     coll_scroll_until: f64,
     coll_stats: Option<collections::Stats>,
+    /// Picks the covers on the tiles; new each time the tab opens, 0 while it's closed.
+    coll_seed: u64,
     /// The top bar's Filters panel is open.
     filters_open: bool,
     /// The collection whose sort was last applied, and the library sort it replaced.
@@ -393,6 +423,7 @@ impl GamutApp {
             games,
             view: Vec::new(),
             view_key: None,
+            view_shown: None,
             search: String::new(),
             filter,
             sort,
@@ -489,6 +520,7 @@ impl GamutApp {
             coll_cols: 1,
             coll_scroll_until: 0.0,
             coll_stats: None,
+            coll_seed: 0,
             filters_open: false,
             coll_seen: None,
             sort_before: None,
@@ -566,6 +598,7 @@ impl GamutApp {
             }
             self.view_key = None;
             self.coll_stats = None;
+            self.completions = completion_facets(&self.games);
         }
         if let Some(st) = self.stats_tab.as_mut() {
             st.dirty = true;
@@ -646,14 +679,19 @@ impl GamutApp {
     /// Rebuilds the filtered + sorted index list when inputs change.
     fn update_view(&mut self) {
         self.apply_coll_sort();
-        let key = (
-            self.search.clone(),
-            self.filter,
-            self.sort,
-            self.games.len(),
-            self.platform.clone(),
-            format!("{}\u{1}{}\u{1}{}\u{1}{:?}", self.store, self.tag, self.completion, self.collection),
-        );
+        let shown = Shown {
+            search: self.search.clone(),
+            filter: self.filter,
+            sort: self.sort,
+            picked: [&self.store, &self.platform, &self.tag, &self.completion].map(String::clone),
+            collection: self.collection,
+        };
+        // Not over a place something else just picked.
+        if shown.replaces(&mut self.view_shown) && self.scroll_to.is_none() {
+            self.scroll_to = Some(0.0);
+            (self.cursor, self.anchor) = (None, None);
+        }
+        let key = (shown, self.games.len());
         if self.view_key.as_ref() == Some(&key) {
             return;
         }
@@ -1128,12 +1166,11 @@ impl GamutApp {
     /// Moves the grid cursor; shift extends the selection; keeps the cursor's row in view.
     /// Opens a random game from the current view (not the one already open), with the grid cursor on it.
     fn random_game(&mut self, ctx: &egui::Context) {
-        use std::hash::{BuildHasher, Hasher};
         let n = self.view.len();
         if n == 0 {
             return;
         }
-        let r = std::collections::hash_map::RandomState::new().build_hasher().finish() as usize;
+        let r = random() as usize;
         let mut i = r % n;
         if n > 1 && Some(self.games[self.view[i]].id) == self.selected {
             i = (i + 1 + r / n % (n - 1)) % n;
@@ -3296,6 +3333,9 @@ impl eframe::App for GamutApp {
             Some(Err(e)) => self.toasts.error(format!("Restoring the backup failed: {e}")),
             None => {}
         }
+        if !self.coll_tab {
+            self.coll_seed = 0;
+        }
         self.shots.begin_frame(&ctx);
         crate::shots_view::viewer(&ctx, &mut self.shots, &self.games);
         self.update_view();
@@ -3761,6 +3801,50 @@ fn is_heading(l: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn played_games_are_never_not_played() {
+        use super::{completion_facets, completion_of, matches, Filter, Game};
+        let game = |status: &str, min, last, starts| Game {
+            completion: (!status.is_empty()).then(|| status.into()),
+            playtime_min: min,
+            last_played: last,
+            play_count: starts,
+            ..Game::new_custom("Game".into(), None)
+        };
+        for (g, want) in [
+            (game("", 0, 0, 0), "Not Played"),
+            (game("", 0, 0, 3), "Not Played"), // only installed from here
+            (game("", 19, 0, 9), "Played"),
+            (game("", 0, 5, 1), "Played"),
+            (game("Not Played", 19, 5, 1), "Played"),
+            (game("Not Played", 0, 0, 0), "Not Played"),
+            (game("Plan to Play", 19, 5, 1), "Plan to Play"),
+            (game("Beaten", 0, 0, 0), "Beaten"),
+        ] {
+            assert_eq!(completion_of(&g), want);
+            assert_eq!(matches(&g, Filter::All, "", "", "", "Not Played"), want == "Not Played");
+            assert_eq!(completion_facets(&[g]), [(want.to_string(), 1)]);
+        }
+    }
+
+    #[test]
+    fn only_filters_and_sorting_jump_to_the_top() {
+        use super::{Filter, Shown, Sort};
+        let a = Shown { search: String::new(), filter: Filter::All, sort: Sort::Name, picked: Default::default(), collection: None };
+        let mut last = None;
+        assert!(!a.replaces(&mut last)); // startup
+        assert!(!a.replaces(&mut last)); // a game changed or was added
+        for b in [
+            Shown { sort: Sort::Added, ..a.clone() },
+            Shown { search: "zelda".into(), ..a.clone() },
+            Shown { filter: Filter::Installed, ..a.clone() },
+            Shown { picked: ["", "", "", "Played"].map(String::from), ..a.clone() },
+            Shown { collection: Some(1), ..a.clone() },
+        ] {
+            assert!(b.replaces(&mut last) && !b.replaces(&mut last));
+        }
+    }
+
     #[test]
     fn stat_boxes_wrap() {
         let ctx = egui::Context::default();

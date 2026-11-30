@@ -4,6 +4,8 @@
 - One row: tabs, search, the open collection (if any), Filters, sort, cover size, Grid/List, game count, then the app buttons
   (Scan folders, Health and Refresh are under Tools). `fit` folds it step by step from measured widths: shorter search, no count,
   app buttons in Menu, size and Grid/List in View, and last the controls in a row of their own. Search always stays visible.
+- Status is `Game::status()` everywhere it's shown or filtered: a game with playtime or a last-played date and no status, or still Not Played, counts as Played. Saved statuses don't change. Launches don't count, as starting an install adds one.
+- Changing the search, a filter, the sort or the collection jumps to the top and clears the cursor (`Shown` in `ui.rs`); game updates don't.
 - Filters panel (`filters`, `panel`): quick filters, store, platform, tag, status, Clear filters, Save as collection. The button is lit
   and shows how many are on (tooltip lists them); its X clears those only, not the search or the open collection.
 - egui's memory holds one open popup, so the panel keeps its own state (`filters_open`) and closes itself; the `facet_picker` lists

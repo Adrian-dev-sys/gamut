@@ -55,7 +55,7 @@ impl Col {
         match self {
             Col::Name => g.name.clone(),
             Col::Platform => platform_tag(g, mixed),
-            Col::Completion => g.completion.clone().unwrap_or_default(),
+            Col::Completion => g.status().unwrap_or_default().to_string(),
             Col::Playtime => if g.playtime_min > 0 { util::playtime(g.playtime_min) } else { String::new() },
             Col::LastPlayed => if g.last_played > 0 { util::date(g.last_played) } else { String::new() },
             Col::Added => if g.added > 0 { util::date(g.added) } else { String::new() },
