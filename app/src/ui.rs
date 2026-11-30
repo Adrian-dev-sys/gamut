@@ -3573,7 +3573,12 @@ impl eframe::App for GamutApp {
                 let clicked = match (self.ach_tab.as_mut(), self.stats_tab.as_mut()) {
                     (Some(ov), _) => {
                         let busy = !self.workers.ach_busy.lock().unwrap().is_empty();
-                        crate::ach_tab::show(ui, ov, &mut self.small_thumbs, busy)
+                        let open = crate::ach_tab::show(ui, ov, &mut self.small_thumbs, busy);
+                        if open.is_some() {
+                            // The game's own achievements.
+                            self.detail_tab_next = Some(1);
+                        }
+                        open
                     }
                     (_, Some(st)) => crate::stats_tab::show(ui, st, &self.games, &mut self.small_thumbs),
                     _ if self.coll_tab => {

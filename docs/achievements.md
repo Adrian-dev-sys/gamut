@@ -57,7 +57,7 @@ CLI: `gamut-cli --data <dir> achievements APPID` prints what Steam returns, with
 Locked icons are drawn in greyscale, also the stores' own locked ones: `gray+<url>` goes to a texture loader (`app/src/gray.rs`), since egui can only tint.
 
 ## Achievements tab (`app/src/ach_tab.rs`)
-- Reads only the cache: `achievement_progress` (one `Progress` per game) and `unlocked_achievements` (latest / rarest). Hidden games are left out; clicking opens the game.
+- Reads only the cache: `achievement_progress` (one `Progress` per game) and `unlocked_achievements` (latest / rarest). Hidden games are left out; clicking an achievement or a game opens the game on its Achievements tab.
 - Everything shown is worked out in `Overview::build`; the game list again when a filter or the sort changes. Drawing only reads the results. Library, game and achievement changes mark it dirty; it rereads at most every 3 s and keeps the `View` (tab, search, filters, sort). Leaving the tab resets it.
 - **Overview**: tiles, latest and rarest unlocks, almost finished games (60%+), latest perfect games, started games by completion, unlocks by rarity, unlocks by store, PlayStation trophies and RA points (only if there are any). Unlocks over time are in Statistics.
 - **Games**: search, status, store, ten sorts in both directions. Games without a value (no rarity, unknown date, never played, nothing left) go last in both. Each card also shows what it's sorted by.
