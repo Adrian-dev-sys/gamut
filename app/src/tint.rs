@@ -10,7 +10,8 @@ const DIM_TEXT: f32 = 4.5;
 const BRIGHT_TEXT: f32 = 7.0;
 
 /// Rings of faint copies that make up the title's soft shadow: radius, copies and opacity.
-const TITLE_SHADOW: [(f32, usize, u8); 4] = [(1.5, 8, 34), (3.5, 10, 20), (6.0, 12, 11), (9.0, 14, 6)];
+/// After changing them, measure `NEAR_LETTERS` (in the tests) again.
+const TITLE_SHADOW: [(f32, usize, u8); 4] = [(1.5, 8, 60), (3.0, 10, 32), (5.5, 12, 14), (9.0, 14, 7)];
 
 // How much of the tint each surface gets, at its strongest end.
 pub const STRIP: f32 = 0.5;
@@ -23,6 +24,8 @@ pub const ROW: f32 = 0.1;
 
 /// The banner's art is this much taller than the banner, so it fades out behind the header.
 pub const ART: f32 = 1.3;
+/// Where on the art its fade starts (0 = top, 1 = bottom). Higher shows more of it, but fades out faster.
+const FADE_FROM: f32 = 0.45;
 /// How far below the art the page's color reaches.
 const PAGE_FADE: f32 = 800.0;
 /// Opacity of the grain over the banner's fade, at its strongest (of 255).
@@ -165,9 +168,10 @@ fn ramp(ctx: &Context, down: bool) -> TextureHandle {
 pub fn banner_fade(ui: &Ui, art: Rect) {
     let page = page();
     let below = Rect::from_min_size(art.left_bottom(), egui::vec2(art.width(), PAGE_FADE));
-    rows(ui, art, None, |t| Color32::TRANSPARENT.lerp_to_gamma(page, ease(t)));
+    let fade = art.with_min_y(egui::lerp(art.y_range(), FADE_FROM));
+    rows(ui, fade, None, |t| Color32::TRANSPARENT.lerp_to_gamma(page, ease(t)));
     rows(ui, below, None, |t| page.lerp_to_gamma(theme::BG(), ease(t)));
-    let grainy = Rect::from_min_size(art.min, art.size() * egui::vec2(1.0, 1.5));
+    let grainy = fade.with_max_y(art.bottom() + art.height() * 0.5);
     rows(ui, grainy, Some(grain(ui.ctx())), |t| Color32::from_white_alpha((GRAIN * (t * std::f32::consts::PI).sin()).round() as u8));
 }
 
@@ -268,7 +272,7 @@ mod tests {
     use crate::theme::{ACCENT, ACCENT_2, BG, CARD, DANGER, GOOD, PANEL, TEXT, TEXT_DIM};
 
     /// How much the title's shadow darkens the pixels next to its letters, at least: 95% of them in a render.
-    const NEAR_LETTERS: f32 = 0.29;
+    const NEAR_LETTERS: f32 = 0.42;
 
     #[test]
     fn nothing_changes_without_a_tint() {
@@ -389,7 +393,8 @@ mod tests {
         scoped(Color32::WHITE, 1.0, || {
             // The last line and the one above it.
             for (h, up) in [200.0, 380.0, 700.0].into_iter().flat_map(|h| [(h, 30.0), (h, 70.0)]) {
-                let bg = Color32::WHITE.lerp_to_gamma(page(), ease((h - up) / (h * ART)));
+                let t = egui::remap_clamp((h - up) / (h * ART), FADE_FROM..=1.0, 0.0..=1.0);
+                let bg = Color32::WHITE.lerp_to_gamma(page(), ease(t));
                 let got = contrast(Color32::WHITE, bg.lerp_to_gamma(Color32::BLACK, NEAR_LETTERS));
                 assert!(got >= 3.0, "{h}, {up}: {got}");
             }
