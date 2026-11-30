@@ -47,7 +47,7 @@
 Kept cheap: they only repaint while running.
 - `theme::popup` fades and slides every dialog in (frame drawn inside so it fades too); `theme::appear` is the
   shared 0→1 timer (restarts when an id wasn't drawn for 2 passes).
-- Cards ease their lift/glow on hover and cursor (`animate_bool`); the glow uses the cover's main color
+- Cards ease their lift/glow on hover and cursor (`animate_bool`); the glow uses the cover's dominant color
   (`ThumbCache::color`, computed off-thread from the thumbnail). A soft diagonal shine sweeps in from the
   bottom right, stops partway (`SHINE_REST`) and stays until the card isn't hot (`shine_uv` slides a window over one
   shared texture; tune with the `SHINE_*` constants). Covers fade in as they load; tab switches

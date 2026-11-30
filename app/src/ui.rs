@@ -1712,25 +1712,21 @@ impl GamutApp {
             let banner = Rect::from_min_size(ui.cursor().min, vec2(w, banner_h));
             ui.allocate_rect(banner, Sense::hover());
             let top_r = CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 };
+            let art = banner.with_max_y(banner.top() + banner_h * tint::ART);
             match self.hero.as_ref().and_then(|(_, t)| t.as_ref()) {
                 Some(t) => {
                     let [iw, ih] = t.size();
                     egui::Image::from_texture(t)
-                        .uv(cover_uv(iw as f32 / ih as f32, banner.aspect_ratio()))
+                        .uv(cover_uv(iw as f32 / ih as f32, art.aspect_ratio()))
                         .corner_radius(top_r)
-                        .paint_at(ui, banner);
+                        .paint_at(ui, art);
                 }
                 None => {
-                    ui.painter().rect_filled(banner, top_r, CARD());
+                    ui.painter().rect_filled(art, top_r, CARD());
                 }
             }
-            // Fade the banner's lower part into the panel so the title stays readable.
-            let fade = Rect::from_min_max(pos2(banner.left(), banner.bottom() - banner_h * 0.6), banner.right_bottom());
-            let page = tint::mix(theme::BG(), tint::PAGE);
-            paint_vgradient(ui.painter(), fade, Color32::TRANSPARENT, page);
-            // From there the cover's color fades into the normal background; it scrolls with the page.
-            let below = Rect::from_min_size(banner.left_bottom(), vec2(w, 800.0));
-            paint_vgradient(ui.painter(), below, page, theme::BG());
+            // Keeps the title readable, and scrolls with the page.
+            tint::banner_fade(ui, art);
             close_button(ui, banner.right_top() + vec2(-24.0, 24.0), &mut self.selected);
             if let Some(c) = collections::game_chips(ui, banner.left_top() + vec2(pad, 18.0), w - pad - 80.0, &colls, &g) {
                 self.open_collection(c);

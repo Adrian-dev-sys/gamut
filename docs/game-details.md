@@ -7,7 +7,7 @@ Columns on `games` (added in `db.rs` `ADDED_COLS`): `sort_name`, `user_score`, `
 - "HDR on launch" is `auto_hdr`, shown for games that can be started here. "No" means Gamut leaves Windows HDR alone, not that the game has no HDR.
 
 ## Colors
-- The page is tinted by the cover (`docs/themes.md`). The banner fades into the same color, which fades into `BG` over the next 800 px.
+- The page is tinted by the cover (`docs/themes.md`). `tint::banner_fade`: the banner's art is drawn 1.3 times as tall as the banner, so it fades out behind the header into the same color, which fades into `BG` over the next 800 px. Both fades are eased, with fine grain on top.
 - Play goes from accent to accent 2 and Running is green (`tint::main_button`, still an egui button), darkened for white text.
 - Scores are badges: green from 75, yellow from 50, red below. The achievement bar is a gradient, gold when complete.
 

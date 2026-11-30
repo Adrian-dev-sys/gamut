@@ -18,6 +18,14 @@ pub const ITEM: f32 = 0.15;
 pub const EDGE: f32 = 0.35;
 pub const ROW: f32 = 0.1;
 
+/// The banner's art is this much taller than the banner, so it fades out behind the header.
+pub const ART: f32 = 1.3;
+/// How far below the art the page's color reaches.
+const PAGE_FADE: f32 = 800.0;
+/// Opacity of the grain over the banner's fade, at its strongest (of 255).
+const GRAIN: f32 = 8.0;
+const GRAIN_SIZE: usize = 256;
+
 thread_local! {
     /// The tint and how far it has faded in, only while the game page draws itself.
     static TINT: Cell<Option<(Color32, f32)>> = const { Cell::new(None) };
@@ -115,6 +123,63 @@ fn ramp(ctx: &Context, down: bool) -> TextureHandle {
     t
 }
 
+/// Fades the banner's `art` into the page's color, and that into the normal background, with fine grain on top.
+pub fn banner_fade(ui: &Ui, art: Rect) {
+    let page = mix(theme::BG(), PAGE);
+    let below = Rect::from_min_size(art.left_bottom(), egui::vec2(art.width(), PAGE_FADE));
+    rows(ui, art, None, |t| Color32::TRANSPARENT.lerp_to_gamma(page, ease(t)));
+    rows(ui, below, None, |t| page.lerp_to_gamma(theme::BG(), ease(t)));
+    let grainy = Rect::from_min_size(art.min, art.size() * egui::vec2(1.0, 1.5));
+    rows(ui, grainy, Some(grain(ui.ctx())), |t| Color32::from_white_alpha((GRAIN * (t * std::f32::consts::PI).sin()).round() as u8));
+}
+
+/// Starts and ends slowly, so neither end of a fade shows as a line.
+fn ease(t: f32) -> f32 {
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+/// Fills `rect` with `color` from its top (0) to its bottom (1), times a texture repeated at its own size.
+fn rows(ui: &Ui, rect: Rect, texture: Option<TextureHandle>, color: impl Fn(f32) -> Color32) {
+    const ROWS: u32 = 32;
+    let mut mesh = texture.as_ref().map_or_else(egui::Mesh::default, |t| egui::Mesh::with_texture(t.id()));
+    for i in 0..=ROWS {
+        let t = i as f32 / ROWS as f32;
+        let y = egui::lerp(rect.y_range(), t);
+        for x in [rect.left(), rect.right()] {
+            let pos = pos2(x, y);
+            let uv = texture.as_ref().map_or(egui::epaint::WHITE_UV, |t| ((pos - rect.min) / t.size_vec2()).to_pos2());
+            mesh.vertices.push(egui::epaint::Vertex { pos, uv, color: color(t) });
+        }
+        if i > 0 {
+            let k = i * 2;
+            mesh.add_triangle(k - 2, k - 1, k);
+            mesh.add_triangle(k - 1, k, k + 1);
+        }
+    }
+    ui.painter().add(mesh);
+}
+
+/// Light and dark specks, kept with the context.
+fn grain(ctx: &Context) -> TextureHandle {
+    let id = egui::Id::unique("tint_grain");
+    if let Some(t) = ctx.data(|d| d.get_temp::<TextureHandle>(id)) {
+        return t;
+    }
+    let mut seed = 1u32;
+    let speck = |_| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        let [_, light, alpha, _] = seed.to_le_bytes();
+        if light & 1 == 1 { Color32::from_white_alpha(alpha) } else { Color32::from_black_alpha(alpha) }
+    };
+    let pixels = (0..GRAIN_SIZE * GRAIN_SIZE).map(speck).collect();
+    let image = egui::ColorImage::new([GRAIN_SIZE; 2], pixels);
+    let t = ctx.load_texture("tint_grain", image, egui::TextureOptions::LINEAR_REPEAT);
+    ctx.data_mut(|d| d.insert_temp(id, t.clone()));
+    t
+}
+
 /// A large button with a gradient. Still an egui button, so focus and the controller work as usual.
 pub fn main_button(ui: &mut Ui, enabled: bool, text: &str, from: Color32, to: Color32) -> egui::Response {
     let bg = ui.painter().add(Shape::Noop);
@@ -179,10 +244,15 @@ mod tests {
     #[test]
     fn covers_fade_in_and_textures_are_reused() {
         let ctx = Context::default();
-        let frame = |time: f64, color: Option<Color32>, has_cover: bool| {
+        let mut grains = vec![];
+        let mut frame = |time: f64, color: Option<Color32>, has_cover: bool| {
             let mut got = None;
             let input = egui::RawInput { time: Some(time), ..Default::default() };
-            let mut out = ctx.run_ui(input, |ui| got = Some((cover(ui.ctx(), 1, color, has_cover), ramp(ui.ctx(), true).id(), ramp(ui.ctx(), false).id())));
+            let mut out = ctx.run_ui(input, |ui| {
+                banner_fade(ui, Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(300.0, 200.0)));
+                got = Some((cover(ui.ctx(), 1, color, has_cover), ramp(ui.ctx(), true).id(), ramp(ui.ctx(), false).id()));
+                grains.push(grain(ui.ctx()).id());
+            });
             out.textures_delta.clear();
             got.unwrap()
         };
@@ -194,6 +264,7 @@ mod tests {
         assert!(fades.iter().any(|f| f.0 .1 > 0.0 && f.0 .1 < 1.0) && fades[58].0 .1 == 1.0);
         assert_eq!(frame(1.1, None, true).0, (Color32::RED, 1.0), "kept while a new cover loads");
         assert_eq!(frame(1.2, None, false).0, (ACCENT(), 1.0), "no cover");
+        assert!(grains.iter().all(|g| *g == grains[0]));
     }
 
     #[test]
@@ -230,6 +301,20 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn title_is_readable_on_a_white_banner() {
+        assert_eq!([0.0, 0.5, 1.0].map(ease), [0.0, 0.5, 1.0]);
+        scoped(Color32::YELLOW, 1.0, || {
+            let page = mix(BG(), PAGE);
+            for h in [200.0, 380.0, 700.0] {
+                // `y` below the banner's top. The title is large text, which needs 3:1.
+                let at = |y: f32| contrast(Color32::WHITE, Color32::WHITE.lerp_to_gamma(page, ease(y / (h * ART))));
+                assert!(at(h - 50.0) >= 3.0, "title, {h}: {}", at(h - 50.0));
+                assert!(at(h) >= 4.5, "below the banner, {h}: {}", at(h));
+            }
+        });
     }
 
     #[test]
