@@ -14,7 +14,8 @@
 - Saved as lossy WebP quality 88 with sharp YUV (`YYYY-MM-DD HH-MM-SS.webp`, local time; `webp` crate = libwebp): about half the size of a well-encoded JPEG (tested: 3440x1440 PNG 4.7 MB → JPEG 1.07 MB → WebP 0.4–0.5 MB), opened by Windows Photos and browsers with a 640 px preview; a popup shows the game and a square preview. Popups use `WDA_EXCLUDEFROMCAPTURE`, so they never end up in shots.
 
 ## Views (`app/src/shots_view.rs`)
-- Top-bar tab "Screenshots": games by latest shot, every shot grouped by game (only groups in view are laid out); the name opens the game on its Screenshots tab.
+- Top-bar tab "Screenshots" (`overview`): a filter bar, then a card per game with all its shots, by latest shot. The card's title opens the game on its Screenshots tab.
+- Cards are only as wide as their shots need, so small ones share a row (`pack`, always in order); more than one line of shots takes the full width. Row heights are worked out first, from the text size, so only rows and shots in view are drawn. Shots share a height; the crop hides small differences in width.
 - Details tab "Screenshots N": grouped by local day.
 - Viewer: full window, ←/→/Esc, Full screen (undone on close), Open, Show in folder (`explorer /select,"path"` via `raw_arg`); neighbours preload. Thumbnails are 640 px with mipmaps, decoded on 3 threads only when visible; Steam's own previews (200 px) are too small, so the full image is decoded instead; unseen textures are dropped past 300.
 - Viewer "Delete" (or Del) sends a Gamut shot and its `.thumbs` preview to the Recycle Bin; Steam shots can't be deleted here (Steam Cloud re-syncs them).

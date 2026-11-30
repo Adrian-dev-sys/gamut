@@ -5,8 +5,11 @@ use egui::Align2;
 use gamut_core::model::{Collection, Rule};
 use std::collections::HashMap;
 
-const TILE: f32 = 184.0;
+/// Tiles are at least this wide, and wider to fill the row.
+const TILE: f32 = 190.0;
+const MAX_TILE: f32 = 260.0;
 const GAP: f32 = 16.0;
+const RADIUS: CornerRadius = CornerRadius::same(10);
 /// The built-in Favorites tile; not stored in the database.
 pub(super) const FAVORITES: i64 = -1;
 
@@ -290,59 +293,19 @@ impl GamutApp {
                 self.kb_focus = true;
             }
         }
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("YOUR COLLECTIONS").font(theme::bold(13.0)).color(TEXT_DIM()));
-            let r = ui.available_rect_before_wrap();
-            ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, CARD_HI()));
-        });
-        let avail = ui.available_width() - 8.0;
-        let cols = (((avail + GAP) / (TILE + GAP)).floor() as usize).max(1);
-        self.coll_cols = cols;
         let ids = self.tile_ids();
         let cursor = self.coll_cursor.filter(|_| self.kb_focus);
-        let mut open = None;
-        let mut edit = None;
-        ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
-            // Room for the hover lift and cursor outline above the first row.
-            ui.add_space(10.0);
-            for row in 0..ids.len().div_ceil(cols) {
-                let (row_rect, _) = ui.allocate_exact_size(vec2(avail, TILE + GAP), Sense::hover());
-                for c in 0..cols {
-                    let i = row * cols + c;
-                    let Some(&id) = ids.get(i) else { break };
-                    let rect = Rect::from_min_size(row_rect.min + vec2(c as f32 * (TILE + GAP) + 4.0, 0.0), vec2(TILE, TILE));
-                    let is_cursor = cursor == Some(i);
-                    if is_cursor && ui.ctx().input(|inp| inp.time) < self.coll_scroll_until {
-                        ui.scroll_to_rect(rect.expand(12.0), None);
-                    }
-                    let Some(id) = id else {
-                        if new_tile(ui, rect, is_cursor).clicked() {
-                            self.coll_dialog = Some(CollDialog::new(Vec::new(), None));
-                        }
-                        continue;
-                    };
-                    let Some(coll) = self.collections.iter().find(|c| c.id == id) else { continue };
-                    let (count, covers) = stats.get(&coll.id).cloned().unwrap_or_default();
-                    let texs: Vec<TextureHandle> = covers.iter().filter_map(|&id| self.thumbs.get(id, true).cloned()).collect();
-                    let tint = covers.first().and_then(|&id| self.thumbs.color(id));
-                    let resp = tile(ui, rect, coll, count, &texs, tint, is_cursor);
-                    let resp = if coll.steam.is_some() { resp.on_hover_text("Synced from Steam") } else { resp };
-                    if resp.clicked() {
-                        open = Some(coll.id);
-                    }
-                    if coll.id != FAVORITES {
-                        resp.context_menu(|ui| {
-                            if ui.button(if coll.rule.is_some() { "Edit…" } else { "Rename…" }).clicked() {
-                                edit = Some(coll.id);
-                            }
-                            if ui.button("Delete…").clicked() {
-                                self.confirm_coll_delete = Some(coll.id);
-                            }
-                        });
-                    }
-                }
-            }
-        });
+        let follow = ui.input(|i| i.time) < self.coll_scroll_until;
+        let (cols, click) = tiles(ui, &self.collections, &ids, &stats, cursor, follow, &mut self.thumbs);
+        self.coll_cols = cols;
+        let (mut open, mut edit) = (None, None);
+        match click {
+            Some(Click::New) => self.coll_dialog = Some(CollDialog::new(Vec::new(), None)),
+            Some(Click::Open(id)) => open = Some(id),
+            Some(Click::Edit(id)) => edit = Some(id),
+            Some(Click::Delete(id)) => self.confirm_coll_delete = Some(id),
+            None => {}
+        }
         self.coll_stats = Some(stats);
         if let Some(id) = open {
             self.kb_focus = false;
@@ -543,26 +506,90 @@ impl GamutApp {
     }
 }
 
+enum Click {
+    New,
+    Open(i64),
+    Edit(i64),
+    Delete(i64),
+}
+
+/// Draws the Collections tab: `ids` in order, None for the "new" tile. Returns the number of columns and what was clicked.
+fn tiles(ui: &mut Ui, colls: &[Collection], ids: &[Option<i64>], stats: &Stats, cursor: Option<usize>, follow: bool, thumbs: &mut ThumbCache) -> (usize, Option<Click>) {
+    let mut click = None;
+    // Room for the cursor outline on both sides.
+    let avail = ui.available_width() - 16.0;
+    let cols = (((avail + GAP) / (TILE + GAP)).floor() as usize).max(1);
+    let size = ((avail - GAP * (cols - 1) as f32) / cols as f32).min(MAX_TILE);
+    theme::toolbar(ui, |ui| {
+        ui.label(RichText::new("Your collections").font(theme::bold(theme::body() + 1.0)).color(TEXT()));
+        let n = colls.len();
+        ui.label(RichText::new(format!("{n} collection{}", if n == 1 { "" } else { "s" })).color(TEXT_DIM()));
+    });
+    ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
+        // Room for the hover lift and cursor outline above the first row.
+        ui.add_space(10.0);
+        ui.spacing_mut().item_spacing.y = GAP;
+        for (row, chunk) in ids.chunks(cols).enumerate() {
+            let (line, _) = ui.allocate_exact_size(vec2(avail, size), Sense::hover());
+            for (c, id) in chunk.iter().enumerate() {
+                let rect = Rect::from_min_size(line.min + vec2(c as f32 * (size + GAP) + 4.0, 0.0), egui::Vec2::splat(size));
+                let is_cursor = cursor == Some(row * cols + c);
+                if is_cursor && follow {
+                    ui.scroll_to_rect(rect.expand(12.0), None);
+                }
+                let Some(id) = *id else {
+                    if new_tile(ui, rect, is_cursor).clicked() {
+                        click = Some(Click::New);
+                    }
+                    continue;
+                };
+                let Some(coll) = colls.iter().find(|c| c.id == id) else { continue };
+                let none = (0, Vec::new());
+                let (count, covers) = stats.get(&id).unwrap_or(&none);
+                // Covers only load on screen.
+                let seen = ui.is_rect_visible(rect.expand(8.0));
+                let texs: Vec<TextureHandle> = covers.iter().filter(|_| seen).filter_map(|&id| thumbs.get(id, true).cloned()).collect();
+                let tint = covers.first().and_then(|&id| thumbs.color(id));
+                let resp = tile(ui, rect, coll, *count, &texs, tint, is_cursor);
+                let resp = if coll.steam.is_some() { resp.on_hover_text("Synced from Steam") } else { resp };
+                if resp.clicked() {
+                    click = Some(Click::Open(id));
+                }
+                if id != FAVORITES {
+                    resp.context_menu(|ui| {
+                        if ui.button(if coll.rule.is_some() { "Edit…" } else { "Rename…" }).clicked() {
+                            click = Some(Click::Edit(id));
+                        }
+                        if ui.button("Delete…").clicked() {
+                            click = Some(Click::Delete(id));
+                        }
+                    });
+                }
+            }
+        }
+        ui.add_space(4.0);
+    });
+    (cols, click)
+}
+
 /// White outline for the keyboard / controller cursor.
 fn cursor_ring(p: &egui::Painter, rect: Rect) {
-    p.rect_stroke(rect, CornerRadius::same(4), Stroke::new(3.0, Color32::WHITE), StrokeKind::Outside);
+    p.rect_stroke(rect, RADIUS, Stroke::new(3.0, Color32::WHITE), StrokeKind::Outside);
 }
 
 /// Outlined "+" tile that creates a collection.
 fn new_tile(ui: &mut Ui, rect: Rect, is_cursor: bool) -> egui::Response {
     let resp = ui.interact(rect, ui.scope_id().with("new_coll"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
     let p = ui.painter();
-    let r = CornerRadius::same(4);
-    let hot = resp.hovered() || is_cursor;
-    if hot {
-        p.rect_filled(rect, r, CARD());
-    }
-    p.rect_stroke(rect, r, Stroke::new(1.5, if hot { TEXT_DIM() } else { CARD_HI() }), StrokeKind::Inside);
+    let hot = resp.hovered() || resp.has_focus() || is_cursor;
+    let line = if hot { Stroke::new(1.5, ACCENT()) } else { Stroke::new(1.0, theme::edge()) };
+    p.add(theme::card_shadow().as_shape(rect, RADIUS));
+    p.rect(rect, RADIUS, if hot { CARD() } else { theme::PANEL() }, line, StrokeKind::Inside);
     let c = rect.center() - vec2(0.0, 18.0);
     let s = Stroke::new(2.5, TEXT());
     p.line_segment([c - vec2(11.0, 0.0), c + vec2(11.0, 0.0)], s);
     p.line_segment([c - vec2(0.0, 11.0), c + vec2(0.0, 11.0)], s);
-    p.text(rect.center() + vec2(0.0, 22.0), Align2::CENTER_CENTER, "CREATE A NEW\nCOLLECTION", theme::bold(13.0), TEXT());
+    p.text(rect.center() + vec2(0.0, 22.0), Align2::CENTER_CENTER, "New collection", theme::bold(theme::body() + 1.0), TEXT());
     if is_cursor {
         cursor_ring(p, rect);
     }
@@ -572,19 +599,22 @@ fn new_tile(ui: &mut Ui, rect: Rect, is_cursor: bool) -> egui::Response {
 /// A collection tile: tilted covers under a dark wash, the name and game count on top.
 fn tile(ui: &mut Ui, rect: Rect, c: &Collection, count: usize, covers: &[TextureHandle], tint: Option<Color32>, is_cursor: bool) -> egui::Response {
     let resp = ui.interact(rect, ui.scope_id().with(("coll", c.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let hot = ui.ctx().animate_bool_with_time_and_easing(resp.id.with("hot"), resp.hovered() || is_cursor, 0.18, egui::emath::easing::cubic_out);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}: {}", c.name, games(count))));
+    if !ui.is_rect_visible(rect.expand(8.0)) {
+        return resp;
+    }
+    let hot = ui.ctx().animate_bool_with_time_and_easing(resp.id.with("hot"), resp.hovered() || resp.has_focus() || is_cursor, 0.18, egui::emath::easing::cubic_out);
     let rect = rect.translate(vec2(0.0, -3.0 * hot));
-    let r = CornerRadius::same(4);
     let p = ui.painter().clone();
-    p.add(egui::epaint::Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha(120) }.as_shape(rect, r));
-    p.rect_filled(rect, r, Color32::from_rgb(44, 52, 74));
+    p.add(theme::card_shadow().as_shape(rect, RADIUS));
+    p.rect_filled(rect, RADIUS, CARD());
     if !covers.is_empty() {
         // 3x3 covers on a grid turned by the tilt angle, clipped to the tile.
         let mut clip = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         clip.set_clip_rect(rect.intersect(ui.clip_rect()));
         let angle = -0.5;
         let rot = egui::emath::Rot2::from_angle(angle);
-        let (w, h) = (TILE * 0.40, TILE * 0.60);
+        let (w, h) = (rect.width() * 0.40, rect.width() * 0.60);
         for i in 0..9 {
             let (col, row) = ((i % 3) as f32 - 1.0, (i / 3) as f32 - 1.0);
             // Odd columns shift half a cover, like a staggered shelf.
@@ -593,18 +623,24 @@ fn tile(ui: &mut Ui, rect: Rect, c: &Collection, count: usize, covers: &[Texture
             egui::Image::from_texture(&covers[i % covers.len()]).rotate(angle, vec2(0.5, 0.5)).paint_at(&clip, Rect::from_center_size(center, vec2(w, h)));
         }
         let wash = tint.map_or(Color32::from_black_alpha(150), |t| Color32::from_rgba_unmultiplied(t.r() / 3, t.g() / 3, t.b() / 3, 150));
-        p.rect_filled(rect, r, wash);
+        p.rect_filled(rect, RADIUS, wash);
         paint_vgradient(&p, Rect::from_min_max(pos2(rect.left(), rect.center().y - 20.0), rect.max), Color32::TRANSPARENT, Color32::from_black_alpha(170));
+    }
+    // The covers are square: the page's color goes over their corners.
+    if !covers.is_empty() {
+        corners(&p, rect);
     }
     if is_cursor {
         cursor_ring(&p, rect);
-    } else if hot > 0.01 {
-        p.rect_stroke(rect, r, Stroke::new(1.5, Color32::WHITE.gamma_multiply(0.7 * hot)), StrokeKind::Inside);
+    } else {
+        let line = theme::edge().lerp_to_gamma(ACCENT(), hot);
+        p.rect_stroke(rect, RADIUS, Stroke::new(1.0 + 0.5 * hot, line), StrokeKind::Inside);
     }
-    let mut job = egui::text::LayoutJob::simple(c.name.to_uppercase(), theme::bold(17.0), Color32::WHITE, TILE - 24.0);
+    let mut job = egui::text::LayoutJob::simple(c.name.to_uppercase(), theme::bold(theme::body() + 3.0), Color32::WHITE, rect.width() - 24.0);
     job.halign = Align::Center;
+    job.wrap.max_rows = 4;
     let name = p.layout_job(job);
-    let count_g = p.layout_no_wrap(format!("( {count} )"), theme::bold(13.5), TEXT());
+    let count_g = p.layout_no_wrap(games(count), theme::bold(theme::body() - 0.5), TEXT());
     let total = name.size().y + 4.0 + count_g.size().y;
     let top = rect.center().y - total / 2.0;
     // Centered galley: x is the middle of each line.
@@ -614,6 +650,31 @@ fn tile(ui: &mut Ui, rect: Rect, c: &Collection, count: usize, covers: &[Texture
         paint_bolt(&p, rect.right_bottom() + vec2(-15.0, -15.0));
     }
     resp
+}
+
+fn games(n: usize) -> String {
+    format!("{n} game{}", if n == 1 { "" } else { "s" })
+}
+
+/// Covers what's outside the rounded corners of `rect`, and half a pixel more: the outline hides that edge.
+fn corners(p: &egui::Painter, rect: Rect) {
+    const STEPS: usize = 8;
+    let r = RADIUS.nw as f32;
+    let mut m = egui::Mesh::default();
+    for (corner, dx, dy) in [(rect.left_top(), 1.0, 1.0), (rect.right_top(), -1.0, 1.0), (rect.left_bottom(), 1.0, -1.0), (rect.right_bottom(), -1.0, -1.0)] {
+        let first = m.vertices.len() as u32;
+        m.colored_vertex(corner, theme::BG());
+        m.colored_vertex(corner + vec2(0.0, dy * r), theme::BG());
+        for i in 0..=STEPS {
+            let a = std::f32::consts::FRAC_PI_2 * i as f32 / STEPS as f32;
+            m.colored_vertex(corner + vec2(dx * (r - (r - 0.5) * a.cos()), dy * (r - (r - 0.5) * a.sin())), theme::BG());
+        }
+        m.colored_vertex(corner + vec2(dx * r, 0.0), theme::BG());
+        for i in 0..STEPS as u32 + 2 {
+            m.add_triangle(first, first + 1 + i, first + 2 + i);
+        }
+    }
+    p.add(m);
 }
 
 /// Small lightning bolt badge marking a dynamic (filter-based) collection.
@@ -628,6 +689,52 @@ fn paint_bolt(p: &egui::Painter, c: egui::Pos2) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tiles_fit_and_match_the_columns() {
+        let _colors = theme::COLORS.read();
+        let ctx = egui::Context::default();
+        let dir = std::env::temp_dir().join(format!("gamut-coll-{}", std::process::id()));
+        let mut thumbs = ThumbCache::new(&ctx, gamut_core::Paths::at(dir.clone()).unwrap(), 0);
+        let long = "A really long collection name that goes on and on, and then on for much longer than anyone would ever need it to be";
+        let colls: Vec<Collection> = (0..9)
+            .map(|id| Collection { id, name: [long, "RPG"][id as usize % 2].into(), rule: None, games: Default::default(), steam: None, sort: None })
+            .collect();
+        let ids: Vec<Option<i64>> = [None].into_iter().chain((0..9).map(Some)).collect();
+        for (w, expect) in [(230.0, 1), (440.0, 2), (700.0, 3), (1280.0, 6), (3440.0, 16)] {
+            let mut shapes = Vec::new();
+            let mut cols = 0;
+            for i in 0..3 {
+                let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(w, 4000.0));
+                let input = egui::RawInput { screen_rect: Some(screen), time: Some(i as f64), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| cols = tiles(ui, &colls, &ids, &Stats::new(), Some(3), true, &mut thumbs).0);
+                out.textures_delta.clear();
+                shapes = out.shapes;
+            }
+            assert_eq!(cols, expect, "at {w}");
+            let mut squares: Vec<Rect> = Vec::new();
+            for c in &shapes {
+                let r = match &c.shape {
+                    egui::Shape::Text(t) if !t.galley.text().trim().is_empty() => t.visual_bounding_rect(),
+                    egui::Shape::Rect(r) if r.blur_width == 0.0 => r.rect,
+                    _ => continue,
+                };
+                assert!(r.left() >= 0.0 && r.right() <= w, "at {w}: {:?}", c.shape);
+                if matches!(&c.shape, egui::Shape::Rect(_)) && r.width() >= TILE - 1.0 && (r.width() - r.height()).abs() < 0.1 {
+                    squares.push(r);
+                }
+            }
+            let size = squares[0].width();
+            // The lifted tile (the cursor's) isn't in line with the others.
+            let top = squares.iter().map(|r| r.top()).fold(f32::MAX, f32::min);
+            let first_row = squares.iter().filter(|r| r.top() < top + size / 2.0).map(|r| r.left() as i32).collect::<std::collections::HashSet<_>>();
+            assert_eq!(first_row.len(), cols.min(ids.len()), "at {w}: arrows move by what's drawn");
+            assert!(size <= MAX_TILE);
+            let names = shapes.iter().filter_map(|c| if let egui::Shape::Text(t) = &c.shape { Some(t) } else { None });
+            assert!(names.filter(|t| t.galley.text().starts_with("A REALLY")).all(|t| t.visual_bounding_rect().height() < size), "at {w}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn tag_rules_and_or() {
