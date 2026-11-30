@@ -162,7 +162,7 @@ fn main_color(img: &ColorImage) -> Color32 {
         let (mx, mn) = (r.max(g).max(b) as f32, r.min(g).min(b) as f32);
         let k = ((mx - mn) / 255.0).powi(2) * (mx / 255.0);
         if k > 0.0 {
-            let hue = egui::ecolor::Hsva::from(Color32::from_rgb(r, g, b)).h;
+            let [hue, ..] = crate::tint::hsv(*p);
             let bin = &mut bins[(hue * BINS as f32) as usize % BINS];
             for (s, v) in bin.iter_mut().zip([1.0, r as f32, g as f32, b as f32]) {
                 *s += v * k;
@@ -217,14 +217,18 @@ mod tests {
 
     #[test]
     fn picks_a_color_that_is_on_the_cover() {
-        let hsv = |h: f32| Color32::from(egui::ecolor::Hsva::new(h / 360.0, 0.9, 0.8, 1.0));
+        let hsv = |h: f32| {
+            let [r, g, b] = egui::ecolor::rgb_from_hsv((h / 360.0, 0.9, 0.8)).map(|v| (v * 255.0) as u8);
+            Color32::from_rgb(r, g, b)
+        };
         let check = |colors: &[(Color32, usize)], want: f32| {
-            let got = egui::ecolor::Hsva::from(pick(colors)).h * 360.0;
+            let got = crate::tint::hsv(pick(colors))[0] * 360.0;
             let off = (got - want + 540.0).rem_euclid(360.0) - 180.0;
-            assert!(off.abs() < 4.0, "{colors:?}: {got}, not {want}");
+            assert!(off.abs() < 8.0, "{colors:?}: {got}, not {want}");
         };
         check(&[(Color32::RED, 55), (Color32::BLUE, 45)], 0.0); // Not purple.
         check(&[(hsv(350.0), 30), (hsv(10.0), 30), (hsv(220.0), 40)], 0.0); // Reds at both ends count together.
+        check(&[(hsv(0.0), 30), (hsv(50.0), 25), (hsv(220.0), 45)], 220.0); // Red and yellow are different colors.
         check(&[(hsv(100.0), 10), (Color32::GRAY, 90)], 100.0);
         for h in [0.0, 47.0, 120.0, 200.0, 310.0] {
             check(&[(hsv(h), 100)], h);

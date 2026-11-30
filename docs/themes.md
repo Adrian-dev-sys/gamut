@@ -9,5 +9,7 @@
 - Layers, all from the theme's colors, on a `BG` page: `card` (raised, title strip; raises its buttons with `raised_widgets`), `tile` (label over a value, optional dot), `toolbar` (tabs and filters, readable selection) and `item` (list entry, edge without a shadow). Parts: `edge()`, `well()` (sunken) and `card_shadow()`. Used by Statistics and the game page so far.
 - Tint (`tint.rs`), game page only: `details()` draws inside `tint::scoped` with the cover's dominant color (`ThumbCache::color`: its strongest hue, not an average, as red and blue would make purple), or the accent color for gray or missing covers. It fades in once the cover has loaded.
 - The layers get their share of it through `tint::mix`, which changes nothing outside `scoped`, so other pages keep their look. `STRENGTH` scales it all; the constants below it are per layer. `tile_lit` (Completion) has its own color, so neither the cover nor `STRENGTH` changes it.
-- Every tint is darkened to the same luminance. On tinted boxes, use `tint::ink` (text) and `tint::legible` (marks); the tests check the contrast for all hues with the built-in theme.
+- Every tint is darkened to the same luminance (`deep`). Dark orange is brown, so orange becomes an ember red, or gold when it's closer to yellow. `blend` keeps tints saturated on the bluish surfaces.
+- Use `tint::hsv` for hues: egui's `Hsva` is linear, which crowds the warm hues together.
+- On tinted boxes, use `tint::ink` (text) and `tint::legible` (marks); the tests check the contrast for all hues with the built-in theme.
 - `tint::fade` paints gradients that can have round corners (a fading texture on a normal rectangle).

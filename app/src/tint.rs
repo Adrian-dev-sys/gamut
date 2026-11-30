@@ -61,16 +61,50 @@ pub fn active() -> bool {
 
 /// `base` with some of the tint; unchanged without one.
 pub fn mix(base: Color32, amount: f32) -> Color32 {
-    TINT.get().map_or(base, |(c, fade)| base.lerp_to_gamma(c, (amount * fade * STRENGTH).clamp(0.0, 1.0)))
+    TINT.get().map_or(base, |(c, fade)| blend(base, c, (amount * fade * STRENGTH).clamp(0.0, 1.0)))
+}
+
+/// Mixes in some of a `deep` color. The theme's bluish surfaces would dull warm ones, so it brings the saturation back.
+pub fn blend(base: Color32, deep: Color32, amount: f32) -> Color32 {
+    let mixed = base.lerp_to_gamma(deep, amount);
+    mixed.lerp_to_gamma(at_luminance(deep, luminance(mixed)), (amount * 1.3).min(1.0))
 }
 
 /// The color's hue at a fixed, dark luminance.
 pub fn deep(color: Color32) -> Color32 {
-    let mut hsv = egui::ecolor::Hsva::from(color);
-    (hsv.s, hsv.v) = (hsv.s.clamp(0.4, 0.75), 1.0);
-    let c = Rgba::from(hsv);
-    let k = LUMINANCE / luminance(Color32::from(c));
-    Color32::from(Rgba::from_rgb(c.r() * k, c.g() * k, c.b() * k))
+    let [h, s, _] = hsv(color);
+    let (h, s) = not_brown(h * 360.0).map_or((h, s.clamp(0.45, 0.58)), |hue| (hue / 360.0, 0.68));
+    let [r, g, b] = egui::ecolor::rgb_from_hsv((h, s, 1.0)).map(|v| (v * 255.0).round() as u8);
+    at_luminance(Color32::from_rgb(r, g, b), LUMINANCE)
+}
+
+/// Dark orange is brown, so it becomes an ember red, or gold when it's closer to yellow. None for other hues.
+fn not_brown(hue: f32) -> Option<f32> {
+    match hue {
+        8.0..34.0 => Some(egui::remap(hue, 8.0..=34.0, 8.0..=12.0)),
+        34.0..50.0 => Some(egui::remap(hue, 34.0..=50.0, 44.0..=50.0)),
+        _ => None,
+    }
+}
+
+/// Hue, saturation and value from the sRGB channels, each 0 to 1. egui's `Hsva` is linear,
+/// which crowds the warm hues together (orange is at 13 degrees instead of 30) and changes the saturation.
+pub fn hsv(c: Color32) -> [f32; 3] {
+    let [r, g, b, _] = c.to_array().map(|v| v as f32 / 255.0);
+    egui::ecolor::hsv_from_rgb([r, g, b]).into()
+}
+
+/// The same hue and saturation at another luminance.
+fn at_luminance(color: Color32, target: f32) -> Color32 {
+    let mut rgb = [color.r(), color.g(), color.b()].map(f32::from);
+    let now = |rgb: [f32; 3]| rgb.map(|v| v.round() as u8);
+    for _ in 0..3 {
+        let [r, g, b] = now(rgb);
+        let k = (target / luminance(Color32::from_rgb(r, g, b)).max(0.0001)).powf(1.0 / 2.2);
+        rgb = rgb.map(|v| v * k);
+    }
+    let [r, g, b] = now(rgb);
+    Color32::from_rgb(r, g, b)
 }
 
 fn luminance(c: Color32) -> f32 {
@@ -232,6 +266,20 @@ mod tests {
         });
         assert!(std::panic::catch_unwind(|| scoped(Color32::RED, 1.0, || panic!("expected"))).is_err());
         assert_eq!(theme::edge(), edge, "also after a panic");
+    }
+
+    #[test]
+    fn tints_keep_their_color() {
+        for h in 0..72 {
+            let [r, g, b] = egui::ecolor::rgb_from_hsv((h as f32 / 72.0, 0.65, 0.93)).map(|v| (v * 255.0) as u8);
+            let color = Color32::from_rgb(r, g, b);
+            assert!((luminance(deep(color)) - LUMINANCE).abs() < 0.006, "{color:?}: {}", luminance(deep(color)));
+            let [hue, s, _] = hsv(scoped(color, 1.0, || mix(BG(), PAGE)));
+            assert!(s > 0.45, "{color:?} is dull: {s}");
+            assert!(!(20.0..38.0).contains(&(hue * 360.0)), "{color:?} is brown: {}", hue * 360.0);
+        }
+        assert_eq!(blend(BG(), deep(Color32::RED), 0.0), BG());
+        assert!((hsv(Color32::from_rgb(255, 128, 0))[0] * 360.0 - 30.0).abs() < 1.0);
     }
 
     #[test]

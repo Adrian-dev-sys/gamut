@@ -332,7 +332,7 @@ pub fn tile(ui: &mut egui::Ui, label: &str, value: &str, dot: Option<Color32>) -
 
 /// A `tile` lit in its dot's color.
 pub fn tile_lit(ui: &mut egui::Ui, label: &str, value: &str, color: Color32) -> egui::Response {
-    paint_tile(ui, label, value, Some(color), CARD_HI().lerp_to_gamma(tint::deep(color), tint::TILE))
+    paint_tile(ui, label, value, Some(color), tint::blend(CARD_HI(), tint::deep(color), tint::TILE))
 }
 
 /// `lit` is the color at the top; it fades into `CARD_HI`.
