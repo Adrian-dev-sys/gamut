@@ -188,18 +188,6 @@ fn library(ui: &mut Ui, s: &mut Config, info: &Info, checks: &KeyChecks, asks: &
         ui.hyperlink_to("Get a SteamGridDB key", "https://www.steamgriddb.com/profile/preferences/api");
     });
     gap(ui);
-    theme::card(ui, "IGDB", |ui| {
-        ui.label(theme::note("Metadata and covers for games not on Steam."));
-        row(ui, "Client ID", |ui| field(ui, &mut s.igdb_client_id, "", false, 0.0));
-        row(ui, "Client secret", |ui| field(ui, &mut s.igdb_client_secret, "", true, 0.0));
-        row(ui, "Status", |ui| checks.status(ui, keycheck::IGDB));
-        ui.hyperlink_to("Register a Twitch app for IGDB", "https://dev.twitch.tv/console/apps");
-        ui.label(theme::note(
-            "Any app name, redirect URL http://localhost, category Application Integration; needs a Twitch account with \
-             two-factor sign-in.",
-        ));
-    });
-    gap(ui);
     theme::card(ui, "RetroAchievements", |ui| {
         ui.label(theme::note("Achievements for emulated games, matched by platform and title."));
         row(ui, "Username", |ui| field(ui, &mut s.ra_user, "", false, 0.0));
@@ -218,6 +206,18 @@ fn library(ui: &mut Ui, s: &mut Config, info: &Info, checks: &KeyChecks, asks: &
         if ui.button("Preview").clicked() {
             asks.push(Ask::PreviewPopup);
         }
+    });
+    gap(ui);
+    theme::card(ui, "IGDB", |ui| {
+        ui.label(theme::note("Metadata and covers for games not on Steam."));
+        row(ui, "Client ID", |ui| field(ui, &mut s.igdb_client_id, "", false, 0.0));
+        row(ui, "Client secret", |ui| field(ui, &mut s.igdb_client_secret, "", true, 0.0));
+        row(ui, "Status", |ui| checks.status(ui, keycheck::IGDB));
+        ui.hyperlink_to("Register a Twitch app for IGDB", "https://dev.twitch.tv/console/apps");
+        ui.label(theme::note(
+            "Any app name, redirect URL http://localhost, category Application Integration; needs a Twitch account with \
+             two-factor sign-in.",
+        ));
     });
     gap(ui);
     theme::card(ui, "Playnite", |ui| {
@@ -359,27 +359,28 @@ impl GamutApp {
     pub(super) fn settings_window(&mut self, ctx: &egui::Context) {
         let Some(s) = self.settings.as_mut() else { return };
         self.key_checks.update(s, ctx);
-        let info = Info {
-            steam_id: gamut_core::steam::steam_path().and_then(|p| gamut_core::steam::detect_steam_id(&p)).unwrap_or_default(),
-            sk_dir: gamut_core::specialk::install_dir("").map(|p| p.display().to_string()),
+        // Some of it is looked up on disk, so only for the tab that shows it.
+        let info = |shown: usize| Info {
+            steam_id: (shown == 0).then(gamut_core::steam::steam_path).flatten().and_then(|p| gamut_core::steam::detect_steam_id(&p)).unwrap_or_default(),
+            sk_dir: (shown == 2).then(|| gamut_core::specialk::install_dir("")).flatten().map(|p| p.display().to_string()),
             sk_update: self.workers.sk_update.lock().unwrap().clone(),
             sk_installing: self.workers.sk_installing.load(Ordering::Relaxed),
-            reshade: gamut_core::reshade::version(&self.workers.reshade_cache()),
+            reshade: (shown == 3).then(|| gamut_core::reshade::version(&self.workers.reshade_cache())).flatten(),
             importing: self.workers.importing.1.load(Ordering::Relaxed) > 0,
             root: self.paths.root.display().to_string(),
-            own_theme: theme::file(&self.paths.root).exists(),
+            own_theme: shown == 5 && theme::file(&self.paths.root).exists(),
         };
         let changed = *s != *self.cfg.read().unwrap();
         let (mut asks, mut restore, mut store, mut thumbs_gone) = (Vec::new(), None, None, false);
         let checks = &self.key_checks;
         let (save, open) = frame(ctx, &mut self.settings_tab, changed, |ui, tab| match tab {
-            0 => library(ui, s, &info, checks, &mut asks),
+            0 => library(ui, s, &info(tab), checks, &mut asks),
             1 => store = stores::tab(ui, s, &self.lib, &self.workers, &self.paths.root, &mut self.sign_in),
-            2 => special_k(ui, &mut s.specialk, &info, &mut asks),
-            3 => reshade(ui, &mut s.reshade, &info, &mut asks),
+            2 => special_k(ui, &mut s.specialk, &info(tab), &mut asks),
+            3 => reshade(ui, &mut s.reshade, &info(tab), &mut asks),
             4 => backups::tab(ui, &mut s.backup, &self.paths, &self.workers, &mut self.backup_list, &mut restore),
             _ => {
-                general(ui, s, &info, &mut asks);
+                general(ui, s, &info(tab), &mut asks);
                 let backups = gamut_core::backup::dir(&self.paths, &s.backup);
                 thumbs_gone = storage::section(ui, &mut self.storage, &self.paths, backups);
             }
