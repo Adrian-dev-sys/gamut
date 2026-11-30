@@ -47,7 +47,7 @@ impl ThumbCache {
                     id
                 };
                 let w = width.load(Ordering::Relaxed);
-                let img = load(&paths, id, w).map(|i| ([main_color(&i), crate::palette::main(&i)], i, w));
+                let img = load(&paths, id, w).map(|(colors, i)| (colors, i, w));
                 queue.0.lock().unwrap().in_flight.remove(&id);
                 if tx.send((id, img)).is_err() {
                     break;
@@ -193,15 +193,26 @@ fn main_color(img: &ColorImage) -> Color32 {
     Color32::from(hsv)
 }
 
-fn load(paths: &Paths, id: i64, w: u32) -> Option<ColorImage> {
+/// A cover's colors, and its image at that width.
+fn load(paths: &Paths, id: i64, w: u32) -> Option<([Color32; 2], ColorImage)> {
     let thumb = paths.thumb(id);
     if !thumb.exists() {
         // Rebuild a deleted thumbnail from the stored cover.
         let bytes = std::fs::read(paths.cover(id)).ok()?;
         images::store_cover(&bytes, &paths.cover(id), &thumb).ok()?;
     }
-    let img = images::decode(&thumb, w).ok()?;
-    Some(ColorImage::from_rgba_unmultiplied([img.width as usize, img.height as usize], &img.pixels))
+    let img = images::decode(&thumb, images::THUMB_W).ok()?;
+    let size = [img.width as usize, img.height as usize];
+    let full = ColorImage::from_rgba_unmultiplied(size, &img.pixels);
+    // From the full thumbnail, so the colors don't depend on the grid's size.
+    let colors = [main_color(&full), crate::palette::main(&full)];
+    if img.width <= w {
+        return Some((colors, full));
+    }
+    let h = (img.height as u64 * w as u64 / img.width as u64).max(1) as u32;
+    let full = image::RgbaImage::from_raw(img.width, img.height, img.pixels)?;
+    let small = image::imageops::resize(&full, w, h, image::imageops::FilterType::Triangle);
+    Some((colors, ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &small)))
 }
 
 /// One-off decode for large images (detail panel banner).

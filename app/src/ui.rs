@@ -1738,6 +1738,14 @@ impl GamutApp {
                 pos2(banner.left() + pad, banner.bottom() - cover_w * 1.5 * 0.55),
                 vec2(cover_w, cover_w * 1.5),
             );
+            // Title sits on the faded banner, right of the cover. Its shadow goes below the cover.
+            let text_x = cover.right() + 24.0;
+            let title_w = banner.right() - pad - text_x;
+            let mut job = egui::text::LayoutJob::simple(g.name.clone(), FontId::proportional(30.0), Color32::WHITE, title_w);
+            job.wrap.max_rows = 2;
+            let galley = ui.painter().layout_job(job);
+            let tpos = pos2(text_x, banner.bottom() - galley.size().y - 14.0);
+            tint::title_shadow(ui, Rect::from_min_size(tpos, galley.size()));
             let shadow = egui::epaint::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(170) };
             ui.painter().add(shadow.as_shape(cover, CornerRadius::same(8)));
             match self.thumbs.get(id, g.has_cover) {
@@ -1759,14 +1767,6 @@ impl GamutApp {
                 }
             }
 
-            // Title sits on the faded banner, right of the cover.
-            let text_x = cover.right() + 24.0;
-            let title_w = banner.right() - pad - text_x;
-            let mut job = egui::text::LayoutJob::simple(g.name.clone(), FontId::proportional(30.0), Color32::WHITE, title_w);
-            job.wrap.max_rows = 2;
-            let galley = ui.painter().layout_job(job);
-            let tpos = pos2(text_x, banner.bottom() - galley.size().y - 14.0);
-            tint::title_shadow(ui, Rect::from_min_size(tpos, galley.size()));
             ui.painter().galley_with_override_text_color(tpos + vec2(0.0, 2.0), galley.clone(), Color32::from_black_alpha(200));
             ui.painter().galley(tpos, galley, Color32::WHITE);
 
