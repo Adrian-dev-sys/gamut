@@ -21,7 +21,10 @@ pub const BAR: f32 = 0.2;
 pub const ITEM: f32 = 0.14;
 pub const EDGE: f32 = 0.35;
 pub const ROW: f32 = 0.1;
-pub const HEADER: f32 = 0.5;
+pub const HEADER: f32 = 0.35;
+/// With `brand`, card titles get a line this high, with this much of the card's color in it.
+const LINE: f32 = 2.0;
+const LINE_SOFT: f32 = 0.2;
 
 /// The banner's art is this much taller than the banner, so it fades out behind the header.
 pub const ART: f32 = 1.3;
@@ -168,6 +171,19 @@ fn solid(color: Color32) -> Color32 {
 pub fn fade(ctx: &Context, rect: Rect, radius: impl Into<CornerRadius>, color: Color32, down: bool) -> Shape {
     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     egui::epaint::RectShape::filled(rect, radius, color).with_texture(ramp(ctx, down).id(), uv).into()
+}
+
+/// The background of a card's title. With `brand` it's plain, with a thin line below it that goes from accent
+/// to accent 2: a gradient behind every title was too much.
+pub fn strip(ctx: &Context, rect: Rect, radius: CornerRadius) -> Shape {
+    if SECOND.get().is_none() {
+        let [from, to] = ends(CARD_HI(), STRIP);
+        return Shape::Vec(vec![Shape::rect_filled(rect, radius, to), fade(ctx, rect, radius, from, false)]);
+    }
+    let [from, to] = [theme::ACCENT(), theme::ACCENT_2()].map(|c| c.lerp_to_gamma(theme::CARD(), LINE_SOFT));
+    // A mesh, as egui draws thin rectangles as lines in one color.
+    let line = theme::hmesh(rect.with_min_y(rect.bottom() - LINE), from, to);
+    Shape::Vec(vec![Shape::rect_filled(rect, radius, CARD_HI()), line.into()])
 }
 
 /// White that fades out. One texture per direction, kept with the context.
@@ -424,6 +440,27 @@ mod tests {
         });
         assert_eq!(scoped(ACCENT(), 1.0, || ends(CARD_HI(), STRIP)), plain, "nor one after it");
         assert_eq!(plain[1], scoped(ACCENT(), 1.0, || mix(CARD_HI(), ITEM)));
+    }
+
+    #[test]
+    fn card_titles_are_plain_with_a_line_in_our_own_colors() {
+        let _colors = theme::COLORS.read();
+        let ctx = Context::default();
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(200.0, 40.0));
+        let parts = || match strip(&ctx, rect, CornerRadius::ZERO) {
+            Shape::Vec(v) => v,
+            s => vec![s],
+        };
+        let fill = |s: &Shape| if let Shape::Rect(r) = s { Some((r.fill, r.brush.is_some())) } else { None };
+        let page = scoped(ACCENT(), 1.0, parts);
+        assert_eq!(fill(&page[0]), Some((scoped(ACCENT(), 1.0, || mix(CARD_HI(), ITEM)), false)));
+        assert!(fill(&page[1]).is_some_and(|f| f.1), "game pages keep their gradient");
+        let own = brand(parts);
+        assert_eq!(fill(&own[0]), Some((CARD_HI(), false)));
+        let Shape::Mesh(line) = &own[1] else { panic!("no line") };
+        assert_eq!(line.calc_bounds(), rect.with_min_y(38.0));
+        assert!(hsv(line.vertices[1].color)[0] > hsv(line.vertices[0].color)[0] + 0.05, "blue, then purple");
+        assert!(line.vertices.iter().all(|v| contrast(v.color, CARD_HI()) >= 3.0));
     }
 
     #[test]

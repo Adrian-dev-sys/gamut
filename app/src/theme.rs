@@ -409,9 +409,7 @@ pub fn card<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -
             ui.label(RichText::new(title).font(bold(body() + 3.0)).color(TEXT()));
         });
         if let Some([_, idx]) = under {
-            let (rect, [from, to]) = (strip.response.rect, tint::ends(CARD_HI(), tint::STRIP));
-            let base = egui::Shape::rect_filled(rect, top, to);
-            ui.painter().set(idx, egui::Shape::Vec(vec![base, tint::fade(ui.ctx(), rect, top, from, false)]));
+            ui.painter().set(idx, tint::strip(ui.ctx(), strip.response.rect, top));
         }
         let inner = egui::Frame::new().inner_margin(Margin::symmetric(pad, 14)).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -452,6 +450,10 @@ pub fn section(ui: &mut egui::Ui, title: &str) {
 
 /// Horizontal two-color gradient fill.
 pub fn hgradient(p: &egui::Painter, r: egui::Rect, left: Color32, right: Color32) {
+    p.add(hmesh(r, left, right));
+}
+
+pub fn hmesh(r: egui::Rect, left: Color32, right: Color32) -> egui::Mesh {
     let mut m = egui::Mesh::default();
     m.colored_vertex(r.left_top(), left);
     m.colored_vertex(r.right_top(), right);
@@ -459,7 +461,7 @@ pub fn hgradient(p: &egui::Painter, r: egui::Rect, left: Color32, right: Color32
     m.colored_vertex(r.right_bottom(), right);
     m.add_triangle(0, 1, 2);
     m.add_triangle(1, 2, 3);
-    p.add(m);
+    m
 }
 
 /// "GAMUT" wordmark with each letter stepping from ACCENT to ACCENT_2.
