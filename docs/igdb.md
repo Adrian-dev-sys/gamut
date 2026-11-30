@@ -4,7 +4,7 @@ Metadata and art for games not on Steam (`core/src/igdb.rs`).
 
 ## Access
 - IGDB only accepts requests signed by a Twitch developer app (Playnite hides this behind its own server).
-  Settings → IGDB takes the app's Client ID + secret (`igdb_client_id`, `igdb_client_secret`).
+  Settings → Library → IGDB takes the app's Client ID + secret (`igdb_client_id`, `igdb_client_secret`).
 - Token: `POST https://id.twitch.tv/oauth2/token` with client credentials in the form body (never the URL),
   kept in memory until shortly before `expires_in`. A 401 from the API refreshes it once.
 - Bad credentials (`AUTH_ERR`) are remembered for 5 min so a library sweep doesn't hit Twitch per game; the

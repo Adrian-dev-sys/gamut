@@ -1,0 +1,627 @@
+//! The Settings popup: tabs of cards like Edit game, on a copy of the settings that Save applies.
+use super::*;
+use crate::editor::{self, gap, row, scaled};
+use crate::keycheck::{self, KeyChecks};
+use crate::theme::{ACCENT_2, TEXT};
+use egui::{UiBuilder, Vec2};
+use gamut_core::specialk::update::Update;
+use std::path::PathBuf;
+
+const TABS: [&str; 6] = ["Library", "Stores", "Special K", "ReShade", "Backups", "General"];
+const PAD: f32 = 18.0;
+const HEADER: f32 = 56.0;
+const FOOTER: f32 = 60.0;
+
+/// What the tabs show besides the settings.
+struct Info {
+    /// The SteamID Gamut found, and Special K's folder.
+    steam_id: String,
+    sk_dir: Option<String>,
+    sk_update: Option<Update>,
+    sk_installing: bool,
+    reshade: Option<String>,
+    importing: bool,
+    root: String,
+    own_theme: bool,
+}
+
+/// What the buttons that work right away ask for.
+#[derive(Clone, Debug, PartialEq)]
+enum Ask {
+    Playnite,
+    PlayniteFolder,
+    PlayniteDescriptions,
+    PlayniteExtras,
+    PreviewPopup,
+    InstallSpecialK,
+    DownloadReShade,
+    EditTheme,
+    BuiltInTheme,
+    OpenLog,
+    OpenData,
+}
+
+fn popup_size(screen: Vec2) -> Vec2 {
+    vec2((screen.x - 80.0).min(900.0), (screen.y * 0.86).min(860.0)).floor()
+}
+
+/// The popup around a tab's cards; `body` draws them. Returns whether to save and whether to stay open.
+fn frame(ctx: &egui::Context, tab: &mut usize, changed: bool, body: impl FnOnce(&mut Ui, usize)) -> (bool, bool) {
+    let size = popup_size(ctx.content_rect().size());
+    let (mut save, mut open) = (false, true);
+    let frame = egui::Frame::new()
+        .fill(theme::BG())
+        .stroke(Stroke::new(1.0, theme::BORDER()))
+        .corner_radius(12)
+        .shadow(ctx.global_style().visuals.window_shadow);
+    theme::popup(ctx, egui::Id::unique("Settings"), frame, Color32::TRANSPARENT, |ui| {
+        ui.set_min_size(size);
+        ui.set_max_size(size);
+        let all = Rect::from_min_size(ui.cursor().min, size);
+        let (head, rest) = all.split_top_bottom_at_y(all.top() + HEADER);
+        let (mid, foot) = rest.split_top_bottom_at_y(rest.bottom() - FOOTER);
+        header(ui, head, &mut open);
+        let tabs = Rect::from_min_max(mid.min + vec2(PAD, 12.0), mid.max - vec2(PAD, 0.0));
+        let tabs = ui.scope_builder(UiBuilder::new().max_rect(tabs), |ui| tabs_ui(ui, tab)).response.rect;
+        let mid = mid.with_min_y(tabs.bottom() + 12.0);
+        ui.scope_builder(UiBuilder::new().max_rect(mid), |ui| {
+            // Each tab keeps its own scroll position.
+            let area = ScrollArea::vertical().id_salt(("settings_body", *tab)).max_height(mid.height()).auto_shrink([false, false]);
+            area.show(ui, |ui| {
+                let margin = egui::Margin { left: PAD as i8, right: PAD as i8, top: 2, bottom: 14 };
+                egui::Frame::new().inner_margin(margin).show(ui, |ui| body(ui, *tab));
+            });
+        });
+        save = footer(ui, foot, changed, &mut open);
+    });
+    (save, open)
+}
+
+fn header(ui: &mut Ui, rect: Rect, open: &mut bool) {
+    let top = CornerRadius { nw: 11, ne: 11, sw: 0, se: 0 };
+    ui.painter().add(tint::strip(ui.ctx(), rect, top));
+    let title = ui.painter().layout_no_wrap("Settings".into(), theme::bold(theme::body() + 6.0), TEXT());
+    let at = pos2(rect.left() + PAD, rect.center().y - title.size().y / 2.0);
+    ui.painter().galley(at, title, TEXT());
+    let x = Rect::from_center_size(pos2(rect.right() - PAD - 14.0, rect.center().y), Vec2::splat(28.0));
+    let r = ui.scope_builder(UiBuilder::new().max_rect(x), |ui| theme::x_button(ui, 28.0)).inner;
+    if r.on_hover_text("Close without saving (Esc)").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+        *open = false;
+    }
+}
+
+fn tabs_ui(ui: &mut Ui, tab: &mut usize) {
+    theme::toolbar(ui, |ui| {
+        for (t, label) in TABS.iter().enumerate() {
+            let text = RichText::new(*label).size(theme::body() + 1.0);
+            if ui.add(egui::Button::selectable(*tab == t, text).min_size(vec2(0.0, 30.0))).clicked() {
+                *tab = t;
+            }
+        }
+    });
+}
+
+/// Cancel and Save, always visible. True when Save was clicked.
+fn footer(ui: &mut Ui, rect: Rect, changed: bool, open: &mut bool) -> bool {
+    let bottom = CornerRadius { nw: 0, ne: 0, sw: 11, se: 11 };
+    ui.painter().rect_filled(rect, bottom, theme::PANEL());
+    ui.painter().hline(rect.x_range(), rect.top(), Stroke::new(1.0, theme::edge()));
+    let inner = UiBuilder::new().max_rect(rect.shrink2(vec2(PAD, 0.0))).layout(Layout::right_to_left(Align::Center));
+    ui.scope_builder(inner, |ui| {
+        theme::raised_widgets(ui);
+        if ui.add(egui::Button::new("Cancel").min_size(vec2(90.0, 36.0))).clicked() {
+            *open = false;
+        }
+        let text = RichText::new("Save").size(theme::body() + 1.0);
+        let save = tint::sized_button(ui, true, text, vec2(120.0, 36.0), ACCENT(), ACCENT_2()).clicked();
+        if changed {
+            ui.add_space(6.0);
+            ui.label(RichText::new("Unsaved changes").color(TEXT_DIM()));
+        }
+        save
+    })
+    .inner
+}
+
+/// A text field as wide as fits, with `room` left on its right.
+pub(super) fn field(ui: &mut Ui, v: &mut String, hint: &str, secret: bool, room: f32) {
+    let w = (ui.available_width() - scaled(room)).max(90.0);
+    editor::field_ui(ui, |ui| ui.add(egui::TextEdit::singleline(v).password(secret).hint_text(hint).desired_width(w)));
+}
+
+/// A small number; `suffix` is its unit.
+pub(super) fn number<N: egui::emath::Numeric>(ui: &mut Ui, v: &mut N, range: std::ops::RangeInclusive<N>, suffix: &str) {
+    editor::field_ui(ui, |ui| ui.add(egui::DragValue::new(v).range(range).suffix(suffix)));
+}
+
+/// A checkbox for a setting that's saved as "off".
+fn check_not(ui: &mut Ui, off: &mut bool, label: &str) {
+    let mut on = !*off;
+    if ui.checkbox(&mut on, label).changed() {
+        *off = !on;
+    }
+}
+
+fn choose(ui: &mut Ui, id: &str, value: &mut String, w: f32, options: &[(&str, &str)]) {
+    let shown = options.iter().find(|o| o.0 == value).map_or(value.as_str(), |o| o.1).to_string();
+    editor::combo(ui, id, &shown, w, |ui| {
+        for (v, label) in options {
+            if ui.selectable_label(value == v, *label).clicked() {
+                *value = v.to_string();
+            }
+        }
+    });
+}
+
+fn library(ui: &mut Ui, s: &mut Config, info: &Info, checks: &KeyChecks, asks: &mut Vec<Ask>) {
+    theme::card(ui, "Steam", |ui| {
+        row(ui, "Web API key", |ui| field(ui, &mut s.steam_api_key, "", true, 0.0));
+        row(ui, "SteamID64", |ui| field(ui, &mut s.steam_id, &format!("auto: {}", info.steam_id), false, 0.0));
+        row(ui, "Status", |ui| checks.status(ui, keycheck::STEAM));
+        ui.hyperlink_to("Get a Steam Web API key", "https://steamcommunity.com/dev/apikey");
+        ui.label(theme::note("Your profile's game details must be public, or the key must belong to this account."));
+        ui.add_space(8.0);
+        check_not(ui, &mut s.no_steam_collections, "Sync collections from Steam");
+        ui.label(theme::note("Steam's Favorites (as \"To play\") and your own Steam collections, updated on every scan. Steam decides which Steam games are in them; games from elsewhere you add in Gamut stay."));
+        if !s.steam_collections_ignored.is_empty() {
+            ui.horizontal(|ui| {
+                ui.label(theme::note(&format!("{} deleted in Gamut, not synced.", s.steam_collections_ignored.len())));
+                if ui.button("Sync them again").clicked() {
+                    s.steam_collections_ignored.clear();
+                }
+            });
+        }
+    });
+    gap(ui);
+    theme::card(ui, "Folder scanners", |ui| {
+        check_not(ui, &mut s.no_auto_scan, "Scan folders when Gamut starts");
+        ui.label(theme::note(
+            "After the Steam and store sync, each scanner (Tools → Scan folders) adds new games on its own. \
+             Turn it off per scanner there; games you left unticked stay out.",
+        ));
+    });
+    gap(ui);
+    theme::card(ui, "SteamGridDB", |ui| {
+        ui.label(theme::note("Used for covers and banners Steam doesn't have."));
+        row(ui, "API key", |ui| field(ui, &mut s.steamgriddb_key, "", true, 0.0));
+        row(ui, "Status", |ui| checks.status(ui, keycheck::SGDB));
+        ui.hyperlink_to("Get a SteamGridDB key", "https://www.steamgriddb.com/profile/preferences/api");
+    });
+    gap(ui);
+    theme::card(ui, "IGDB", |ui| {
+        ui.label(theme::note("Metadata and covers for games not on Steam."));
+        row(ui, "Client ID", |ui| field(ui, &mut s.igdb_client_id, "", false, 0.0));
+        row(ui, "Client secret", |ui| field(ui, &mut s.igdb_client_secret, "", true, 0.0));
+        row(ui, "Status", |ui| checks.status(ui, keycheck::IGDB));
+        ui.hyperlink_to("Register a Twitch app for IGDB", "https://dev.twitch.tv/console/apps");
+        ui.label(theme::note(
+            "Any app name, redirect URL http://localhost, category Application Integration; needs a Twitch account with \
+             two-factor sign-in.",
+        ));
+    });
+    gap(ui);
+    theme::card(ui, "RetroAchievements", |ui| {
+        ui.label(theme::note("Achievements for emulated games, matched by platform and title."));
+        row(ui, "Username", |ui| field(ui, &mut s.ra_user, "", false, 0.0));
+        row(ui, "Web API key", |ui| field(ui, &mut s.ra_api_key, "", true, 0.0));
+        row(ui, "Status", |ui| checks.status(ui, keycheck::RETRO));
+        ui.hyperlink_to("Get your RetroAchievements key", "https://retroachievements.org/settings");
+    });
+    gap(ui);
+    theme::card(ui, "Achievement popups", |ui| {
+        check_not(ui, &mut s.no_ach_popup, "Pop up new achievements in PC games with emulator achievement files");
+        ui.add_enabled_ui(!s.no_ach_popup, |ui| check_not(ui, &mut s.no_ach_sound, "Play a sound with it"));
+        ui.label(theme::note(
+            "GSE/Goldberg, CODEX, RUNE or OnlineFix files, while Gamut runs (the tray is fine), however the game was started. \
+             Shows over windowed and borderless games, not exclusive fullscreen.",
+        ));
+        if ui.button("Preview").clicked() {
+            asks.push(Ask::PreviewPopup);
+        }
+    });
+    gap(ui);
+    theme::card(ui, "Playnite", |ui| {
+        ui.label(theme::note("Copies games, playtime, favorites, covers and launch settings. Close Playnite first."));
+        ui.add_enabled_ui(!info.importing, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (label, tip, ask) in [
+                    ("Import from Playnite…", "", Ask::Playnite),
+                    ("Choose folder…", "For portable Playnite: the folder that contains \"library\"", Ask::PlayniteFolder),
+                    (
+                        "Update descriptions only",
+                        "Re-reads just the descriptions (with their images) from Playnite. Nothing else changes; descriptions you edited in Gamut are kept.",
+                        Ask::PlayniteDescriptions,
+                    ),
+                    (
+                        "Links, notes and more",
+                        "Brings over links, notes, your score, sorting names, other actions, scripts, install sizes and icons, for games that don't have them in Gamut yet.",
+                        Ask::PlayniteExtras,
+                    ),
+                ] {
+                    let r = ui.button(label);
+                    let r = if tip.is_empty() { r } else { r.on_hover_text(tip) };
+                    if r.clicked() {
+                        asks.push(ask);
+                    }
+                }
+            });
+        });
+    });
+}
+
+fn special_k(ui: &mut Ui, sk: &mut gamut_core::specialk::Settings, info: &Info, asks: &mut Vec<Ask>) {
+    const MODES: [(&str, &str); 3] = [("off", "Off"), ("global", "Every game (unless turned off)"), ("selective", "Only games turned on")];
+    const STOPS: [(&str, &str); 3] = [("injection", "Once it's in the game"), ("exit", "When the game exits"), ("never", "Never")];
+    theme::card(ui, "Special K", |ui| {
+        ui.label(theme::note("Starts Special K's injection service before a game launches. Set a game to always or never in Edit → Launch."));
+        row(ui, "Inject into", |ui| choose(ui, "sk_mode", &mut sk.mode, 260.0, &MODES));
+        row(ui, "Stop service", |ui| choose(ui, "sk_stop", &mut sk.stop, 260.0, &STOPS));
+        let hint = info.sk_dir.as_ref().map_or("not found".into(), |p| format!("auto: {p}"));
+        row(ui, "Folder", |ui| field(ui, &mut sk.path, &hint, false, 0.0));
+        ui.checkbox(&mut sk.skip_anticheat, "Skip games with EasyAntiCheat or BattlEye");
+    });
+    gap(ui);
+    theme::card(ui, "Defaults for new game profiles", |ui| {
+        ui.checkbox(&mut sk.steam_overlay, "Load the Steam overlay (writes steam_appid.txt for non-Steam games)");
+        ui.checkbox(&mut sk.reshade, "Enable ReShade (with a preset per game)");
+        ui.checkbox(&mut sk.flip_model, "Use the flip model presentation");
+        ui.checkbox(&mut sk.disable_nvidia_bloat, "Disable NVIDIA bloatware (overlay, telemetry)");
+        row(ui, "Frame rate limit", |ui| {
+            number(ui, &mut sk.fps_limit, 0.0..=1000.0, " fps");
+            ui.label(theme::note("0 = none"));
+        });
+    });
+    gap(ui);
+    theme::card(ui, "Steam Big Picture", |ui| {
+        ui.checkbox(&mut sk.bpm_overlay, "Big Picture overlay for non-Steam games while Steam is in Big Picture");
+    });
+    gap(ui);
+    theme::card(ui, "Updates", |ui| {
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut sk.check_updates, "Check for updates on");
+            let channels: Vec<(&str, &str)> = gamut_core::specialk::update::CHANNELS.iter().map(|c| (*c, *c)).collect();
+            choose(ui, "sk_chan", &mut sk.channel, 160.0, &channels);
+        });
+        if let Some(u) = &info.sk_update {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("Special K {} is available (installed {}).", u.latest, u.current));
+                let button = egui::Button::new(if info.sk_installing { "Installing…" } else { "Install update" });
+                let r = ui.add_enabled(!info.sk_installing, button);
+                if r.on_hover_text(u.notes.chars().take(1500).collect::<String>()).clicked() {
+                    asks.push(Ask::InstallSpecialK);
+                }
+            });
+        }
+    });
+}
+
+fn reshade(ui: &mut Ui, s: &mut gamut_core::reshade::Settings, info: &Info, asks: &mut Vec<Ask>) {
+    theme::card(ui, "ReShade", |ui| {
+        ui.checkbox(&mut s.enabled, "Install ReShade into games when they first start");
+        ui.checkbox(&mut s.skip_anticheat, "Skip games with EasyAntiCheat or BattlEye");
+        ui.label(theme::note(
+            "Like ReShade's installer, with Standard effects + SweetFX, all effects off; press Home in game. \
+             Games that already have ReShade (or another dxgi/d3d9 mod) are left alone. Per game: Edit → Launch.",
+        ));
+        ui.horizontal_wrapped(|ui| {
+            match &info.reshade {
+                Some(v) => ui.label(format!("Downloaded: ReShade {v}")),
+                None => ui.label(theme::note("Not downloaded yet (happens on first use).")),
+            };
+            if ui.button("Download latest").clicked() {
+                asks.push(Ask::DownloadReShade);
+            }
+        });
+    });
+}
+
+/// The General tab, above Storage.
+fn general(ui: &mut Ui, s: &mut Config, info: &Info, asks: &mut Vec<Ask>) {
+    theme::card(ui, "Window and tray", |ui| {
+        check_not(ui, &mut s.quit_on_close, "Closing the window keeps Gamut in the tray");
+        ui.checkbox(&mut s.start_with_windows, "Start with Windows (in the tray)");
+        ui.label(theme::note("The tray icon opens Gamut, big screen, or one of your recently played games."));
+    });
+    gap(ui);
+    theme::card(ui, "Screenshots", |ui| {
+        check_not(ui, &mut s.no_screenshot_key, "F12 takes screenshots of non-Steam games (Steam games use Steam's key)");
+        ui.add_enabled_ui(!s.no_screenshot_key, |ui| check_not(ui, &mut s.no_screenshot_sound, "Play a shutter sound when a screenshot is taken"));
+    });
+    gap(ui);
+    theme::card(ui, "Appearance", |ui| {
+        ui.label(theme::note("Edit theme.toml in any text editor; saved changes show right away."));
+        ui.horizontal_wrapped(|ui| {
+            let label = if info.own_theme { "Edit theme" } else { "Customize theme" };
+            if ui.button(label).on_hover_text("Colors, corner radius, spacing, text size and fonts in theme.toml").clicked() {
+                asks.push(Ask::EditTheme);
+            }
+            if info.own_theme && ui.button("Built-in theme").on_hover_text("Renames theme.toml to theme.toml.bak").clicked() {
+                asks.push(Ask::BuiltInTheme);
+            }
+        });
+    });
+    gap(ui);
+    theme::card(ui, "Files", |ui| {
+        row(ui, "Data folder", |ui| _ = ui.add(egui::Label::new(&info.root).wrap()));
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Open log").on_hover_text("What Gamut did this run, including errors").clicked() {
+                asks.push(Ask::OpenLog);
+            }
+            if ui.button("Open data folder").clicked() {
+                asks.push(Ask::OpenData);
+            }
+        });
+    });
+    gap(ui);
+}
+
+impl GamutApp {
+    pub(super) fn settings_window(&mut self, ctx: &egui::Context) {
+        let Some(s) = self.settings.as_mut() else { return };
+        self.key_checks.update(s, ctx);
+        let info = Info {
+            steam_id: gamut_core::steam::steam_path().and_then(|p| gamut_core::steam::detect_steam_id(&p)).unwrap_or_default(),
+            sk_dir: gamut_core::specialk::install_dir("").map(|p| p.display().to_string()),
+            sk_update: self.workers.sk_update.lock().unwrap().clone(),
+            sk_installing: self.workers.sk_installing.load(Ordering::Relaxed),
+            reshade: gamut_core::reshade::version(&self.workers.reshade_cache()),
+            importing: self.workers.importing.1.load(Ordering::Relaxed) > 0,
+            root: self.paths.root.display().to_string(),
+            own_theme: theme::file(&self.paths.root).exists(),
+        };
+        let changed = *s != *self.cfg.read().unwrap();
+        let (mut asks, mut restore, mut store, mut thumbs_gone) = (Vec::new(), None, None, false);
+        let checks = &self.key_checks;
+        let (save, open) = frame(ctx, &mut self.settings_tab, changed, |ui, tab| match tab {
+            0 => library(ui, s, &info, checks, &mut asks),
+            1 => store = stores::tab(ui, s, &self.lib, &self.workers, &self.paths.root, &mut self.sign_in),
+            2 => special_k(ui, &mut s.specialk, &info, &mut asks),
+            3 => reshade(ui, &mut s.reshade, &info, &mut asks),
+            4 => backups::tab(ui, &mut s.backup, &self.paths, &self.workers, &mut self.backup_list, &mut restore),
+            _ => {
+                general(ui, s, &info, &mut asks);
+                let backups = gamut_core::backup::dir(&self.paths, &s.backup);
+                thumbs_gone = storage::section(ui, &mut self.storage, &self.paths, backups);
+            }
+        });
+        let no_ach_sound = s.no_ach_sound;
+        if thumbs_gone {
+            self.thumbs.clear();
+            self.small_thumbs.clear();
+        }
+        if restore.is_some() {
+            self.confirm_restore = restore;
+        }
+        match store {
+            Some(stores::Ask::Review(st)) => self.workers.store_review(st),
+            Some(stores::Ask::Several) => self.several = Some(stores::Several::new(&self.games)),
+            None => {}
+        }
+        for ask in asks {
+            match ask {
+                Ask::Playnite => self.workers.playnite_preview(None),
+                Ask::PlayniteFolder => {
+                    if let Some(d) = rfd::FileDialog::new().set_title("Playnite folder").pick_folder() {
+                        self.workers.playnite_preview(Some(d));
+                    }
+                }
+                Ask::PlayniteDescriptions => self.workers.playnite_descriptions(None),
+                Ask::PlayniteExtras => self.workers.playnite_extras(),
+                Ask::PreviewPopup => crate::popup::show(crate::popup::preview(!no_ach_sound)),
+                Ask::InstallSpecialK => self.workers.install_sk_update(),
+                Ask::DownloadReShade => self.workers.reshade_download(true),
+                Ask::EditTheme => {
+                    let file: PathBuf = theme::file(&self.paths.root);
+                    let made = if file.exists() { Ok(()) } else { std::fs::write(&file, theme::template()) };
+                    if let Err(e) = made.and_then(|_| open::that_detached(&file)) {
+                        log::warn!("theme file: {e}");
+                    }
+                }
+                Ask::BuiltInTheme => {
+                    let file = theme::file(&self.paths.root);
+                    let _ = std::fs::rename(&file, file.with_extension("toml.bak"));
+                }
+                Ask::OpenLog => _ = open::that(crate::logging::path(&self.paths.root)),
+                Ask::OpenData => _ = open::that(&self.paths.root),
+            }
+        }
+        if save {
+            self.save_settings();
+        } else if !open {
+            self.settings = None;
+        }
+        if self.settings.is_none() {
+            // Next open checks again.
+            self.key_checks.reset();
+        }
+    }
+
+    /// Applies and closes the open settings.
+    fn save_settings(&mut self) {
+        let Some(new) = self.settings.take() else { return };
+        let old = std::mem::replace(&mut *self.cfg.write().unwrap(), new.clone());
+        if let Err(e) = new.save(&self.paths.config) {
+            self.toasts.error(format!("Saving settings failed: {e:#}"));
+        }
+        if new.start_with_windows != old.start_with_windows {
+            if let Err(e) = crate::tray::set_autostart(new.start_with_windows) {
+                self.toasts.error(format!("Couldn't change Start with Windows: {e:#}"));
+            }
+        }
+        if new.steamgriddb_key != old.steamgriddb_key {
+            let _ = self.lib.retry_missing_covers();
+        }
+        if (&new.igdb_client_id, &new.igdb_client_secret) != (&old.igdb_client_id, &old.igdb_client_secret) {
+            self.workers.igdb_requeue();
+        }
+        self.workers.rescan();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Shape};
+
+    const SCREENS: [Vec2; 5] = [vec2(720.0, 480.0), vec2(1137.0, 640.0), vec2(1280.0, 720.0), vec2(1422.0, 800.0), vec2(1920.0, 1080.0)];
+
+    /// Made-up settings: nothing of this PC's.
+    fn info(full: bool) -> Info {
+        let update = Update { current: "26.1.2".into(), latest: "26.11.30".into(), notes: "Notes".into(), installer: String::new(), sha256: String::new() };
+        Info {
+            steam_id: "12345".into(),
+            sk_dir: full.then(|| "D:\\Tools\\Special K".into()),
+            sk_update: full.then_some(update),
+            sk_installing: false,
+            reshade: full.then(|| "6.5.1".into()),
+            importing: !full,
+            root: "C:\\Users\\Someone\\AppData\\Local\\Gamut\\a-very-long-folder-name-to-wrap\\with-another-one-in-it\\data".into(),
+            own_theme: full,
+        }
+    }
+
+    fn body(ui: &mut Ui, s: &mut Config, tab: usize, full: bool) -> Vec<Ask> {
+        let (info, mut asks) = (info(full), Vec::new());
+        match tab {
+            0 => library(ui, s, &info, &if full { KeyChecks::sample() } else { KeyChecks::default() }, &mut asks),
+            1 => stores::sample(ui, full),
+            2 => special_k(ui, &mut s.specialk, &info, &mut asks),
+            3 => reshade(ui, &mut s.reshade, &info, &mut asks),
+            4 => backups::sample(ui, full),
+            _ => {
+                general(ui, s, &info, &mut asks);
+                storage::sample(ui);
+            }
+        }
+        asks
+    }
+
+    struct Run {
+        ctx: egui::Context,
+        s: Config,
+        tab: usize,
+        full: bool,
+        screen: Vec2,
+        time: f64,
+        out: (bool, bool),
+        asks: Vec<Ask>,
+        shapes: Vec<egui::epaint::ClippedShape>,
+    }
+
+    impl Run {
+        fn new(tab: usize, full: bool, screen: Vec2) -> Run {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let s = Config { steam_collections_ignored: vec!["One".into()], ..Default::default() };
+            let mut run = Run { ctx, s, tab, full, screen, time: 0.0, out: (false, true), asks: Vec::new(), shapes: Vec::new() };
+            (0..5).for_each(|_| run.frame(Vec::new()));
+            run
+        }
+
+        fn frame(&mut self, events: Vec<Event>) {
+            self.time += 0.3;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, self.screen)), time: Some(self.time), events, focused: true, ..Default::default() };
+            let (s, tab, full, out, asks) = (&mut self.s, &mut self.tab, self.full, &mut self.out, &mut self.asks);
+            let mut output = self.ctx.run_ui(input, |ui| *out = frame(ui.ctx(), tab, full, |ui, t| asks.extend(body(ui, s, t, full))));
+            output.textures_delta.clear();
+            self.shapes = output.shapes;
+        }
+
+        fn rect(&self) -> Rect {
+            self.ctx.memory(|m| m.area_rect(egui::Id::unique("Settings"))).unwrap()
+        }
+
+        fn texts(&self) -> Vec<(String, Rect)> {
+            let text = |c: &egui::epaint::ClippedShape| match &c.shape {
+                Shape::Text(t) if !t.galley.text().trim().is_empty() => Some((t.galley.text().to_string(), t.visual_bounding_rect())),
+                _ => None,
+            };
+            self.shapes.iter().filter_map(text).collect()
+        }
+
+        fn click(&mut self, text: &str) {
+            let pos = self.texts().iter().find(|t| t.0 == text).unwrap_or_else(|| panic!("no {text}")).1.center();
+            self.frame(vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                self.frame(vec![Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }]);
+            }
+        }
+
+        fn key(&mut self, key: Key) {
+            let event = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+            self.frame(vec![event(true), event(false)]);
+        }
+    }
+
+    #[test]
+    fn every_tab_fits() {
+        let _colors = theme::COLORS.read();
+        for screen in SCREENS {
+            for (tab, full) in (0..TABS.len()).flat_map(|t| [(t, false), (t, true)]) {
+                let mut run = Run::new(tab, full, screen);
+                let (rect, size) = (run.rect(), popup_size(screen));
+                let at = format!("{} in {screen:?}, {full}", TABS[tab]);
+                // With its outline.
+                assert!((rect.size() - size - Vec2::splat(2.0)).length() < 0.3, "{at}: {rect:?}");
+                assert!(Rect::from_min_size(egui::Pos2::ZERO, screen).contains_rect(rect), "{at}: {rect:?}");
+                // Down to the end of the tab.
+                run.frame(vec![Event::PointerMoved(rect.center())]);
+                for _ in 0..40 {
+                    let delta = vec2(0.0, -150.0);
+                    run.frame(vec![Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() }]);
+                    let texts = run.texts();
+                    for (text, r) in &texts {
+                        let body = r.top() > rect.top() + 110.0 && r.bottom() < rect.bottom() - FOOTER;
+                        let room = if body { PAD + 8.0 } else { PAD - 2.0 };
+                        assert!(r.left() >= rect.left() + room && r.right() <= rect.right() - room, "{at}: {text} {r:?} in {rect:?}");
+                    }
+                    for c in &run.shapes {
+                        // Not shadows, the dimmed background, the popup, its footer or the scroll bar.
+                        if let Shape::Rect(s) = &c.shape && s.blur_width == 0.0 && (16.0..size.x - 2.0).contains(&s.rect.width()) {
+                            assert!(s.rect.left() >= rect.left() + PAD - 1.0 && s.rect.right() <= rect.right() - PAD + 3.0, "{at}: {s:?} in {rect:?}");
+                        }
+                    }
+                    let shown = |text: &str| texts.iter().any(|(t, r)| t == text && rect.contains_rect(*r));
+                    assert!(shown("Save") && shown("Cancel") && TABS.iter().all(|t| shown(t)), "{at}");
+                    assert_eq!(shown("Unsaved changes"), full, "{at}");
+                }
+                assert_eq!(run.asks, []);
+            }
+        }
+    }
+
+    #[test]
+    fn buttons_and_keys() {
+        let _colors = theme::COLORS.read();
+        let new = || Run::new(0, true, vec2(1280.0, 720.0));
+        let mut run = new();
+        // The first Tab lands on the tabs, which Right and Enter change.
+        run.key(Key::Tab);
+        run.frame(Vec::new());
+        let focused = run.ctx.memory(|m| m.focused()).and_then(|id| run.ctx.read_response(id)).unwrap().rect;
+        let first = run.texts().into_iter().find(|t| t.0 == "Library").unwrap().1;
+        assert!(focused.contains_rect(first), "{focused:?} {first:?}");
+        run.key(Key::ArrowRight);
+        run.frame(Vec::new());
+        run.key(Key::Enter);
+        assert_eq!((run.tab, run.out), (1, (false, true)));
+        for (text, out) in [("Save", (true, true)), ("Cancel", (false, false))] {
+            let mut run = new();
+            run.click(text);
+            assert_eq!(run.out, out, "{text}");
+        }
+        let mut run = new();
+        run.key(Key::Escape);
+        assert_eq!(run.out, (false, false));
+        let mut run = new();
+        run.click("General");
+        run.frame(Vec::new());
+        assert!(!run.s.quit_on_close);
+        run.click("Closing the window keeps Gamut in the tray");
+        assert!(run.s.quit_on_close);
+        run.click("Closing the window keeps Gamut in the tray");
+        assert!(!run.s.quit_on_close && run.s.start_with_windows == Config::default().start_with_windows);
+        run.click("Built-in theme");
+        assert_eq!(run.asks, [Ask::BuiltInTheme]);
+    }
+}

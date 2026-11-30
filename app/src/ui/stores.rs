@@ -1,7 +1,8 @@
 //! Settings → Stores, and the review dialog that matches a store's games to the library before importing.
 use super::*;
+use crate::editor::{self, gap};
 use gamut_core::stores::sync::{self, Decision, Match, Planned};
-use gamut_core::stores::{battlenet, ea, playstation, xbox_account, Account, Store};
+use gamut_core::stores::{battlenet, ea, epic, playstation, xbox_account, Account, Store};
 use gamut_core::health;
 use std::collections::HashMap;
 
@@ -90,83 +91,149 @@ fn about(store: Store) -> (&'static str, &'static str) {
     }
 }
 
+/// What a store's card shows.
+#[derive(Clone, Default)]
+struct Info {
+    /// Imported before, so it can be kept in sync.
+    on: bool,
+    linked: usize,
+    skipped: usize,
+    busy: bool,
+    /// Its sign-in window is open.
+    waiting: bool,
+    account: Option<Account>,
+    /// Ubisoft Connect's list can't be read.
+    encrypted: bool,
+    /// When Battle.net's games were read.
+    read: Option<i64>,
+}
+
+/// What a store's card asks for.
+#[derive(Debug, PartialEq)]
+enum Do {
+    Review,
+    StopSync,
+    Unskip,
+    /// Opens the store's sign-in window.
+    Window,
+    SignOut,
+    /// Signs in with what was pasted.
+    Paste,
+    Open(String),
+    /// Forgets Battle.net's games.
+    Forget,
+}
+
 /// The Stores tab.
-pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Library, workers: &crate::workers::Workers, root: &std::path::Path, sign_in: &mut SignInUi) -> Option<Ask> {
-    let mut review = None;
+pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Library, workers: &crate::workers::Workers, root: &std::path::Path, st: &mut SignInUi) -> Option<Ask> {
+    let mut ask = None;
     for store in Store::ALL {
-        let busy = workers.store_busy(store);
-        if store != Store::ALL[0] {
-            ui.separator();
+        let info = Info {
+            on: s.stores.iter().any(|k| k == store.key()),
+            linked: lib.store_links(store.name()).map(|l| l.len()).unwrap_or(0),
+            skipped: lib.store_skipped(store.name()).map(|l| l.len()).unwrap_or(0),
+            busy: workers.store_busy(store),
+            waiting: st.waiting.contains(&store),
+            account: st.account(store, root),
+            encrypted: store == Store::Ubisoft && gamut_core::stores::ubisoft::encrypted(),
+            read: if store == Store::BattleNet { *st.battlenet.get_or_insert_with(|| battlenet::last_read(root)) } else { None },
+        };
+        let pasted = if store == Store::Epic { &mut st.code } else { &mut st.npsso };
+        for d in card(ui, store, &info, pasted) {
+            match d {
+                Do::Review => ask = Some(Ask::Review(store)),
+                Do::StopSync => s.stores.retain(|k| k != store.key()),
+                Do::Unskip => _ = lib.unskip_store(store.name()),
+                Do::Window => {
+                    workers.window_login(store);
+                    st.waiting.push(store);
+                }
+                Do::SignOut => {
+                    match store {
+                        Store::Epic => epic::logout(root),
+                        Store::Ea => ea::logout(root),
+                        Store::PlayStation => playstation::logout(root),
+                        _ => xbox_account::logout(root),
+                    }
+                    workers.read_dlc();
+                    st.accounts.clear();
+                }
+                Do::Paste => workers.paste_login(store, std::mem::take(if store == Store::Epic { &mut st.code } else { &mut st.npsso })),
+                Do::Open(url) => ui.ctx().open_url(egui::OpenUrl::new_tab(url)),
+                Do::Forget => {
+                    battlenet::forget(root);
+                    st.battlenet = None;
+                }
+            }
         }
+        if !workers.store_busy(store) {
+            st.waiting.retain(|w| *w != store);
+        }
+        gap(ui);
+    }
+    if several_card(ui) {
+        ask = Some(Ask::Several);
+    }
+    ask
+}
+
+fn several_card(ui: &mut Ui) -> bool {
+    theme::card(ui, "Games on several stores", |ui| {
+        ui.label(theme::note("Optional: if you own a game on more than one store, hide the copies you don't want to see."));
+        ui.button("Choose copies…").clicked()
+    })
+}
+
+/// One store. `pasted` is the sign-in code being pasted, for Epic and PlayStation.
+fn card(ui: &mut Ui, store: Store, i: &Info, pasted: &mut String) -> Vec<Do> {
+    let mut out = Vec::new();
+    theme::card(ui, store.name(), |ui| {
         let (about, more) = about(store);
-        theme::heading(ui, store.name());
         ui.label(theme::note(about));
         ui.label(RichText::new("More info").underline().color(theme::TEXT_DIM())).on_hover_text(more);
-        let on = s.stores.iter().any(|k| k == store.key());
-        let linked = lib.store_links(store.name()).map(|l| l.len()).unwrap_or(0);
-        let skipped = lib.store_skipped(store.name()).map(|l| l.len()).unwrap_or(0);
-        if store == Store::Ubisoft && gamut_core::stores::ubisoft::encrypted() {
+        if i.encrypted {
             ui.label(theme::note(
                 "This version of Ubisoft Connect encrypts its games list, which Gamut can't read. Games from the last list \
                  Gamut saved keep working, but new purchases aren't found.",
             ));
         }
-        if store == Store::Epic {
-            epic_sign_in(ui, root, sign_in, workers);
-        }
-        if store == Store::Xbox {
-            window_sign_in(ui, store, root, sign_in, workers);
-        }
-        if store == Store::BattleNet {
-            battlenet_games(ui, root, sign_in, workers);
+        match store {
+            Store::Epic | Store::PlayStation => pasted_sign_in(ui, store, i, pasted, &mut out),
+            Store::Xbox | Store::Ea => window_sign_in(ui, store, i, &mut out),
+            Store::BattleNet => battlenet_games(ui, i, &mut out),
+            Store::Gog | Store::Ubisoft => {}
         }
         // Their games are only known from the account.
-        let ready = match store {
-            Store::PlayStation => {
-                playstation_sign_in(ui, root, sign_in, workers);
-                sign_in.account(store, root).is_some_and(|a| !a.expired)
-            }
-            Store::Ea => {
-                window_sign_in(ui, store, root, sign_in, workers);
-                sign_in.account(store, root).is_some_and(|a| !a.expired)
-            }
-            _ => true,
-        };
+        let ready = !matches!(store, Store::PlayStation | Store::Ea) || i.account.as_ref().is_some_and(|a| !a.expired);
+        ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
-            let label = if on { "Review…" } else { "Import games…" };
-            let import = ui.add_enabled(!busy && ready, egui::Button::new(label));
+            let label = if i.on { "Review…" } else { "Import games…" };
+            let import = ui.add_enabled(!i.busy && ready, egui::Button::new(label));
             let import = if ready { import } else { import.on_disabled_hover_text("Sign in first") };
             if import.on_hover_text("Shows what's new and what may already be in your library before anything changes").clicked() {
-                review = Some(Ask::Review(store));
+                out.push(Do::Review);
             }
             // Not while signing in: that has its own message.
-            if busy && !sign_in.waiting.contains(&store) {
+            if i.busy && !i.waiting {
                 ui.spinner();
             }
-            if on {
+            if i.on {
                 let mut keep = true;
                 if ui.checkbox(&mut keep, "Keep in sync").on_hover_text("On start, hourly and with Refresh").changed() && !keep {
-                    s.stores.retain(|k| k != store.key());
+                    out.push(Do::StopSync);
                 }
             }
-            let mut status = format!("{linked} games linked");
-            if skipped > 0 {
-                status += &format!(", {skipped} not imported");
+            let mut status = format!("{} games linked", i.linked);
+            if i.skipped > 0 {
+                status += &format!(", {} not imported", i.skipped);
             }
-            ui.weak(status);
-            if skipped > 0 && ui.button("Offer them again").clicked() {
-                let _ = lib.unskip_store(store.name());
+            ui.label(RichText::new(status).color(TEXT_DIM()));
+            if i.skipped > 0 && ui.button("Offer them again").clicked() {
+                out.push(Do::Unskip);
             }
         });
-        ui.add_space(10.0);
-    }
-    ui.separator();
-    theme::heading(ui, "Games on several stores");
-    ui.label(theme::note("Optional: if you own a game on more than one store, hide the copies you don't want to see."));
-    if ui.button("Choose copies…").clicked() {
-        review = Some(Ask::Several);
-    }
-    review
+    });
+    out
 }
 
 #[derive(Default)]
@@ -199,39 +266,32 @@ fn account_label(a: &Account) -> String {
 }
 
 /// Who's signed in to Xbox or EA and Sign out, or the button that opens the store's sign-in window.
-fn window_sign_in(ui: &mut Ui, store: Store, root: &std::path::Path, st: &mut SignInUi, workers: &crate::workers::Workers) {
+fn window_sign_in(ui: &mut Ui, store: Store, i: &Info, out: &mut Vec<Do>) {
     let owner = if store == Store::Ea { "EA" } else { "Microsoft" };
-    let account = st.account(store, root);
-    let busy = workers.store_busy(store);
-    ui.horizontal(|ui| {
-        if let Some(a) = &account {
+    ui.horizontal_wrapped(|ui| {
+        if let Some(a) = &i.account {
             ui.label(account_label(a));
         }
-        if account.as_ref().is_none_or(|a| a.expired) && ui.add_enabled(!busy, egui::Button::new(format!("Sign in with {owner}…"))).clicked() {
-            workers.window_login(store);
-            st.waiting.push(store);
-        } else if !busy {
-            st.waiting.retain(|s| *s != store);
+        if i.account.as_ref().is_none_or(|a| a.expired) && ui.add_enabled(!i.busy, egui::Button::new(format!("Sign in with {owner}…"))).clicked() {
+            out.push(Do::Window);
         }
-        if st.waiting.contains(&store) {
-            ui.weak(format!("Finish in the {owner} window, or close it to cancel."));
+        if i.waiting {
+            ui.label(RichText::new(format!("Finish in the {owner} window, or close it to cancel.")).color(TEXT_DIM()));
         }
-        if account.is_some() && ui.button("Sign out").clicked() {
-            if store == Store::Ea { ea::logout(root) } else { xbox_account::logout(root) }
-            workers.read_dlc();
-            st.accounts.clear();
+        if i.account.is_some() && ui.button("Sign out").clicked() {
+            out.push(Do::SignOut);
         }
     });
-    if let Some(p) = account.as_ref().filter(|a| store == Store::Ea && !a.expired).and_then(|a| a.problem.as_ref()) {
+    if let Some(p) = i.account.as_ref().filter(|a| store == Store::Ea && !a.expired).and_then(|a| a.problem.as_ref()) {
         ui.label(theme::note(&format!("Last time, Gamut {p}")));
     }
-    if account.is_none() && store == Store::Ea {
+    if i.account.is_none() && store == Store::Ea {
         ui.label(theme::note(
             "Opens EA's own sign-in page in a private window; Gamut never sees your password. If it offers to remember you, tick that so the \
              sign-in lasts longer. Gamut keeps the sign-in's cookies, encrypted for your Windows account. EA has no official way for \
              other apps to do this, so it could stop working.",
         ));
-    } else if account.is_none() {
+    } else if i.account.is_none() {
         ui.label(theme::note(
             "Opens Microsoft's own sign-in page in a private window; Gamut never sees your password. It uses Playnite's \
              app registration, so Microsoft may show that name. Gamut keeps a sign-in token, encrypted for your Windows account.",
@@ -240,31 +300,24 @@ fn window_sign_in(ui: &mut Ui, store: Store, root: &std::path::Path, st: &mut Si
 }
 
 /// When Battle.net's games were read, and the button that opens its sign-in window to read them.
-fn battlenet_games(ui: &mut Ui, root: &std::path::Path, st: &mut SignInUi, workers: &crate::workers::Workers) {
-    let store = Store::BattleNet;
-    let busy = workers.store_busy(store);
-    let read = st.battlenet.get_or_insert_with(|| battlenet::last_read(root)).to_owned();
-    ui.horizontal(|ui| {
-        if let Some(t) = read {
+fn battlenet_games(ui: &mut Ui, i: &Info, out: &mut Vec<Do>) {
+    ui.horizontal_wrapped(|ui| {
+        if let Some(t) = i.read {
             ui.label(format!("Games read on {}", crate::util::date(t)));
         }
-        let label = if read.is_some() { "Read again…" } else { "Sign in and read my games…" };
-        let button = ui.add_enabled(!busy, egui::Button::new(label));
+        let label = if i.read.is_some() { "Read again…" } else { "Sign in and read my games…" };
+        let button = ui.add_enabled(!i.busy, egui::Button::new(label));
         if button.on_hover_text("Gamut doesn't keep the sign-in, so you sign in each time. Only needed after getting new games; installs are noticed without it.").clicked() {
-            workers.window_login(store);
-            st.waiting.push(store);
-        } else if !busy {
-            st.waiting.retain(|s| *s != store);
+            out.push(Do::Window);
         }
-        if st.waiting.contains(&store) {
-            ui.weak("Finish in the Battle.net window, or close it to cancel.");
+        if i.waiting {
+            ui.label(RichText::new("Finish in the Battle.net window, or close it to cancel.").color(TEXT_DIM()));
         }
-        if read.is_some() && ui.add_enabled(!busy, egui::Button::new("Forget")).on_hover_text("Games in your library stay").clicked() {
-            battlenet::forget(root);
-            st.battlenet = None;
+        if i.read.is_some() && ui.add_enabled(!i.busy, egui::Button::new("Forget")).on_hover_text("Games in your library stay").clicked() {
+            out.push(Do::Forget);
         }
     });
-    if read.is_none() {
+    if i.read.is_none() {
         ui.label(theme::note(
             "Opens Blizzard's own sign-in page in a private window, reads your games list there and closes it. Gamut never sees your \
              password and doesn't keep the sign-in, so read again after getting new games.",
@@ -272,72 +325,51 @@ fn battlenet_games(ui: &mut Ui, root: &std::path::Path, st: &mut SignInUi, worke
     }
 }
 
-/// Signed in: who, and sign out. Else: open Epic's page, paste the code it shows.
-fn epic_sign_in(ui: &mut Ui, root: &std::path::Path, st: &mut SignInUi, workers: &crate::workers::Workers) {
-    use gamut_core::stores::epic;
-    if let Some(a) = st.account(Store::Epic, root) {
-        ui.horizontal(|ui| {
-            ui.label(account_label(&a));
+/// Epic or PlayStation. Signed in: who, and sign out. Else: open the store's pages and paste what they show.
+fn pasted_sign_in(ui: &mut Ui, store: Store, i: &Info, pasted: &mut String, out: &mut Vec<Do>) {
+    if let Some(a) = &i.account {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(account_label(a));
             if ui.button("Sign out").clicked() {
-                epic::logout(root);
-                workers.read_dlc();
-                st.accounts.clear();
+                out.push(Do::SignOut);
             }
         });
         if !a.expired {
-            return;
-        }
-    }
-    ui.horizontal(|ui| {
-        if ui.button("1. Open Epic sign-in").on_hover_text("Sign in on Epic's site; it then shows a page with an authorizationCode").clicked() {
-            ui.ctx().open_url(egui::OpenUrl::new_tab(epic::login_url()));
-        }
-        ui.add(egui::TextEdit::singleline(&mut st.code).hint_text("2. Paste the authorizationCode (or the whole page)").desired_width(300.0));
-        let busy = workers.store_busy(Store::Epic);
-        if ui.add_enabled(!st.code.trim().is_empty() && !busy, egui::Button::new("3. Sign in")).clicked() {
-            workers.paste_login(Store::Epic, std::mem::take(&mut st.code));
-        }
-    });
-    ui.label(theme::note("The code works once, for a few minutes. Gamut keeps a sign-in token, encrypted for your Windows account."));
-}
-
-/// Signed in: who, and sign out. Else: sign in on Sony's site, paste the token its other page shows.
-fn playstation_sign_in(ui: &mut Ui, root: &std::path::Path, st: &mut SignInUi, workers: &crate::workers::Workers) {
-    let store = Store::PlayStation;
-    if let Some(a) = st.account(store, root) {
-        ui.horizontal(|ui| {
-            ui.label(account_label(&a));
-            if ui.button("Sign out").clicked() {
-                playstation::logout(root);
-                workers.read_dlc();
-                st.accounts.clear();
-            }
-        });
-        if !a.expired {
-            if let Some(p) = &a.problem {
+            if let Some(p) = a.problem.as_ref().filter(|_| store == Store::PlayStation) {
                 ui.label(theme::note(&format!("Last time, Gamut {p}")));
             }
             return;
         }
     }
-    ui.horizontal(|ui| {
-        if ui.button("1. Open PlayStation").on_hover_text("Sign in on playstation.com in your browser").clicked() {
-            ui.ctx().open_url(egui::OpenUrl::new_tab(playstation::SIGN_IN_URL));
-        }
-        let page = ui.button("2. Show token").on_hover_text("In the same browser, once you're signed in: Sony's page with your npsso token");
-        if page.clicked() {
-            ui.ctx().open_url(egui::OpenUrl::new_tab(playstation::NPSSO_URL));
-        }
-        ui.add(egui::TextEdit::singleline(&mut st.npsso).password(true).hint_text("3. Paste it (or the whole page)").desired_width(210.0));
-        let busy = workers.store_busy(store);
-        if ui.add_enabled(!st.npsso.trim().is_empty() && !busy, egui::Button::new("4. Sign in")).clicked() {
-            workers.paste_login(store, std::mem::take(&mut st.npsso));
+    let epic = store == Store::Epic;
+    ui.horizontal_wrapped(|ui| {
+        let (hint, sign_in) = if epic {
+            if ui.button("1. Open Epic sign-in").on_hover_text("Sign in on Epic's site; it then shows a page with an authorizationCode").clicked() {
+                out.push(Do::Open(epic::login_url()));
+            }
+            ("2. Paste the authorizationCode (or the whole page)", "3. Sign in")
+        } else {
+            if ui.button("1. Open PlayStation").on_hover_text("Sign in on playstation.com in your browser").clicked() {
+                out.push(Do::Open(playstation::SIGN_IN_URL.into()));
+            }
+            let page = ui.button("2. Show token").on_hover_text("In the same browser, once you're signed in: Sony's page with your npsso token");
+            if page.clicked() {
+                out.push(Do::Open(playstation::NPSSO_URL.into()));
+            }
+            ("3. Paste it (or the whole page)", "4. Sign in")
+        };
+        let w = editor::scaled(if epic { 350.0 } else { 230.0 }).min(ui.max_rect().width());
+        editor::field_ui(ui, |ui| ui.add(egui::TextEdit::singleline(pasted).password(!epic).hint_text(hint).desired_width(w)));
+        if ui.add_enabled(!pasted.trim().is_empty() && !i.busy, egui::Button::new(sign_in)).clicked() {
+            out.push(Do::Paste);
         }
     });
-    ui.label(theme::note(
+    ui.label(theme::note(if epic {
+        "The code works once, for a few minutes. Gamut keeps a sign-in token, encrypted for your Windows account."
+    } else {
         "That token is like a password for your PlayStation account: never share it. Gamut uses it once to sign in and doesn't save it; \
-         it keeps its own sign-in token, encrypted for your Windows account. Sony needs a new sign-in about every two months.",
-    ));
+         it keeps its own sign-in token, encrypted for your Windows account. Sony needs a new sign-in about every two months."
+    }));
 }
 
 impl GamutApp {
@@ -652,5 +684,81 @@ impl GamutApp {
         if self.store_review.is_none() && !self.reviews_next.is_empty() {
             self.workers.store_review(self.reviews_next.remove(0));
         }
+    }
+}
+
+/// Every store: `full` is signed in (some expired) with everything showing, otherwise new.
+#[cfg(test)]
+pub(super) fn sample(ui: &mut Ui, full: bool) {
+    for store in Store::ALL {
+        let problem = Some("couldn't read all of the games: the store's server said something long that has to wrap".into());
+        let account = Account { name: "SomeoneWithALongName".into(), expired: matches!(store, Store::Xbox | Store::Epic), problem };
+        let i = Info { on: true, linked: 1234, skipped: 56, busy: true, waiting: store == Store::BattleNet, account: Some(account), encrypted: store == Store::Ubisoft, read: Some(1_790_000_000) };
+        let i = if full { i } else { Info::default() };
+        let _ = card(ui, store, &i, &mut String::new());
+        gap(ui);
+    }
+    let _ = several_card(ui);
+}
+
+#[cfg(test)]
+mod card_tests {
+    use super::*;
+
+    /// What clicking `text` on the card asks for.
+    fn click(store: Store, i: &Info, text: &str) -> Vec<Do> {
+        let (ctx, mut pasted, mut out, mut at) = (egui::Context::default(), "code".to_string(), Vec::new(), None);
+        theme::apply(&ctx);
+        for n in 0..6 {
+            let pos: egui::Pos2 = at.unwrap_or_default();
+            let press = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            let events = match n {
+                3 => vec![egui::Event::PointerMoved(pos)],
+                4 => vec![press(true)],
+                5 => vec![press(false)],
+                _ => Vec::new(),
+            };
+            let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 600.0));
+            let mut got = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), time: Some(n as f64 * 0.1), events, ..Default::default() }, |ui| out.extend(card(ui, store, i, &mut pasted)));
+            got.textures_delta.clear();
+            at = got.shapes.iter().find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => Some(t.visual_bounding_rect().center()),
+                _ => None,
+            });
+            assert!(at.is_some(), "no {text} for {}", store.name());
+        }
+        out
+    }
+
+    #[test]
+    fn buttons_ask_for_the_right_thing() {
+        let _colors = theme::COLORS.read();
+        let new = Info::default();
+        let account = |expired| Info { on: true, skipped: 2, account: Some(Account { name: "Someone".into(), expired, problem: None }), ..Default::default() };
+        for store in Store::ALL {
+            // PlayStation's and EA's games need a sign-in first.
+            let needs = matches!(store, Store::PlayStation | Store::Ea);
+            assert_eq!(click(store, &new, "Import games…"), if needs { vec![] } else { vec![Do::Review] });
+            let i = account(false);
+            assert_eq!(click(store, &i, "Review…"), [Do::Review]);
+            assert_eq!(click(store, &i, "Keep in sync"), [Do::StopSync]);
+            assert_eq!(click(store, &i, "Offer them again"), [Do::Unskip]);
+            assert_eq!(click(store, &Info { busy: true, ..i }, "Review…"), []);
+            if !matches!(store, Store::Gog | Store::Ubisoft | Store::BattleNet) {
+                assert_eq!(click(store, &account(true), "Sign out"), [Do::SignOut]);
+            }
+        }
+        assert_eq!(click(Store::PlayStation, &account(true), "Review…"), []);
+        assert_eq!(click(Store::Xbox, &new, "Sign in with Microsoft…"), [Do::Window]);
+        assert_eq!(click(Store::Ea, &account(true), "Sign in with EA…"), [Do::Window]);
+        assert_eq!(click(Store::Epic, &new, "1. Open Epic sign-in"), [Do::Open(epic::login_url())]);
+        assert_eq!(click(Store::Epic, &new, "3. Sign in"), [Do::Paste]);
+        assert_eq!(click(Store::PlayStation, &new, "1. Open PlayStation"), [Do::Open(playstation::SIGN_IN_URL.into())]);
+        assert_eq!(click(Store::PlayStation, &new, "2. Show token"), [Do::Open(playstation::NPSSO_URL.into())]);
+        assert_eq!(click(Store::PlayStation, &new, "4. Sign in"), [Do::Paste]);
+        assert_eq!(click(Store::BattleNet, &new, "Sign in and read my games…"), [Do::Window]);
+        let read = Info { read: Some(1_790_000_000), ..Default::default() };
+        assert_eq!(click(Store::BattleNet, &read, "Read again…"), [Do::Window]);
+        assert_eq!(click(Store::BattleNet, &read, "Forget"), [Do::Forget]);
     }
 }

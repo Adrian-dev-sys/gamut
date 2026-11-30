@@ -38,8 +38,12 @@ impl StorageView {
     }
 }
 
+/// True when thumbnails were cleared, so the loaded ones go too.
 pub(super) fn section(ui: &mut Ui, v: &mut StorageView, paths: &gamut_core::Paths, backups: std::path::PathBuf) -> bool {
-    theme::heading(ui, "Storage");
+    theme::card(ui, "Storage", |ui| contents(ui, v, paths, backups))
+}
+
+fn contents(ui: &mut Ui, v: &mut StorageView, paths: &gamut_core::Paths, backups: std::path::PathBuf) -> bool {
     if !v.started {
         v.refresh(ui.ctx(), paths, backups.clone());
     }
@@ -55,7 +59,7 @@ pub(super) fn section(ui: &mut Ui, v: &mut StorageView, paths: &gamut_core::Path
     ui.label(format!("Gamut uses {} in its data folder (backups included).", mb(total)));
     let freed = *v.freed.lock().unwrap();
     let mut clear = None;
-    egui::Grid::new("storage").num_columns(3).spacing([16.0, 6.0]).show(ui, |ui| {
+    egui::Grid::new("storage").num_columns(3).spacing([24.0, 8.0]).show(ui, |ui| {
         for u in usage.iter().filter(|u| u.bytes > 0 || u.clearable) {
             ui.label(u.label).on_hover_text(u.hint);
             ui.label(theme::note(&format!("{}  ·  {} files", mb(u.bytes), u.files)));
@@ -100,6 +104,15 @@ pub(super) fn section(ui: &mut Ui, v: &mut StorageView, paths: &gamut_core::Path
             ctx.request_repaint();
         });
     }
-    // The caller drops loaded thumbnails too.
     clear == Some(Kind::Thumbs)
+}
+
+#[cfg(test)]
+pub(super) fn sample(ui: &mut Ui) {
+    let usage = |kind, label, bytes, clearable| Usage { kind, label, hint: "", bytes, files: 1234, clearable };
+    let all = vec![usage(Kind::Thumbs, "Thumbnails", 3 << 30, true), usage(Kind::Art, "Covers, banners and icons", 5 << 20, false)];
+    let mut v = StorageView { usage: Arc::new(Mutex::new(Some(all))), started: true, armed: None, freed: Default::default() };
+    let p = std::path::PathBuf::new;
+    let paths = gamut_core::Paths { root: p(), db: p(), config: p(), covers: p(), thumbs: p(), heroes: p(), icons: p() };
+    section(ui, &mut v, &paths, p());
 }

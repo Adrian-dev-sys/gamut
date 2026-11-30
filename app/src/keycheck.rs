@@ -31,8 +31,7 @@ fn values(c: &Config, i: usize) -> String {
     match i {
         STEAM => format!("{}\n{}", c.steam_api_key.trim(), c.steam_id.trim()),
         SGDB => c.steamgriddb_key.trim().to_string(),
-        IGDB => format!("{}
-{}", c.igdb_client_id.trim(), c.igdb_client_secret.trim()),
+        IGDB => format!("{}\n{}", c.igdb_client_id.trim(), c.igdb_client_secret.trim()),
         _ => format!("{}\n{}", c.ra_user.trim(), c.ra_api_key.trim()),
     }
 }
@@ -91,11 +90,11 @@ impl KeyChecks {
         *self = KeyChecks::default();
     }
 
-    /// One "Status" grid row.
-    pub fn row(&self, ui: &mut Ui, i: usize) {
-        ui.label("Status");
+    /// What the last check found.
+    pub fn status(&self, ui: &mut Ui, i: usize) {
         let s = self.state.lock().unwrap()[i].clone();
-        ui.horizontal(|ui| match s {
+        // Long errors wrap, so not in a row of its own.
+        match s {
             Check::NotSet => {
                 ui.label(RichText::new("○ Not set").color(TEXT_DIM()));
             }
@@ -109,9 +108,16 @@ impl KeyChecks {
             }
             Check::Err(m) => {
                 ui.label(RichText::new("● ").color(DANGER()));
-                ui.label(RichText::new(m).color(DANGER()));
+                ui.add(egui::Label::new(RichText::new(m).color(DANGER())).wrap());
             }
-        });
-        ui.end_row();
+        }
+    }
+
+    /// One of each, with a long error.
+    #[cfg(test)]
+    pub fn sample() -> Self {
+        let error = "The server said no, and then it went on to explain at length why it said no, which is a long story that keeps going";
+        let state = [Check::Ok("Signed in, profile public".into()), Check::Err(error.into()), Check::Checking, Check::NotSet];
+        KeyChecks { state: Arc::new(Mutex::new(state)), ..Default::default() }
     }
 }

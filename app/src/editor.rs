@@ -1263,7 +1263,7 @@ fn popup_size(screen: Vec2) -> Vec2 {
 }
 
 /// Between cards.
-fn gap(ui: &mut Ui) {
+pub(crate) fn gap(ui: &mut Ui) {
     ui.add_space(GAP - ui.spacing().item_spacing.y);
 }
 
@@ -1277,15 +1277,15 @@ fn accent_button(ui: &mut Ui, text: &str) -> egui::Response {
 }
 
 /// A width that depends on text, at the default text size.
-fn scaled(w: f32) -> f32 {
+pub(crate) fn scaled(w: f32) -> f32 {
     w * theme::body() / 14.0
 }
 
 /// Room for a "Browse…" button next to a field.
-const BROWSE: f32 = 93.0;
+pub(crate) const BROWSE: f32 = 93.0;
 
 /// A label with its fields on the right.
-fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
+pub(crate) fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
     let w = scaled(123.0);
     ui.horizontal(|ui| {
         let size = vec2(w, ui.spacing().interact_size.y);

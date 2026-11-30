@@ -431,14 +431,6 @@ pub fn note(t: &str) -> RichText {
     RichText::new(t).size(size).line_height(Some((size * 1.45).round())).color(TEXT_DIM())
 }
 
-/// A title for part of a page, such as in Settings.
-pub fn heading(ui: &mut egui::Ui, title: &str) {
-    let size = body() + 3.0;
-    ui.add_space(8.0);
-    ui.label(RichText::new(title).font(bold(size)).color(TEXT()));
-    ui.add_space(2.0);
-}
-
 /// Caption with consistent spacing around it.
 pub fn section(ui: &mut egui::Ui, title: &str) {
     ui.add_space(6.0);
