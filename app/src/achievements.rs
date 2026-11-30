@@ -71,7 +71,7 @@ pub fn trophy_color(trophy: &str) -> Color32 {
 }
 
 /// "Gold" for "gold".
-fn capital(s: &str) -> String {
+pub(crate) fn capital(s: &str) -> String {
     let mut c = s.chars();
     c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
 }

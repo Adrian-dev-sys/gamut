@@ -22,6 +22,33 @@ pub struct Achievement {
     pub trophy: String,
 }
 
+/// The highest share of players (%) in each group of `Progress::rarity`; the last group has the rest.
+pub const RARITY: [f32; 5] = [1.0, 5.0, 10.0, 25.0, 50.0];
+/// PlayStation trophies, best first.
+pub const TROPHIES: [&str; 4] = ["platinum", "gold", "silver", "bronze"];
+
+/// One game's totals. Only `total` and `has_points` count locked achievements too.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Progress {
+    pub game: i64,
+    pub total: i64,
+    pub unlocked: i64,
+    /// Newest unlock time; 1 = unlocked at unknown times.
+    pub last: i64,
+    /// RetroAchievements points.
+    pub points: i64,
+    pub has_points: bool,
+    /// Unlocks in the last 30 days, and in the 30 days before those.
+    pub recent: i64,
+    pub before: i64,
+    /// Share of players who have the rarest one.
+    pub rarest: Option<f32>,
+    /// Unlocks by share of players (see `RARITY`); those without one aren't counted.
+    pub rarity: [i64; 6],
+    /// In the order of `TROPHIES`.
+    pub trophies: [i64; 4],
+}
+
 /// Cached fetch state for one game.
 #[derive(Debug, Clone, Default)]
 pub struct State {

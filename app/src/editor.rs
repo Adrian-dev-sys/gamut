@@ -1320,7 +1320,7 @@ fn short(ui: &mut Ui, v: &mut String, hint: &str) {
     field(ui, v, scaled(76.0), hint);
 }
 
-fn combo(ui: &mut Ui, id: &str, shown: &str, w: f32, add: impl FnOnce(&mut Ui)) {
+pub(crate) fn combo(ui: &mut Ui, id: &str, shown: &str, w: f32, add: impl FnOnce(&mut Ui)) {
     let list = |ui: &mut Ui| {
         // Accent on accent is hard to read.
         ui.visuals_mut().selection.stroke.color = TEXT();

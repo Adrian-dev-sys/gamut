@@ -551,6 +551,9 @@ impl GamutApp {
         if let Some(st) = self.stats_tab.as_mut() {
             st.dirty = true;
         }
+        if let Some(ov) = self.ach_tab.as_mut() {
+            ov.dirty = true;
+        }
     }
 
     fn reload_one(&mut self, id: i64) {
@@ -565,6 +568,9 @@ impl GamutApp {
         }
         if let Some(st) = self.stats_tab.as_mut() {
             st.dirty = true;
+        }
+        if let Some(ov) = self.ach_tab.as_mut() {
+            ov.dirty = true;
         }
         self.thumbs.invalidate(id);
         self.small_thumbs.invalidate(id);
@@ -581,6 +587,9 @@ impl GamutApp {
         while let Ok(ev) = self.workers.rx.try_recv() {
             if let (Some(st), Event::LibraryChanged | Event::GameUpdated(_) | Event::Achievements(_)) = (self.stats_tab.as_mut(), &ev) {
                 st.dirty = true;
+            }
+            if let (Some(ov), Event::LibraryChanged | Event::GameUpdated(_) | Event::Achievements(_)) = (self.ach_tab.as_mut(), &ev) {
+                ov.dirty = true;
             }
             match ev {
                 Event::Shots(v) => self.shots.set_all(v),
@@ -610,9 +619,6 @@ impl GamutApp {
                 Event::Error(e) => self.toasts.error(e),
                 Event::Info(m) => self.toasts.info(m),
                 Event::Achievements(id) => {
-                    if let Some(ov) = self.ach_tab.as_mut() {
-                        ov.dirty = true;
-                    }
                     if let Some(a) = self.ach.as_mut().filter(|a| a.id == id) {
                         let show_all = a.show_all;
                         *a = crate::achievements::GameAch::load(&self.lib, id);
@@ -837,7 +843,7 @@ impl GamutApp {
                 self.collection = None;
             }
             if tab(ui, self.ach_tab.is_some(), "Achievements") && self.ach_tab.is_none() {
-                (self.ach_tab, self.stats_tab, self.shots_tab, self.coll_tab) = (Some(crate::ach_tab::Overview::load(&self.lib, now)), None, false, false);
+                (self.ach_tab, self.stats_tab, self.shots_tab, self.coll_tab) = (Some(crate::ach_tab::Overview::load(&self.lib, &self.games, now)), None, false, false);
             }
             if tab(ui, self.stats_tab.is_some(), "Statistics") && self.stats_tab.is_none() {
                 (self.ach_tab, self.stats_tab, self.shots_tab, self.coll_tab) = (None, Some(crate::stats_tab::Stats::load(&self.lib, &self.games, now)), false, false);
@@ -1074,7 +1080,7 @@ impl GamutApp {
                     self.collection = None;
                     match (i + d) % 5 {
                         1 => self.coll_tab = true,
-                        2 => self.ach_tab = Some(crate::ach_tab::Overview::load(&self.lib, now)),
+                        2 => self.ach_tab = Some(crate::ach_tab::Overview::load(&self.lib, &self.games, now)),
                         3 => self.stats_tab = Some(crate::stats_tab::Stats::load(&self.lib, &self.games, now)),
                         4 => self.shots_tab = true,
                         _ => {}
@@ -3301,7 +3307,7 @@ fn editor_facets(games: &[Game]) -> (Vec<(String, usize)>, Vec<(String, usize)>)
 
 /// External reference pages for a game (just links, nothing is fetched).
 /// What the grid sorts by: the sorting name when set.
-fn sort_name(g: &Game) -> &str {
+pub(crate) fn sort_name(g: &Game) -> &str {
     g.sort_name.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&g.name)
 }
 
@@ -3487,7 +3493,7 @@ impl eframe::App for GamutApp {
             // The sweep sends many updates; reread at most every few seconds.
             let now = ctx.input(|i| i.time);
             if now - ov.loaded > 3.0 {
-                ov.refresh(&self.lib, now);
+                ov.refresh(&self.lib, &self.games, now);
             } else {
                 ctx.request_repaint_after(std::time::Duration::from_secs(3));
             }
@@ -3567,7 +3573,7 @@ impl eframe::App for GamutApp {
                 let clicked = match (self.ach_tab.as_mut(), self.stats_tab.as_mut()) {
                     (Some(ov), _) => {
                         let busy = !self.workers.ach_busy.lock().unwrap().is_empty();
-                        crate::ach_tab::show(ui, ov, &self.games, &mut self.small_thumbs, busy)
+                        crate::ach_tab::show(ui, ov, &mut self.small_thumbs, busy)
                     }
                     (_, Some(st)) => crate::stats_tab::show(ui, st, &self.games, &mut self.small_thumbs),
                     _ if self.coll_tab => {

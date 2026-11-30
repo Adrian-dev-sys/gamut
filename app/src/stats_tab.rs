@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 const DAY: i64 = 86_400;
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-const GAP: f32 = 16.0;
+pub(crate) const GAP: f32 = 16.0;
 /// Covers are decoded at exactly this width.
 const COVER_W: f32 = 124.0;
 /// How much of the accent color each heatmap step has.
@@ -48,7 +48,7 @@ fn date(day: i64) -> String {
 }
 
 /// "7,300"
-fn num(n: i64) -> String {
+pub(crate) fn num(n: i64) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
@@ -60,7 +60,7 @@ fn num(n: i64) -> String {
     out
 }
 
-fn hours(min: f32) -> String {
+pub(crate) fn hours(min: f32) -> String {
     match min.round() as i64 {
         0 => "0h".into(),
         m if m < 60 => format!("{m}m"),
@@ -69,7 +69,7 @@ fn hours(min: f32) -> String {
     }
 }
 
-fn plural(n: i64, what: &str) -> String {
+pub(crate) fn plural(n: i64, what: &str) -> String {
     format!("{} {what}{}", num(n), if n == 1 { "" } else { "s" })
 }
 
@@ -115,18 +115,18 @@ type Names<'a> = HashMap<i64, &'a Game>;
 
 /// One bar or heatmap cell: axis label, value, tooltip.
 #[derive(Default, Clone)]
-struct Bar {
-    label: String,
-    value: f32,
-    tip: String,
+pub(crate) struct Bar {
+    pub(crate) label: String,
+    pub(crate) value: f32,
+    pub(crate) tip: String,
 }
 
 /// A ranked row; with a game, a click opens it.
-struct Row {
-    label: String,
-    value: f32,
-    text: String,
-    game: Option<i64>,
+pub(crate) struct Row {
+    pub(crate) label: String,
+    pub(crate) value: f32,
+    pub(crate) text: String,
+    pub(crate) game: Option<i64>,
 }
 
 struct Cover {
@@ -137,14 +137,14 @@ struct Cover {
 }
 
 #[derive(Default)]
-struct Tile {
-    label: &'static str,
-    value: String,
-    note: String,
-    tip: &'static str,
+pub(crate) struct Tile {
+    pub(crate) label: &'static str,
+    pub(crate) value: String,
+    pub(crate) note: String,
+    pub(crate) tip: &'static str,
 }
 
-fn tile(label: &'static str, value: String, note: String, tip: &'static str) -> Tile {
+pub(crate) fn tile(label: &'static str, value: String, note: String, tip: &'static str) -> Tile {
     Tile { label, value, note, tip }
 }
 
@@ -618,19 +618,19 @@ fn your_games(ui: &mut Ui, t: &Totals, thumbs: &mut ThumbCache, open: &mut Optio
     });
 }
 
-fn empty(ui: &mut Ui, text: &str) {
+pub(crate) fn empty(ui: &mut Ui, text: &str) {
     ui.label(theme::note(text));
 }
 
 /// Text cut to fit `width`.
-fn fit(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+pub(crate) fn fit(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::simple_singleline(text.into(), font, color);
     job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
     ui.painter().layout_job(job)
 }
 
 /// Equally wide number tiles, in as few full rows as fit.
-fn tiles(ui: &mut Ui, list: &[Tile]) {
+pub(crate) fn tiles(ui: &mut Ui, list: &[Tile]) {
     let (b, avail) = (theme::body(), ui.available_width());
     let per_row = [list.len(), 3, 2, 1].into_iter().find(|n| (avail + GAP) / (*n).max(1) as f32 - GAP >= 165.0).unwrap_or(1).max(1);
     for row in list.chunks(per_row) {
@@ -662,7 +662,7 @@ fn tiles(ui: &mut Ui, list: &[Tile]) {
 }
 
 /// A titled card. Its content takes up at least `min_h`; returns the height it needed.
-fn card(ui: &mut Ui, title: &str, about: &str, min_h: f32, add: impl FnOnce(&mut Ui)) -> f32 {
+pub(crate) fn card(ui: &mut Ui, title: &str, about: &str, min_h: f32, add: impl FnOnce(&mut Ui)) -> f32 {
     let h = theme::card(ui, title, |ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
         // Accent on accent is hard to read.
@@ -703,7 +703,7 @@ fn columns(ui: &mut Ui, gap: f32, mut add: impl FnMut(&mut Ui, usize)) {
 }
 
 /// Two cards next to each other, as tall as the taller one was last frame.
-fn pair(ui: &mut Ui, id: &str, titles: [&str; 2], about: [&str; 2], mut add: impl FnMut(&mut Ui, usize)) {
+pub(crate) fn pair(ui: &mut Ui, id: &str, titles: [&str; 2], about: [&str; 2], mut add: impl FnMut(&mut Ui, usize)) {
     let id = ui.scope_id().with(("stats_pair", id));
     let side = ui.available_width() >= 720.0;
     let min = ui.data(|d| d.get_temp::<f32>(id)).filter(|_| side).unwrap_or(0.0);
@@ -767,7 +767,7 @@ fn axis(max: f32, minutes: bool) -> (f32, usize) {
 }
 
 /// Single-hue column chart with a quiet grid; the highest bar has its value, the others a tooltip.
-fn column_chart(ui: &mut Ui, id: &str, bars: &[Bar], minutes: bool) {
+pub(crate) fn column_chart(ui: &mut Ui, id: &str, bars: &[Bar], minutes: bool) {
     let fmt = |v: f32| if minutes { hours(v) } else { num(v as i64) };
     let small = FontId::proportional(theme::body() - 1.5);
     let (axis_w, top_h, plot_h, label_h) = (56.0, small.size + 8.0, 170.0, small.size + 12.0);
@@ -818,7 +818,7 @@ fn column_chart(ui: &mut Ui, id: &str, bars: &[Bar], minutes: bool) {
     }
 }
 
-fn ranking(ui: &mut Ui, rows: &[Row], none: &str, open: &mut Option<i64>) {
+pub(crate) fn ranking(ui: &mut Ui, rows: &[Row], none: &str, open: &mut Option<i64>) {
     if rows.is_empty() {
         return empty(ui, none);
     }

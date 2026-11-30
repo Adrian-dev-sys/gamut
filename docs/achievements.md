@@ -57,9 +57,14 @@ CLI: `gamut-cli --data <dir> achievements APPID` prints what Steam returns, with
 Locked icons are drawn in greyscale, also the stores' own locked ones: `gray+<url>` goes to a texture loader (`app/src/gray.rs`), since egui can only tint.
 
 ## Achievements tab (`app/src/ach_tab.rs`)
-- Switch next to the logo (Library / Achievements). Reads only the cache: `achievement_progress` (per-game totals) and `unlocked_achievements` (recent / rarest).
-- Covers every source. Totals (unlocked, perfect games, average completion over started games, RA points), recent and rarest unlocks, "Almost there" (60%+), and every game with a sort. Hidden games are left out; clicking opens the game.
-- Worker updates mark it dirty; it rereads at most every 3 s.
+- Reads only the cache: `achievement_progress` (one `Progress` per game) and `unlocked_achievements` (latest / rarest). Hidden games are left out; clicking opens the game.
+- Everything shown is worked out in `Overview::build`; the game list again when a filter or the sort changes. Drawing only reads the results. Library, game and achievement changes mark it dirty; it rereads at most every 3 s and keeps the `View` (tab, search, filters, sort). Leaving the tab resets it.
+- **Overview**: tiles, latest and rarest unlocks, almost finished games (60%+), latest perfect games, started games by completion, unlocks by rarity, unlocks by store, PlayStation trophies and RA points (only if there are any). Unlocks over time are in Statistics.
+- **Games**: search, status, store, ten sorts in both directions. Games without a value (no rarity, unknown date, never played, nothing left) go last in both. Each card also shows what it's sorted by.
+- Percentages are rounded down, so only perfect games show 100%; started ones show at least 1%.
+- Unlocks at an unknown time (1) don't count as recent. Rarity counts only achievements with a `percent` (Xbox and the EA App have none); 0 shows as "under 0.1%".
+- A game whose achievements have points counts as RetroAchievements; others go by `health::store`, or "Other".
+- Tiles, cards, charts and rankings are shared with `stats_tab.rs`; `tint::brand` gives it Edit game's plain titles with a thin line.
 
 ## Details page and Settings
 - The game page has About / Achievements tabs (the choice sticks while browsing games); the header tile shows the count.

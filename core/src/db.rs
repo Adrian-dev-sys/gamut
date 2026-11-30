@@ -1,4 +1,4 @@
-use crate::achievements::{Achievement, Fetched, State as AchState};
+use crate::achievements::{Achievement, Fetched, Progress, State as AchState, RARITY, TROPHIES};
 use crate::model::{state, Collection, Game, Metadata, Rule, Source};
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension, Row};
@@ -793,23 +793,54 @@ impl Library {
         })
     }
 
-    /// Unlocked achievements of all games as (game id, achievement): newest first, or rarest first.
+    /// Unlocked achievements of the games that aren't hidden as (game id, achievement): newest first, or rarest
+    /// first (only those with a share of players).
     pub fn unlocked_achievements(&self, rarest: bool, limit: usize) -> Result<Vec<(i64, Achievement)>> {
-        let order = if rarest { "percent IS NULL, percent ASC, unlocked DESC" } else { "unlocked DESC" };
+        let order = if rarest { "AND percent IS NOT NULL ORDER BY percent, unlocked DESC" } else { "ORDER BY unlocked DESC" };
         let mut st = self.conn.prepare(&format!(
-            "SELECT {ACH_COLS}, game_id FROM achievements WHERE unlocked > 0 ORDER BY {order} LIMIT ?1"
+            "SELECT {ACH_COLS}, game_id FROM achievements
+             WHERE unlocked > 0 AND game_id IN (SELECT id FROM games WHERE hidden = 0) {order} LIMIT ?1"
         ))?;
         let rows = st.query_map([limit as i64], |r| Ok((r.get(10)?, Self::ach_row(r)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Games that have achievements: (game id, total, unlocked, newest unlock time, points earned).
-    pub fn achievement_progress(&self) -> Result<Vec<(i64, i64, i64, i64, i64)>> {
-        let mut st = self.conn.prepare(
-            "SELECT game_id, COUNT(*), SUM(unlocked > 0), MAX(unlocked), SUM(CASE WHEN unlocked > 0 THEN points ELSE 0 END)
-             FROM achievements GROUP BY game_id",
-        )?;
-        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
+    /// Totals for each game that has achievements.
+    pub fn achievement_progress(&self, now: i64) -> Result<Vec<Progress>> {
+        let mut sql = "SELECT game_id, COUNT(*), SUM(unlocked > 0), MAX(unlocked), SUM(CASE WHEN unlocked > 0 THEN points ELSE 0 END),
+             MAX(points) > 0, SUM(unlocked > 1 AND unlocked > ?1), SUM(unlocked > 1 AND unlocked > ?2 AND unlocked <= ?1),
+             MIN(CASE WHEN unlocked > 0 THEN percent END)"
+            .to_string();
+        let mut from = None;
+        for to in RARITY.into_iter().map(Some).chain([None]) {
+            let part = |op: &str, v: Option<f32>| v.map_or(String::new(), |v| format!(" AND percent {op} {v}"));
+            // NULL when no achievement has a share.
+            sql += &format!(", COALESCE(SUM(unlocked > 0 AND percent IS NOT NULL{}{}), 0)", part(">=", from), part("<", to));
+            from = to;
+        }
+        for t in TROPHIES {
+            sql += &format!(", SUM(unlocked > 0 AND trophy = '{t}')");
+        }
+        let mut st = self.conn.prepare(&(sql + " FROM achievements GROUP BY game_id"))?;
+        const MONTH: i64 = 30 * 86_400;
+        let rows = st.query_map([now - MONTH, now - 2 * MONTH], |r| {
+            let mut p = Progress {
+                game: r.get(0)?,
+                total: r.get(1)?,
+                unlocked: r.get(2)?,
+                last: r.get(3)?,
+                points: r.get(4)?,
+                has_points: r.get(5)?,
+                recent: r.get(6)?,
+                before: r.get(7)?,
+                rarest: r.get(8)?,
+                ..Default::default()
+            };
+            for (i, n) in p.rarity.iter_mut().chain(&mut p.trophies).enumerate() {
+                *n = r.get(9 + i)?;
+            }
+            Ok(p)
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -1574,7 +1605,8 @@ world"));
         assert_eq!(lib.achievement_state(id).unwrap().unwrap().unlocked, 2);
         assert!(!lib.save_achievements(id, &Fetched::List { items: vec![a("z", 1)], full: false }).unwrap());
         assert_eq!(lib.achievements(id).unwrap()[0].unlocked, 70, "rejected refresh rolled back");
-        assert_eq!(lib.achievement_progress().unwrap(), vec![(id, 2, 2, 70, 0)]);
+        let p = lib.achievement_progress(100).unwrap().pop().unwrap();
+        assert_eq!((p.game, p.total, p.unlocked, p.last, p.points, p.has_points), (id, 2, 2, 70, 0, false));
         let recent = lib.unlocked_achievements(false, 5).unwrap();
         assert_eq!(recent.iter().map(|(g, a)| (*g, a.key.as_str())).collect::<Vec<_>>(), vec![(id, "x"), (id, "y")]);
 
@@ -1585,6 +1617,54 @@ world"));
         drop(lib);
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn achievement_totals() {
+        use crate::achievements::{Achievement, Fetched, Progress};
+        const DAY: i64 = 86_400;
+        let dir = std::env::temp_dir().join(format!("gamut-ach-totals-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut lib = Library::open(&dir.join("t.db")).unwrap();
+        let mut add = |name: &str, items: &[(i64, Option<f32>, i64, &str)]| {
+            let id = lib.add_custom(&Game::new_custom(name.into(), None)).unwrap();
+            let items = items.iter().enumerate().map(|(i, &(unlocked, percent, points, trophy))| Achievement {
+                key: i.to_string(), name: format!("{name} {i}"), unlocked, percent, points, trophy: trophy.into(), ..Default::default()
+            });
+            assert!(lib.save_achievements(id, &Fetched::List { items: items.collect(), full: true }).unwrap());
+            id
+        };
+        let now = 1000 * DAY;
+        // Locked ones only count in the total.
+        let a = add("A", &[
+            (now - DAY, Some(0.0), 5, "platinum"),
+            (now - 40 * DAY, Some(1.0), 10, "bronze"),
+            (1, Some(9.9), 0, "bronze"),
+            (now - 90 * DAY, Some(10.0), 0, ""),
+            (now - 91 * DAY, Some(50.0), 0, ""),
+            (0, Some(0.1), 100, "gold"),
+        ]);
+        let b = add("B", &[(1, None, 0, ""), (0, None, 0, "")]);
+        let c = add("C", &[(0, None, 5, "")]);
+        let got = lib.achievement_progress(now).unwrap();
+        assert_eq!(got, [
+            Progress {
+                game: a, total: 6, unlocked: 5, last: now - DAY, points: 15, has_points: true, recent: 1, before: 1,
+                rarest: Some(0.0), rarity: [1, 1, 1, 1, 0, 1], trophies: [1, 0, 0, 2],
+            },
+            Progress { game: b, total: 2, unlocked: 1, last: 1, ..Default::default() },
+            Progress { game: c, total: 1, has_points: true, ..Default::default() },
+        ]);
+        // An unknown time isn't recent, whatever the date.
+        assert_eq!(lib.achievement_progress(35 * DAY).unwrap().iter().map(|p| p.before).sum::<i64>(), 0);
+        let names = |rarest| lib.unlocked_achievements(rarest, 3).unwrap().into_iter().map(|(_, a)| a.name).collect::<Vec<_>>();
+        assert_eq!(names(false), ["A 0", "A 1", "A 3"]);
+        assert_eq!(names(true), ["A 0", "A 1", "A 2"]);
+        lib.set_hidden(a, true).unwrap();
+        assert_eq!(lib.unlocked_achievements(false, 3).unwrap().len(), 1);
+        assert!(lib.unlocked_achievements(true, 3).unwrap().is_empty());
+        drop(lib);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn store_games_skip_retroachievements() {
         use crate::achievements::{Achievement, Fetched};
