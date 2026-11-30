@@ -1,5 +1,5 @@
 //! The game page's DLC tab: the DLC you own for it.
-use crate::theme::{self, CARD, CARD_HI, TEXT};
+use crate::theme::{self, CARD_HI, TEXT};
 use egui::{vec2, RichText, Sense, Ui};
 use gamut_core::dlc::Dlc;
 use std::collections::HashSet;
@@ -32,12 +32,11 @@ impl View {
             (self.game, self.all) = (game, false);
         }
         self.frame = ui.ctx().cumulative_frame_nr();
-        section(ui, list, &mut self.all, &mut self.images);
+        theme::card(ui, "DLC you own", |ui| section(ui, list, &mut self.all, &mut self.images));
     }
 }
 
 fn section(ui: &mut Ui, list: &[Dlc], all: &mut bool, images: &mut HashSet<String>) {
-    theme::section(ui, "DLC you own");
     let w = ui.available_width();
     let cols = if w > 760.0 { 2 } else { 1 };
     let gap = 12.0;
@@ -50,7 +49,7 @@ fn section(ui: &mut Ui, list: &[Dlc], all: &mut bool, images: &mut HashSet<Strin
                 card(ui, d, cell, images);
             }
         });
-        ui.add_space(8.0);
+        ui.add_space(4.0);
     }
     if list.len() > SHOWN {
         let label = if *all { "Show fewer".to_string() } else { format!("Show all {}", list.len()) };
@@ -68,9 +67,10 @@ fn card(ui: &mut Ui, d: &Dlc, size: egui::Vec2, images: &mut HashSet<String>) {
         return;
     }
     let lit = url.is_some() && resp.hovered();
-    ui.painter().rect_filled(rect, 8.0, if lit { CARD_HI() } else { CARD() });
+    let fill = if lit { CARD_HI().lerp_to_gamma(theme::TEXT_DIM(), 0.15) } else { CARD_HI() };
+    ui.painter().rect(rect, 8.0, fill, egui::Stroke::new(1.0, theme::edge()), egui::StrokeKind::Inside);
     let image = egui::Rect::from_min_size(rect.min + vec2(8.0, 8.0), IMAGE);
-    ui.painter().rect_filled(image, 5.0, CARD_HI());
+    ui.painter().rect_filled(image, 5.0, theme::well());
     if let Some(src) = d.image.as_deref().filter(|i| i.starts_with("https://")) {
         if !images.contains(src) {
             images.insert(src.to_string());
@@ -84,7 +84,7 @@ fn card(ui: &mut Ui, d: &Dlc, size: egui::Vec2, images: &mut HashSet<String>) {
     let text = egui::Rect::from_min_max(egui::pos2(image.right() + 12.0, rect.top() + 8.0), rect.max - vec2(12.0, 8.0));
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(text).layout(egui::Layout::left_to_right(egui::Align::Center)));
     ui.set_clip_rect(ui.clip_rect().intersect(text));
-    ui.add(egui::Label::new(RichText::new(&d.name).size(14.0).color(TEXT())).wrap().selectable(false));
+    ui.add(egui::Label::new(RichText::new(&d.name).size(theme::body()).color(TEXT())).wrap().selectable(false));
     if let Some(url) = url {
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Open its store page");
         if resp.clicked() {

@@ -1,6 +1,6 @@
 //! Achievements section on the details page, drawn from the library's cache.
 use crate::theme::{self, ACCENT, CARD, GOOD, TEXT, TEXT_DIM};
-use egui::{vec2, Color32, CornerRadius, RichText, Sense, Ui};
+use egui::{vec2, Color32, RichText, Sense, Ui};
 use gamut_core::achievements::{Achievement, State, PRIVATE};
 use gamut_core::stores::{achievements::Access, Store};
 use gamut_core::Library;
@@ -101,7 +101,16 @@ pub enum Ask {
 }
 
 pub fn section(ui: &mut Ui, a: &mut GameAch, src: Source, busy: bool) -> Option<Ask> {
-    theme::section(ui, "Achievements");
+    let ask = theme::card(ui, "Achievements", |ui| summary(ui, a, src, busy));
+    if !a.list.is_empty() && !matches!(src, Source::Retro { ra_id: Some(..=0) }) {
+        ui.add_space(8.0);
+        list(ui, a);
+    }
+    ask
+}
+
+/// How many are unlocked, or why there are none.
+fn summary(ui: &mut Ui, a: &GameAch, src: Source, busy: bool) -> Option<Ask> {
     let note = |ui: &mut Ui, t: &str| {
         ui.add(egui::Label::new(RichText::new(t).color(TEXT_DIM())).wrap());
     };
@@ -116,12 +125,12 @@ pub fn section(ui: &mut Ui, a: &mut GameAch, src: Source, busy: bool) -> Option<
         if r <= 0 || !a.list.is_empty() {
             ui.horizontal(|ui| {
                 if r > 0 {
-                    ui.hyperlink_to(RichText::new("RetroAchievements").size(12.5), format!("https://retroachievements.org/game/{r}"));
+                    ui.hyperlink_to(RichText::new("RetroAchievements"), format!("https://retroachievements.org/game/{r}"));
                 } else {
                     note(ui, "Not found on RetroAchievements.");
                 }
                 let label = if r > 0 { "Wrong game?" } else { "Pick the game…" };
-                if ui.button(RichText::new(label).size(12.5)).clicked() {
+                if ui.button(label).clicked() {
                     ask = Some(Ask::PickRetroGame);
                 }
             });
@@ -160,13 +169,13 @@ pub fn section(ui: &mut Ui, a: &mut GameAch, src: Source, busy: bool) -> Option<
 
     let (done, total) = (a.unlocked(), a.list.len());
     let pct = done as f32 / total as f32;
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(format!("{done} of {total} unlocked")).size(15.0).color(TEXT()));
-        ui.label(RichText::new(format!("{:.0}%", pct * 100.0)).size(15.0).color(if done == total { GOLD } else { TEXT_DIM() }));
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(format!("{done} of {total} unlocked")).font(theme::bold(theme::body() + 2.0)).color(TEXT()));
+        ui.label(RichText::new(format!("{:.0}%", pct * 100.0)).size(theme::body() + 2.0).color(if done == total { GOLD } else { TEXT_DIM() }));
         for t in ["platinum", "gold", "silver", "bronze"] {
             let n = a.list.iter().filter(|x| x.unlocked > 0 && x.trophy == t).count();
             if n > 0 {
-                ui.label(RichText::new(format!("{n} {t}")).size(13.0).color(trophy_color(t)));
+                ui.label(RichText::new(format!("{n} {t}")).color(trophy_color(t)));
             }
         }
         if busy {
@@ -174,13 +183,17 @@ pub fn section(ui: &mut Ui, a: &mut GameAch, src: Source, busy: bool) -> Option<
         }
     });
     ui.add_space(6.0);
-    let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width().min(520.0), 6.0), Sense::hover());
-    ui.painter().rect_filled(bar, 3.0, CARD());
+    let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 8.0), Sense::hover());
+    ui.painter().rect_filled(bar, 4.0, theme::well());
     let mut fill = bar;
     fill.set_width(bar.width() * pct);
-    ui.painter().rect_filled(fill, 3.0, if done == total { GOLD } else { ACCENT() });
-    ui.add_space(14.0);
+    ui.painter().rect_filled(fill, 4.0, if done == total { GOLD } else { ACCENT() });
+    ask
+}
 
+fn list(ui: &mut Ui, a: &mut GameAch) {
+    theme::raised_widgets(ui);
+    let total = a.list.len();
     // Newest unlocks first, then locked ones from most to least common.
     let mut order: Vec<&Achievement> = a.list.iter().collect();
     order.sort_by(|x, y| match (x.unlocked > 0, y.unlocked > 0) {
@@ -200,7 +213,7 @@ pub fn section(ui: &mut Ui, a: &mut GameAch, src: Source, busy: bool) -> Option<
                 card(ui, x, cell_w);
             }
         });
-        ui.add_space(8.0);
+        ui.add_space(4.0);
     }
     if order.len() > SHOWN {
         let label = if a.show_all { "Show fewer".to_string() } else { format!("Show all {total}") };
@@ -208,7 +221,6 @@ pub fn section(ui: &mut Ui, a: &mut GameAch, src: Source, busy: bool) -> Option<
             a.show_all = !a.show_all;
         }
     }
-    ask
 }
 
 /// The unlock's date; 1 = unlocked at an unknown time.
@@ -223,12 +235,13 @@ pub const ICON_TEX: egui::TextureOptions =
 fn card(ui: &mut Ui, a: &Achievement, w: f32) {
     let open = a.unlocked > 0;
     let veiled = a.hidden && !open;
-    let r = egui::Frame::new()
-        .fill(CARD())
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(egui::Margin::same(8))
+    // Unlocked ones stand out more.
+    let r = theme::item()
+        .fill(if open { theme::CARD_HI() } else { CARD() })
+        .inner_margin(egui::Margin::same(9))
         .show(ui, |ui| {
-            ui.set_width(w - 16.0);
+            ui.set_width(w - 20.0);
+            ui.set_min_height(68.0);
             ui.horizontal_top(|ui| {
                 let icon = if open || a.icon_locked.is_empty() { &a.icon } else { &a.icon_locked };
                 let size = vec2(64.0, 64.0);
@@ -242,32 +255,33 @@ fn card(ui: &mut Ui, a: &Achievement, w: f32) {
                     ui.add(if open || !a.icon_locked.is_empty() { img } else { img.tint(Color32::from_gray(150)) });
                 } else {
                     let (r, _) = ui.allocate_exact_size(size, Sense::hover());
-                    ui.painter().rect_filled(r, 4.0, theme::CARD_HI());
+                    ui.painter().rect_filled(r, 4.0, theme::well());
                 }
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     let name = if veiled { "Hidden achievement" } else { &a.name };
                     let color = if open { TEXT() } else { TEXT_DIM() };
-                    ui.add(egui::Label::new(RichText::new(name).size(14.0).color(color)).truncate());
+                    ui.add(egui::Label::new(RichText::new(name).font(theme::bold(theme::body())).color(color)).truncate());
                     let desc = if veiled { "Hover to reveal" } else { &a.description };
                     if !desc.is_empty() {
-                        ui.add(egui::Label::new(RichText::new(desc).size(12.5).color(TEXT_DIM())).wrap());
+                        ui.add(egui::Label::new(RichText::new(desc).size(theme::body() - 1.0).color(TEXT_DIM())).wrap());
                     }
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
+                        ui.style_mut().override_font_id = Some(egui::FontId::proportional(theme::body() - 1.5));
                         if !a.trophy.is_empty() {
-                            ui.label(RichText::new(capital(&a.trophy)).size(11.5).color(trophy_color(&a.trophy)));
+                            ui.label(RichText::new(capital(&a.trophy)).color(trophy_color(&a.trophy)));
                         }
                         if open {
-                            ui.label(RichText::new(unlock_date(a.unlocked)).size(11.5).color(GOOD()));
+                            ui.label(RichText::new(unlock_date(a.unlocked)).color(GOOD()));
                         }
                         if a.points > 0 {
-                            ui.label(RichText::new(format!("{} pts", a.points)).size(11.5).color(TEXT_DIM()));
+                            ui.label(RichText::new(format!("{} pts", a.points)).color(TEXT_DIM()));
                         }
                         if let Some(p) = a.percent {
                             let rare = p < RARE;
                             let t = format!("{}{p:.1}% of players", if rare { "Rare · " } else { "" });
-                            ui.label(RichText::new(t).size(11.5).color(if rare { GOLD } else { TEXT_DIM() }));
+                            ui.label(RichText::new(t).color(if rare { GOLD } else { TEXT_DIM() }));
                         }
                     });
                 });

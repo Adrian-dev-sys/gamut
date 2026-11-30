@@ -18,6 +18,7 @@ use std::sync::{Arc, RwLock};
 
 mod backups;
 mod collections;
+mod details;
 mod list;
 mod storage;
 mod stores;
@@ -1723,7 +1724,7 @@ impl GamutApp {
             }
             // Fade the banner's lower part into the panel so the title stays readable.
             let fade = Rect::from_min_max(pos2(banner.left(), banner.bottom() - banner_h * 0.6), banner.right_bottom());
-            paint_vgradient(ui.painter(), fade, Color32::TRANSPARENT, theme::PANEL());
+            paint_vgradient(ui.painter(), fade, Color32::TRANSPARENT, theme::BG());
             close_button(ui, banner.right_top() + vec2(-24.0, 24.0), &mut self.selected);
             if let Some(c) = collections::game_chips(ui, banner.left_top() + vec2(pad, 18.0), w - pad - 80.0, &colls, &g) {
                 self.open_collection(c);
@@ -1771,6 +1772,7 @@ impl GamutApp {
             ui.horizontal(|ui| {
                 ui.add_space(text_x - banner.left());
                 ui.vertical(|ui| {
+                    theme::raised_widgets(ui);
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
                         if is_running {
@@ -1804,38 +1806,13 @@ impl GamutApp {
                         if ui.add(egui::Button::new("Edit").min_size(vec2(0.0, 38.0))).clicked() {
                             actions.push(Action::Edit(id));
                         }
-                        ui.menu_button("More", |ui| context_menu(ui, &g, &colls, actions))
-                            .response
-                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        let more = egui::Button::new("More").min_size(vec2(0.0, 38.0));
+                        let (r, _) = egui::containers::menu::MenuButton::from_button(more).ui(ui, |ui| context_menu(ui, &g, &colls, actions));
+                        r.on_hover_cursor(egui::CursorIcon::PointingHand);
                     });
                     ui.add_space(14.0);
-                    ui.horizontal_wrapped(|ui| {
-                        let status = match (g.source, g.installed) {
-                            (Source::Steam, true) => "Installed",
-                            (Source::Steam, false) => "Not installed",
-                            (Source::Custom, true) => "Ready",
-                            (Source::Custom, false) => "Not installed",
-                        };
-                        let status = if is_running { "Running" } else { status };
-                        stat(ui, "LAST PLAYED", &util::date(g.last_played));
-                        stat(ui, "TIME PLAYED", &util::playtime(g.playtime_min));
-                        stat(ui, "ADDED", &if g.added > 0 { util::date(g.added) } else { "Unknown".into() });
-                        stat_dot(ui, "STATUS", status, Some(if is_running || g.installed { GOOD() } else { TEXT_DIM() }));
-                        let completion = g.completion.as_deref().map(str::trim).filter(|c| !c.is_empty()).unwrap_or("Not set");
-                        stat_dot(ui, "COMPLETION", completion, Some(theme::completion_color(completion)));
-                        if g.source == Source::Steam || g.exe.is_some() {
-                            let (value, color, tip) = if g.auto_hdr {
-                                ("Yes", GOOD(), "Gamut turns Windows HDR on when it starts this game, and back off afterwards if it was off.")
-                            } else {
-                                ("No", TEXT_DIM(), "Gamut leaves Windows HDR as it is. The game may still support HDR.")
-                            };
-                            stat_dot(ui, "HDR ON LAUNCH", value, Some(color)).on_hover_text(format!("{tip}\nChange it in Edit → Launch."));
-                        }
-                        stat(ui, "PLAY COUNT", &g.play_count.to_string());
-                        if let Some(t) = self.ach.as_ref().filter(|a| steam_ach && a.id == id).and_then(crate::achievements::tile) {
-                            stat(ui, "ACHIEVEMENTS", &t);
-                        }
-                    });
+                    let ach = self.ach.as_ref().filter(|a| steam_ach && a.id == id).and_then(crate::achievements::tile);
+                    details::tiles(ui, &g, is_running, ach);
                     ui.add_space(12.0);
                     ui.horizontal_wrapped(|ui| {
                         let own = g.links().into_iter().map(|l| (l.name, l.url));
@@ -1845,7 +1822,7 @@ impl GamutApp {
                             (Some(h), "HowLongToBeat") => (n, h.clone()),
                             _ => (n, u),
                         }).chain(own) {
-                            let b = egui::Button::new(RichText::new(label).size(12.5)).corner_radius(CornerRadius::same(12));
+                            let b = egui::Button::new(RichText::new(label).size(theme::body() - 1.0)).corner_radius(CornerRadius::same(12));
                             // Imported links could be any path or protocol: only web pages open.
                             let web = ["https://", "http://"].iter().any(|p| url.get(..p.len()).is_some_and(|u| u.eq_ignore_ascii_case(p)));
                             if ui.add_enabled(web, b).on_hover_text(&url).on_disabled_hover_text(format!("Not a web link: {url}")).clicked() {
@@ -1876,8 +1853,8 @@ impl GamutApp {
             {
                 let count = self.ach.as_ref().filter(|a| a.id == id).and_then(crate::achievements::tile);
                 let n = self.sessions.as_ref().map_or(0, |s| s.count());
-                ui.horizontal(|ui| {
-                    ui.add_space(pad);
+                // A scroll area's content may be wider than the page, so the width is set here.
+                inset(ui, pad, w - pad * 2.0, |ui| theme::toolbar(ui, |ui| {
                     let mut tabs = vec![(0, "About".to_string())];
                     if ach_src.is_some() {
                         tabs.push((1, count.map_or("Achievements".into(), |c| format!("Achievements  {c}"))));
@@ -1890,145 +1867,73 @@ impl GamutApp {
                     }
                     for (i, label) in tabs {
                         let on = self.detail_tab == i || (i == 0 && self.detail_tab == 1 && ach_src.is_none());
-                        let text = RichText::new(label).size(15.0).color(if on { theme::TEXT() } else { TEXT_DIM() });
+                        let text = RichText::new(label).size(theme::body() + 1.0);
                         if ui.add(egui::Button::selectable(on, text).min_size(vec2(0.0, 30.0))).clicked() {
                             self.detail_tab = i;
                         }
                     }
-                });
-                ui.add_space(14.0);
+                }));
+                ui.add_space(8.0);
             }
 
-            // Lower area: details on the left, description (or achievements) on the right; the whole page scrolls.
-            ui.horizontal_top(|ui| {
-                ui.add_space(pad);
-                let left_w = cover_w + 40.0;
-                ui.allocate_ui_with_layout(vec2(left_w, 0.0), Layout::top_down(Align::Min), |ui| {
-                    ui.set_width(left_w);
-                    ui.vertical(|ui| {
-                        let source = match gamut_core::health::store(&g) {
-                            "" => "Custom",
-                            s => s,
+            // Info on the left, the tab's content on the right; below each other when narrow. The whole page scrolls.
+            let cols = details::columns(w, pad, cover_w);
+            let mut main = |ui: &mut Ui| {
+                if let (true, Some(sv)) = (show_sessions, self.sessions.as_mut()) {
+                    crate::sessions_view::section(ui, sv);
+                }
+                if show_shots {
+                    crate::shots_view::game_tab(ui, &mut self.shots, &g);
+                }
+                if let (false, false, false, false, Some(n)) = (show_ach, show_sessions, show_shots, show_dlc, g.notes.as_deref()) {
+                    theme::card(ui, "Notes", |ui| ui.add(egui::Label::new(n).wrap()));
+                    ui.add_space(8.0);
+                }
+                if !show_ach && !show_sessions && !show_shots && !show_dlc {
+                    theme::card(ui, "Description", |ui| {
+                        match &g.description {
+                            Some(d) => {
+                                description(ui, d);
+                                ui.response()
+                            }
+                            None if g.meta_state == state::PENDING => {
+                                ui.label(RichText::new("Fetching metadata…").color(TEXT_DIM()))
+                            }
+                            None => ui.label(RichText::new("No description.").color(TEXT_DIM())),
                         };
-                        let released = g.release_date.as_deref().map(util::release);
-                        card(ui, "Details", |ui| {
-                            fact(ui, "Source", source);
-                            if let Some(e) = g.emulator() {
-                                fact(ui, "Emulator", &e);
-                            }
-                            for (k, v) in [
-                                ("Platform", &g.platform),
-                                ("Developer", &g.developer),
-                                ("Publisher", &g.publisher),
-                                ("Released", &released),
-                                ("Genres", &g.genres),
-                                ("Series", &g.series),
-                            ] {
-                                if let Some(v) = v {
-                                    fact(ui, k, v);
-                                }
-                            }
-                        });
-                        let scores: Vec<(&str, i64)> =
-                            [("Critics", g.critic_score), ("Users", g.community_score), ("You", g.user_score)].into_iter().filter_map(|(k, v)| Some((k, v?))).collect();
-                        if !scores.is_empty() {
-                            card(ui, "Scores", |ui| {
-                                for (k, v) in scores {
-                                    fact(ui, k, &v.to_string());
-                                }
-                            });
-                        }
-                        if let Some(t) = hltb {
-                            let h = gamut_core::hltb::hours;
-                            card(ui, "HowLongToBeat", |ui| {
-                                for (k, v) in [("Main story", t.main), ("Main + extras", t.plus), ("Completionist", t.full)] {
-                                    fact(ui, k, &h(v));
-                                }
-                            });
-                        }
-                        let location = g.install_dir.as_deref().filter(|d| !d.contains('{')).or(g.exe.as_deref());
-                        let display = g.display_mode();
-                        if g.install_size.is_some() || g.steam_appid().is_some() || location.is_some() || display.is_some() {
-                            card(ui, "Install", |ui| {
-                                if let Some(m) = &display {
-                                    fact(ui, "Display", &m.describe());
-                                }
-                                if let Some(b) = g.install_size {
-                                    fact(ui, "Size", &gamut_core::format_size(b));
-                                }
-                                if let Some(a) = g.steam_appid() {
-                                    fact(ui, "Steam ID", &a.to_string());
-                                }
-                                if let Some(d) = location {
-                                    ui.add_space(2.0);
-                                    ui.label(RichText::new("Location").color(TEXT_DIM()));
-                                    ui.add(egui::Label::new(RichText::new(d).size(12.5)).truncate()); // egui shows the full text on hover when it's cut.
-                                }
-                            });
-                        }
-                        if g.tags.is_some() {
-                            ui.add_space(4.0);
-                            ui.label(theme::caption("Tags"));
-                            ui.add_space(2.0);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                                for t in split_list(&g.tags) {
-                                    let b = egui::Button::new(RichText::new(t).size(12.5))
-                                        .fill(CARD())
-                                        .corner_radius(CornerRadius::same(10));
-                                    if ui.add(b).on_hover_text("Show games with this tag").clicked() {
-                                        pick_tag = Some(t.to_string());
-                                    }
-                                }
-                            });
-                        }
                     });
-                });
-                ui.add_space(32.0);
-                let right_w = ui.available_width() - pad;
-                ui.allocate_ui_with_layout(vec2(right_w, 0.0), Layout::top_down(Align::Min), |ui| {
-                    ui.set_width(right_w);
-                    if let (true, Some(sv)) = (show_sessions, self.sessions.as_mut()) {
-                        crate::sessions_view::section(ui, sv);
+                    if crate::shots_view::strip(ui, &mut self.shots, &g) {
+                        self.detail_tab = 3;
                     }
-                    if show_shots {
-                        crate::shots_view::game_tab(ui, &mut self.shots, &g);
+                }
+                if let Some(list) = self.dlc.get(&id).filter(|_| show_dlc) {
+                    self.dlc_view.section(ui, id, list);
+                }
+                if let (Some(a), Some(src), true) = (self.ach.as_mut().filter(|a| a.id == id), ach_src, show_ach) {
+                    let busy = self.workers.ach_busy.lock().unwrap().contains(&id);
+                    if let Some(crate::achievements::Ask::PickRetroGame) = crate::achievements::section(ui, a, src, busy) {
+                        let cfg = self.cfg.read().unwrap().clone();
+                        self.ra_pick = Some(crate::achievements::RetroPick::open(&g, &cfg, self.paths.root.join("ra"), ui.ctx()));
                     }
-                    if let (false, false, false, false, Some(n)) = (show_ach, show_sessions, show_shots, show_dlc, g.notes.as_deref()) {
-                        theme::section(ui, "Notes");
-                        ui.add(egui::Label::new(n).wrap());
-                        ui.add_space(14.0);
-                    }
-                    if !show_ach && !show_sessions && !show_shots && !show_dlc {
-                        theme::section(ui, "Description");
-                        ui.vertical(|ui| {
-                            match &g.description {
-                                Some(d) => {
-                                    description(ui, d);
-                                    ui.response()
-                                }
-                                None if g.meta_state == state::PENDING => {
-                                    ui.label(RichText::new("Fetching metadata…").color(TEXT_DIM()))
-                                }
-                                None => ui.label(RichText::new("No description.").color(TEXT_DIM())),
-                            };
+                }
+            };
+            match cols {
+                Some((side_w, main_w)) => _ = ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let spacing = ui.ctx().global_style().spacing.item_spacing;
+                    for (i, (gap, width)) in [(pad, side_w), (details::GAP, main_w)].into_iter().enumerate() {
+                        inset(ui, gap, width, |ui| {
+                            ui.spacing_mut().item_spacing = spacing;
+                            if i == 0 { pick_tag = details::side(ui, &g, hltb) } else { main(ui) }
                         });
-                        if crate::shots_view::strip(ui, &mut self.shots, &g) {
-                            self.detail_tab = 3;
-                        }
                     }
-                    if let Some(list) = self.dlc.get(&id).filter(|_| show_dlc) {
-                        self.dlc_view.section(ui, id, list);
-                    }
-                    if let (Some(a), Some(src), true) = (self.ach.as_mut().filter(|a| a.id == id), ach_src, show_ach) {
-                        let busy = self.workers.ach_busy.lock().unwrap().contains(&id);
-                        if let Some(crate::achievements::Ask::PickRetroGame) = crate::achievements::section(ui, a, src, busy) {
-                            let cfg = self.cfg.read().unwrap().clone();
-                            self.ra_pick = Some(crate::achievements::RetroPick::open(&g, &cfg, self.paths.root.join("ra"), ui.ctx()));
-                        }
-                    }
-                });
-            });
+                }),
+                None => inset(ui, pad, w - pad * 2.0, |ui| {
+                    main(ui);
+                    ui.add_space(8.0);
+                    pick_tag = details::side(ui, &g, hltb);
+                }),
+            }
             ui.add_space(28.0);
         });
         self.detail_off = out.state.clamped_offset().y;
@@ -2871,9 +2776,9 @@ impl GamutApp {
                 ui.label(theme::hint(&dir.display().to_string()));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    stat(ui, "Games", &sum.games.to_string());
-                    stat(ui, "Covers", &sum.covers.to_string());
-                    stat(ui, "Backgrounds", &sum.backgrounds.to_string());
+                    theme::tile(ui, "Games", &sum.games.to_string(), None);
+                    theme::tile(ui, "Covers", &sum.covers.to_string(), None);
+                    theme::tile(ui, "Backgrounds", &sum.backgrounds.to_string(), None);
                 });
                 ui.add_space(6.0);
                 ScrollArea::vertical().max_height(380.0).auto_shrink([false, true]).show(ui, |ui| {
@@ -3195,54 +3100,15 @@ fn paint_vgradient(p: &egui::Painter, r: Rect, top: Color32, bottom: Color32) {
     p.add(m);
 }
 
-/// Caption over a value, used for stat tiles.
-fn stat(ui: &mut Ui, label: &str, value: &str) {
-    stat_dot(ui, label, value, None);
-}
-
-/// `stat` with a colored dot before the value. Painted at its exact size, so a row of them can wrap.
-fn stat_dot(ui: &mut Ui, label: &str, value: &str, dot: Option<Color32>) -> egui::Response {
-    const PAD: egui::Vec2 = vec2(14.0, 8.0);
-    let galley = |t: RichText| egui::WidgetText::from(t).into_galley(ui, Some(egui::TextWrapMode::Truncate), 260.0, egui::TextStyle::Body);
-    let (top, text) = (galley(theme::caption(label)), galley(RichText::new(value).size(15.0).color(theme::TEXT())));
-    let indent = if dot.is_some() { 15.0 } else { 0.0 };
-    let size = vec2(top.size().x.max(text.size().x + indent), top.size().y + 3.0 + text.size().y) + PAD * 2.0;
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{label}: {value}")));
-    let p = ui.painter();
-    p.rect(rect, 8.0, CARD(), Stroke::new(1.0, theme::BORDER()), egui::StrokeKind::Inside);
-    let at = rect.min + PAD;
-    let below = at + vec2(indent, top.size().y + 3.0);
-    if let Some(c) = dot {
-        p.circle_filled(pos2(at.x + 4.5, below.y + text.size().y / 2.0), 4.5, c);
-    }
-    p.galley(at, top, TEXT_DIM());
-    p.galley(below, text, theme::TEXT());
-    resp
-}
-
-/// A titled group in the details column.
-fn card(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
-    egui::Frame::new().fill(CARD()).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 6.0;
-        ui.label(theme::caption(title));
-        ui.add_space(2.0);
-        body(ui);
-    });
-    ui.add_space(10.0);
-}
-
-/// Dim label on the left, value (wrapping) on the right.
-fn fact(ui: &mut Ui, k: &str, v: &str) {
-    const LABEL_W: f32 = 96.0;
+/// Content `width` wide, `x` from the left.
+fn inset(ui: &mut Ui, x: f32, width: f32, add: impl FnOnce(&mut Ui)) {
     ui.horizontal_top(|ui| {
-        ui.allocate_ui_with_layout(vec2(LABEL_W, 0.0), Layout::top_down(Align::Min), |ui| {
-            ui.set_width(LABEL_W);
-            ui.label(RichText::new(k).color(TEXT_DIM()));
-        });
-        ui.allocate_ui_with_layout(vec2(ui.available_width(), 0.0), Layout::top_down(Align::Min), |ui| {
-            ui.add(egui::Label::new(v).wrap());
+        let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, 0.0);
+        ui.add_space(x);
+        ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.x = spacing;
+            add(ui);
         });
     });
 }
@@ -3757,10 +3623,10 @@ impl eframe::App for GamutApp {
             let screen = ctx.content_rect();
             let size = vec2((screen.width() * 0.9).min(1800.0), (screen.height() * 0.92).min(1200.0));
             let frame = egui::Frame::new()
-                .fill(theme::PANEL())
+                .fill(theme::BG())
                 .corner_radius(CornerRadius::same(10))
                 .shadow(ctx.global_style().visuals.window_shadow)
-                .stroke(Stroke::new(1.0, Color32::from_gray(50)));
+                .stroke(Stroke::new(1.0, theme::edge()));
             let resp = theme::popup(&ctx, egui::Id::unique("details_modal"), frame, Color32::TRANSPARENT, |ui| {
                     ui.set_min_size(size);
                     ui.set_max_size(size);
@@ -3991,7 +3857,7 @@ fn description(ui: &mut Ui, d: &str) {
                 if !ready {
                     // Faint placeholder with a small spinner (egui's own spinner fills the whole image).
                     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-                    ui.painter().rect_filled(rect, 6.0, CARD());
+                    ui.painter().rect_filled(rect, 6.0, theme::well());
                     ui.put(Rect::from_center_size(rect.center(), vec2(22.0, 22.0)), egui::Spinner::new().size(22.0));
                 } else if crate::video::is_clip_poster(url) {
                     crate::video::show(ui, url, img, size);
@@ -4019,7 +3885,7 @@ fn description(ui: &mut Ui, d: &str) {
             ui.add_space(gap);
         }
         if heading {
-            ui.add(egui::Label::new(RichText::new(text.replace("**", "")).size(16.0).color(theme::TEXT())).wrap());
+            ui.add(egui::Label::new(RichText::new(text.replace("**", "")).font(theme::bold(theme::body() + 2.0)).color(theme::TEXT())).wrap());
             ui.add_space(4.0);
         } else if bullet {
             ui.horizontal_top(|ui| {
@@ -4078,7 +3944,7 @@ mod tests {
             rects.clear();
             ui.horizontal_wrapped(|ui| {
                 for (label, value) in [("STATUS", "Installed"), ("COMPLETION", "Not Played"), ("HDR ON LAUNCH", "Yes"), ("PLAY COUNT", "10")] {
-                    rects.push(super::stat_dot(ui, label, value, Some(super::theme::completion_color(value))).rect);
+                    rects.push(super::theme::tile(ui, label, value, Some(super::theme::completion_color(value))).rect);
                 }
             });
         });

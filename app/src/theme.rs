@@ -259,9 +259,10 @@ pub fn apply(ctx: &Context) {
 /// Buttons/combos inside a CARD-filled panel: lighter fill and a visible border so they don't blend in.
 pub fn raised_widgets(ui: &mut egui::Ui) {
     let w = &mut ui.visuals_mut().widgets;
-    let edge = Color32::from_rgb(70, 80, 108);
+    let edge = edge();
     (w.inactive.bg_fill, w.inactive.weak_bg_fill, w.inactive.bg_stroke) = (CARD_HI(), CARD_HI(), Stroke::new(1.0, edge));
-    (w.hovered.bg_fill, w.hovered.weak_bg_fill) = (Color32::from_rgb(52, 60, 84), Color32::from_rgb(52, 60, 84));
+    let hot = CARD_HI().lerp_to_gamma(TEXT_DIM(), 0.15);
+    (w.hovered.bg_fill, w.hovered.weak_bg_fill) = (hot, hot);
     w.open.bg_stroke = Stroke::new(1.0, edge);
 }
 
@@ -304,19 +305,61 @@ pub fn card_shadow() -> Shadow {
     Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha(130) }
 }
 
-/// A raised box with a title strip on top.
+/// Tabs or filters in a bar of their own, wrapping when there's little room.
+pub fn toolbar<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let frame = egui::Frame::new().fill(PANEL()).stroke(Stroke::new(1.0, edge())).corner_radius(10).inner_margin(8).shadow(card_shadow());
+    let bar = frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        // Accent on accent is hard to read.
+        ui.visuals_mut().selection.stroke.color = TEXT();
+        ui.horizontal_wrapped(add).inner
+    });
+    bar.inner
+}
+
+/// One item in a list: raised, but without a shadow, as items sit close together.
+pub fn item() -> egui::Frame {
+    egui::Frame::new().fill(CARD()).stroke(Stroke::new(1.0, edge())).corner_radius(8)
+}
+
+/// A raised box with a label over its value, and maybe a colored dot. Painted at its exact size, so a row of them can wrap.
+pub fn tile(ui: &mut egui::Ui, label: &str, value: &str, dot: Option<Color32>) -> egui::Response {
+    const PAD: egui::Vec2 = egui::vec2(14.0, 9.0);
+    let galley = |t: RichText| egui::WidgetText::from(t).into_galley(ui, Some(egui::TextWrapMode::Truncate), 260.0, TextStyle::Body);
+    let top = galley(RichText::new(label).size(body() - 1.0).color(TEXT_DIM()));
+    let text = galley(RichText::new(value).font(bold(body() + 2.0)).color(TEXT()));
+    let indent = if dot.is_some() { 15.0 } else { 0.0 };
+    let size = egui::vec2(top.size().x.max(text.size().x + indent), top.size().y + 3.0 + text.size().y) + PAD * 2.0;
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{label}: {value}")));
+    let p = ui.painter();
+    p.add(card_shadow().as_shape(rect, 8));
+    p.rect(rect, 8.0, CARD_HI(), Stroke::new(1.0, edge()), egui::StrokeKind::Inside);
+    let at = rect.min + PAD;
+    let below = at + egui::vec2(indent, top.size().y + 3.0);
+    if let Some(c) = dot {
+        p.circle_filled(egui::pos2(at.x + 4.5, below.y + text.size().y / 2.0), 4.5, c);
+    }
+    p.galley(at, top, TEXT_DIM());
+    p.galley(below, text, TEXT());
+    resp
+}
+
+/// A raised box with a title strip on top; its buttons stand out from it. Margins shrink in narrow columns.
 pub fn card<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let frame = egui::Frame::new().fill(CARD()).stroke(Stroke::new(1.0, edge())).corner_radius(10).shadow(card_shadow());
+    let pad = if ui.available_width() < 340.0 { 14 } else { 18 };
     let content = |ui: &mut egui::Ui| {
         let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing, egui::Vec2::ZERO);
         let top = CornerRadius { nw: 9, ne: 9, sw: 0, se: 0 };
-        egui::Frame::new().fill(CARD_HI()).corner_radius(top).inner_margin(Margin::symmetric(18, 10)).show(ui, |ui| {
+        egui::Frame::new().fill(CARD_HI()).corner_radius(top).inner_margin(Margin::symmetric(pad, 10)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(RichText::new(title).font(bold(body() + 3.0)).color(TEXT()));
         });
-        let inner = egui::Frame::new().inner_margin(Margin::symmetric(18, 14)).show(ui, |ui| {
+        let inner = egui::Frame::new().inner_margin(Margin::symmetric(pad, 14)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing = spacing;
+            raised_widgets(ui);
             add(ui)
         });
         inner.inner

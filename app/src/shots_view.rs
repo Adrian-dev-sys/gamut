@@ -1,6 +1,6 @@
 //! Screenshots: a game's tab (grouped by day), the all-games tab (grouped by game) and a full-size viewer.
 //! Thumbnails decode on worker threads, only for what's on screen.
-use crate::theme::{self, CARD, TEXT, TEXT_DIM};
+use crate::theme::{self, CARD_HI, TEXT, TEXT_DIM};
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use egui::{vec2, Align2, Color32, ColorImage, CornerRadius, FontId, Key, Rect, RichText, Sense, TextureHandle, Ui};
 use gamut_core::screenshots::Shot;
@@ -127,7 +127,7 @@ impl ShotsView {
         let s = &self.all[list[pos]];
         let (path, preview) = (s.path.clone(), s.thumb.clone());
         let radius = CornerRadius::same(6);
-        ui.painter().rect_filled(rect, radius, CARD());
+        ui.painter().rect_filled(rect, radius, CARD_HI());
         if let Some(t) = self.texture(&path, THUMB_W, preview.as_ref()) {
             let [tw, th] = t.size().map(|v| v as f32);
             // Cover: crop the longer side.
@@ -167,15 +167,11 @@ pub fn strip(ui: &mut Ui, v: &mut ShotsView, game: &Game) -> bool {
     if list.is_empty() {
         return false;
     }
-    let mut all = false;
-    ui.add_space(18.0);
-    ui.horizontal(|ui| {
-        ui.label(theme::caption("Screenshots"));
-        if ui.button(RichText::new(format!("All {}", list.len())).size(12.5)).clicked() {
-            all = true;
-        }
-    });
-    ui.add_space(6.0);
+    ui.add_space(8.0);
+    theme::card(ui, "Screenshots", |ui| strip_tiles(ui, v, &list))
+}
+
+fn strip_tiles(ui: &mut Ui, v: &mut ShotsView, list: &[usize]) -> bool {
     // Bigger tiles than the Screenshots tab: one or two rows.
     let width = ui.available_width();
     let cols = ((width + 8.0) / (320.0 + 8.0)).floor().clamp(1.0, 4.0) as usize;
@@ -186,12 +182,12 @@ pub fn strip(ui: &mut Ui, v: &mut ShotsView, game: &Game) -> bool {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             for &p in row {
-                v.thumb(ui, size, &list, p);
+                v.thumb(ui, size, list, p);
             }
         });
-        ui.add_space(8.0);
     }
-    all
+    ui.add_space(4.0);
+    ui.button(format!("Show all {}", list.len())).clicked()
 }
 
 /// A game's screenshots, newest first, grouped by day.
@@ -199,13 +195,19 @@ pub fn game_tab(ui: &mut Ui, v: &mut ShotsView, game: &Game) {
     let list: Vec<usize> = (0..v.all.len()).filter(|&i| v.all[i].game_id == game.id).collect();
     if list.is_empty() {
         let key = if game.source == gamut_core::Source::Steam { "Steam's screenshot key" } else { "F12" };
-        ui.label(RichText::new(format!("No screenshots yet. Press {key} while playing.")).color(TEXT_DIM()));
+        let text = format!("No screenshots yet. Press {key} while playing.");
+        theme::card(ui, "Screenshots", |ui| ui.label(theme::note(&text)));
         return;
     }
+    theme::card(ui, "Screenshots", |ui| shots_by_day(ui, v, &list));
+}
+
+fn shots_by_day(ui: &mut Ui, v: &mut ShotsView, list: &[usize]) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(format!("{} screenshots", list.len())).size(15.0).color(TEXT()));
+        let n = list.len();
+        ui.label(format!("{n} screenshot{}", if n == 1 { "" } else { "s" }));
         if let Some(dir) = v.all[list[0]].path.parent().map(PathBuf::from) {
-            if ui.button(RichText::new("Open folder").size(12.5)).clicked() {
+            if ui.button("Open folder").clicked() {
                 let _ = open::that_detached(dir);
             }
         }
@@ -216,13 +218,13 @@ pub fn game_tab(ui: &mut Ui, v: &mut ShotsView, game: &Game) {
     while i < list.len() {
         let d = day(v.all[list[i]].taken);
         let end = (i..list.len()).find(|&j| day(v.all[list[j]].taken) != d).unwrap_or(list.len());
-        ui.label(theme::caption(&crate::util::date(d * 86_400)));
+        ui.label(RichText::new(crate::util::date(d * 86_400)).color(TEXT_DIM()));
         ui.add_space(4.0);
         for row in (i..end).collect::<Vec<_>>().chunks(cols) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 for &p in row {
-                    v.thumb(ui, size, &list, p);
+                    v.thumb(ui, size, list, p);
                 }
             });
             ui.add_space(8.0);

@@ -1,5 +1,5 @@
 //! The Statistics tab: all-time totals, recorded activity, and what's in the library. Docs: docs/statistics.md.
-use crate::theme::{self, ACCENT, CARD, CARD_HI, PANEL, TEXT, TEXT_DIM};
+use crate::theme::{self, ACCENT, CARD, CARD_HI, TEXT, TEXT_DIM};
 use crate::thumbs::ThumbCache;
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, Ui};
 use gamut_core::{health, Game, Library, Source};
@@ -506,22 +506,16 @@ pub fn show(ui: &mut Ui, st: &mut Stats, games: &[Game], thumbs: &mut ThumbCache
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.add_space(10.0);
             let mut span = st.span;
-            let bar = egui::Frame::new().fill(PANEL()).stroke(Stroke::new(1.0, theme::edge())).corner_radius(10).inner_margin(8).shadow(theme::card_shadow());
-            bar.show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                // Accent on accent is hard to read.
-                ui.visuals_mut().selection.stroke.color = TEXT();
-                ui.horizontal_wrapped(|ui| {
-                    for (v, label) in [(View::Overview, "Overview"), (View::Activity, "Activity"), (View::Games, "Your games")] {
-                        ui.selectable_value(&mut st.view, v, RichText::new(label).size(theme::body() + 1.0));
+            theme::toolbar(ui, |ui| {
+                for (v, label) in [(View::Overview, "Overview"), (View::Activity, "Activity"), (View::Games, "Your games")] {
+                    ui.selectable_value(&mut st.view, v, RichText::new(label).size(theme::body() + 1.0));
+                }
+                if st.view == View::Activity {
+                    ui.separator();
+                    for (s, label) in [(Span::Days, "30 days"), (Span::Months, "12 months"), (Span::Years, "All years")] {
+                        ui.selectable_value(&mut span, s, label);
                     }
-                    if st.view == View::Activity {
-                        ui.separator();
-                        for (s, label) in [(Span::Days, "30 days"), (Span::Months, "12 months"), (Span::Years, "All years")] {
-                            ui.selectable_value(&mut span, s, label);
-                        }
-                    }
-                });
+                }
             });
             ui.add_space(GAP - 8.0);
             match st.view {
