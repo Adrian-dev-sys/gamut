@@ -48,6 +48,8 @@ pub struct Workers {
     pub importing: Arc<(AtomicUsize, AtomicUsize)>,
     /// Games Gamut started itself and whose process is still alive.
     pub running: Arc<Mutex<HashSet<i64>>>,
+    /// The launch being tracked for each of those games, once it has started.
+    pub sessions: Sessions,
     /// Steam's currently running app id (0 = none).
     pub steam_running: Arc<AtomicU32>,
     /// Steam apps Gamut asked Steam to start, until Steam reports them running (or 90 s pass).
@@ -89,6 +91,7 @@ impl Workers {
             store_busy: Default::default(),
             importing: Default::default(),
             running: Default::default(),
+            sessions: Default::default(),
             steam_running: Default::default(),
             steam_starting: Default::default(),
             hltb_busy: Default::default(),
@@ -895,6 +898,7 @@ impl Workers {
             tx: self.tx.clone(),
             ctx: self.ctx.clone(),
             running: self.running.clone(),
+            sessions: self.sessions.clone(),
             ach: self.ach_tx.clone(),
         };
         let cache = self.reshade_cache();
@@ -1076,12 +1080,16 @@ impl Workers {
     }
 }
 
+/// Tracked launches by game id.
+type Sessions = Arc<Mutex<HashMap<i64, Arc<launch::Session>>>>;
+
 /// What a launch needs to record playtime when the game exits.
 struct Tracker {
     paths: Paths,
     tx: Sender<Event>,
     ctx: Context,
     running: Arc<Mutex<HashSet<i64>>>,
+    sessions: Sessions,
     ach: Sender<i64>,
 }
 
@@ -1413,7 +1421,7 @@ impl Tracker {
     fn track(&self, g: &Game, launched: Launched, sk: SkGuard, hdr: (Option<gamut_core::hdr::Guard>, Option<gamut_core::display::Guard>, gamut_core::scripts::After)) {
         let (id, name) = (g.id, g.name.clone());
         let exit_stop = sk.as_ref().is_some_and(|s| s.2 == "exit");
-        let Launched::Tracked(handle) = launched else {
+        let Launched::Tracked(handle, session) = launched else {
             self.running.lock().unwrap().remove(&id);
             release_specialk(sk, name, false);
             // Steam playtime comes from Steam; custom shortcuts/URLs are timed by watching their folder.
@@ -1434,28 +1442,21 @@ impl Tracker {
             return;
         };
         let (paths, tx, ctx, running) = (self.paths.clone(), self.tx.clone(), self.ctx.clone(), self.running.clone());
-        let ach = self.ach.clone();
-        running.lock().unwrap().insert(id);
+        let (ach, sessions) = (self.ach.clone(), self.sessions.clone());
+        sessions.lock().unwrap().insert(id, session);
         let sk = if exit_stop {
             sk
         } else {
             release_specialk(sk, name.clone(), false);
             None
         };
-        let dirs = gamut_core::procs::game_dirs(g);
         std::thread::spawn(move || {
-            let mut r = handle.join();
-            // A launcher stub that exits within 2 minutes: keep timing while the game folder still runs.
-            if let Ok(Some((mins, start))) = r {
-                if mins <= 2 && !gamut_core::procs::under(&dirs).is_empty() {
-                    while !gamut_core::procs::under(&dirs).is_empty() {
-                        std::thread::sleep(Duration::from_secs(3));
-                    }
-                    r = Ok(Some(((gamut_core::now() - start + 30) / 60, start)));
-                }
-            }
+            let r = handle.join();
+            log::info!("{name} exited");
             release_specialk(sk, name, true);
             drop(hdr);
+            // Only here, after the releases: the game can be started again once it's no longer running.
+            sessions.lock().unwrap().remove(&id);
             running.lock().unwrap().remove(&id);
             ctx.request_repaint();
             if let Ok(Some((mins, start))) = r {

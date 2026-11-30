@@ -1,13 +1,51 @@
 use crate::model::{Game, Source};
 use anyhow::{bail, Result};
-use std::path::Path;
-use std::process::Command;
-use std::time::Instant;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// Result of a launch: custom games report the session length when the process exits.
 pub enum Launched {
     External,
-    Tracked(std::thread::JoinHandle<Option<(i64, i64)>>),
+    Tracked(std::thread::JoinHandle<Option<(i64, i64)>>, Arc<Session>),
+}
+
+/// One tracked launch, so closing the game can end its waits without touching a later launch.
+#[derive(Default)]
+pub struct Session {
+    stop: AtomicBool,
+    pid: Mutex<Option<u32>>,
+}
+
+impl Session {
+    /// The started program's process id while it's still running.
+    pub fn pid(&self) -> Option<u32> {
+        *self.pid.lock().unwrap()
+    }
+
+    /// Stops waiting for other programs once the started one has exited.
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+
+    /// Sleeps for `d`; returns false as soon as the session is stopped.
+    fn sleep(&self, d: Duration) -> bool {
+        let t = Instant::now();
+        while !self.stopped() {
+            let left = d.saturating_sub(t.elapsed());
+            if left.is_zero() {
+                return true;
+            }
+            std::thread::sleep(left.min(Duration::from_millis(100)));
+        }
+        false
+    }
 }
 
 /// Starts a game. For tracked processes the handle yields (minutes, start_unix) on exit.
@@ -74,28 +112,67 @@ pub fn launch_with(g: &Game, env: &[(String, String)]) -> Result<Launched> {
             if let Some(wd) = wd {
                 cmd.current_dir(wd);
             }
-            let mut child = cmd.spawn()?;
-            let start_unix = crate::now();
-            let t0 = Instant::now();
-            let dirs = crate::procs::game_dirs(g);
-            Ok(Launched::Tracked(std::thread::spawn(move || {
-                child.wait().ok()?;
-                // Exited fast: a launcher (e.g. REDprelauncher) that starts the game itself. Follow the game's folder.
-                if t0.elapsed() < std::time::Duration::from_secs(90) && !dirs.is_empty() {
-                    let gone = || crate::procs::under(&dirs).is_empty();
-                    let wait = Instant::now();
-                    while gone() && wait.elapsed() < std::time::Duration::from_secs(180) {
-                        std::thread::sleep(std::time::Duration::from_secs(2));
-                    }
-                    while !gone() {
-                        std::thread::sleep(std::time::Duration::from_secs(3));
-                    }
-                }
-                let mins = (t0.elapsed().as_secs() + 30) / 60;
-                Some((mins as i64, start_unix))
-            })))
+            let child = cmd.spawn()?;
+            let session = Arc::new(Session { pid: Mutex::new(Some(child.id())), ..Default::default() });
+            let (dirs, s) = (crate::procs::game_dirs(g), session.clone());
+            Ok(Launched::Tracked(std::thread::spawn(move || watch(child, &dirs, &s)), session))
         }
     }
+}
+
+/// A program that exits sooner than this may be a launcher (e.g. REDprelauncher) whose game still has to appear.
+const QUICK: Duration = Duration::from_secs(90);
+/// After this long, the program was the game itself.
+const STUB: Duration = Duration::from_secs(150);
+
+/// Waits for the started program, then for a game it may have handed over to. Returns (minutes, start_unix).
+fn watch(mut child: Child, dirs: &[PathBuf], s: &Session) -> Option<(i64, i64)> {
+    let (t0, start_unix) = (Instant::now(), crate::now());
+    let mut window_secs = 0;
+    let mut status = child.try_wait();
+    while matches!(status, Ok(None)) && t0.elapsed() < QUICK {
+        std::thread::sleep(Duration::from_secs(1));
+        window_secs += crate::procs::has_game_window(child.id()) as u32;
+        status = child.try_wait();
+    }
+    if matches!(status, Ok(None)) {
+        status = child.wait().map(Some);
+    }
+    let mut played = t0.elapsed();
+    // Cleared while `child` still holds its handle, so Windows can't have reused the id yet.
+    *s.pid.lock().unwrap() = None;
+    status.ok()?;
+    if played < STUB && !dirs.is_empty() {
+        let running = || !crate::procs::under(dirs).is_empty();
+        if follow(running, appear_wait(played, window_secs), Duration::from_secs(2), s) {
+            played = t0.elapsed();
+        }
+    }
+    Some(((played.as_secs() as i64 + 30) / 60, start_unix))
+}
+
+/// How long to wait for another program after the started one exits. One that had its own window was the game.
+fn appear_wait(played: Duration, window_secs: u32) -> Duration {
+    Duration::from_secs(match window_secs {
+        _ if played >= QUICK => 0,
+        10.. => 10,
+        _ => 180,
+    })
+}
+
+/// Waits up to `appear` for the game, then until it's gone. False if it never appeared; a stopped session ends both.
+fn follow(running: impl Fn() -> bool, appear: Duration, poll: Duration, s: &Session) -> bool {
+    let t = Instant::now();
+    if s.stopped() {
+        return false;
+    }
+    while !running() {
+        if t.elapsed() >= appear || !s.sleep(poll) {
+            return false;
+        }
+    }
+    while s.sleep(poll) && running() {}
+    true
 }
 
 /// Whether Windows knows a program for `scheme://` links.
@@ -119,5 +196,87 @@ fn launcher_name(scheme: &str) -> &str {
         "battlenet" => "Battle.net",
         "com.epicgames.launcher" => "the Epic Games Launcher",
         _ => "its launcher",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const MS: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn waits_less_after_a_program_with_its_own_window() {
+        let s = Duration::from_secs;
+        assert_eq!(appear_wait(s(60), 45), s(10));
+        assert_eq!(appear_wait(s(60), 3), s(180));
+        assert_eq!(appear_wait(s(100), 0), s(0));
+    }
+
+    #[test]
+    fn gives_up_when_nothing_follows() {
+        let t = Instant::now();
+        assert!(!follow(|| false, MS * 50, MS * 10, &Session::default()));
+        assert!(t.elapsed() >= MS * 50);
+        // Already running: followed even without a wait.
+        let n = std::cell::Cell::new(0);
+        let running = || n.replace(n.get() + 1) < 3;
+        assert!(follow(running, Duration::ZERO, MS, &Session::default()));
+        assert_eq!(n.get(), 4);
+    }
+
+    #[test]
+    fn follows_a_launchers_game_until_it_exits() {
+        let n = std::cell::Cell::new(0);
+        let running = || {
+            n.set(n.get() + 1);
+            (4..8).contains(&n.get())
+        };
+        assert!(follow(running, Duration::from_secs(60), MS, &Session::default()));
+        assert_eq!(n.get(), 8);
+    }
+
+    #[test]
+    fn stopping_ends_either_wait() {
+        for running in [false, true] {
+            let s = Arc::new(Session::default());
+            let (s2, t) = (s.clone(), Instant::now());
+            let (tx, rx) = std::sync::mpsc::channel();
+            let check = move || {
+                let _ = tx.send(());
+                running
+            };
+            let h = std::thread::spawn(move || follow(check, Duration::from_secs(60), Duration::from_secs(60), &s2));
+            rx.recv().unwrap();
+            s.stop();
+            assert_eq!(h.join().unwrap(), running);
+            assert!(t.elapsed() < Duration::from_secs(10));
+        }
+    }
+
+    /// A real program that exits at once: the wait for its game can be stopped and isn't playtime.
+    #[cfg(windows)]
+    #[test]
+    fn stops_waiting_after_a_quick_exit() {
+        let dir = std::env::temp_dir().join(format!("gamut-launch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bat = dir.join("game.bat");
+        std::fs::write(&bat, "@exit /b 0").unwrap();
+        let launched = launch(&Game::new_custom("Quick".into(), Some(bat.to_string_lossy().into_owned())));
+        let t = Instant::now();
+        let result = match launched {
+            Ok(Launched::Tracked(h, s)) => {
+                while s.pid().is_some() && t.elapsed() < Duration::from_secs(30) {
+                    std::thread::sleep(MS * 50);
+                }
+                std::thread::sleep(MS * 300);
+                let (exited, waiting) = (s.pid().is_none(), !h.is_finished());
+                let t = Instant::now();
+                s.stop();
+                Some((exited, waiting, h.join().unwrap().map(|r| r.0), t.elapsed() < Duration::from_secs(5)))
+            }
+            _ => None,
+        };
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(result, Some((true, true, Some(0), true)));
     }
 }

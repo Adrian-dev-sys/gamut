@@ -8,7 +8,7 @@ Hidden games don't count.
 - `sessions(game_id, start, minutes, kind)` in the library DB, deleted with the game.
   - kind 0: games Gamut starts and times (`add_playtime`), exact start and length. Custom .exe games time the
     process; if it exits within 2 min (launcher stub) while something still runs from the game folder, timing
-    continues until that folder is quiet. Shortcuts/URLs/ROM associations are timed by `wait_exit` watching the
+    continues until that folder is quiet. Waiting for a game that never appears isn't counted. Shortcuts/URLs/ROM associations are timed by `wait_exit` watching the
     game folders (`procs::game_dirs`); without a known folder they aren't timed.
   - kind 1: Steam playtime growth seen by a scan (`sync_steam`). Baseline per game in `steam_seen(game_id, minutes,
     since)`: the last API total and when it was first seen. Growth is a session only if it fits in the time since

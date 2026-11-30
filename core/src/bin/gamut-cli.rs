@@ -265,7 +265,7 @@ fn main() -> anyhow::Result<()> {
         Some("launch") => {
             let id: i64 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(0);
             let g = lib.get(id)?.ok_or_else(|| anyhow::anyhow!("no game #{id}"))?;
-            if let gamut_core::launch::Launched::Tracked(h) = gamut_core::launch::launch(&g)? {
+            if let gamut_core::launch::Launched::Tracked(h, _) = gamut_core::launch::launch(&g)? {
                 if let Ok(Some((mins, start))) = h.join() {
                     lib.add_playtime(id, mins, start)?;
                     println!("exited: +{mins} min, last_played={start}");

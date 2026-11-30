@@ -2749,13 +2749,37 @@ impl GamutApp {
             });
         });
         if let Some(force) = act {
-            let pids: Vec<u32> = gamut_core::procs::under(&gamut_core::procs::game_dirs(&g)).into_iter().map(|(p, _)| p).collect();
+            let session = self.workers.sessions.lock().unwrap().get(&id).cloned();
+            let mut pids: Vec<u32> = gamut_core::procs::under(&gamut_core::procs::game_dirs(&g)).into_iter().map(|(p, _)| p).collect();
+            // The started program may be outside the game's folder (cmd.exe for a .bat).
+            let child = session.as_ref().and_then(|s| s.pid()).filter(|p| !pids.contains(p));
+            pids.extend(child);
             if pids.is_empty() {
-                self.toasts.error(format!("Couldn't find {}'s processes.", g.name));
+                let starting = self.workers.running.lock().unwrap().contains(&id)
+                    || g.steam_appid().is_some_and(|a| self.workers.steam_starting.lock().unwrap().contains_key(&a));
+                if let Some(s) = session {
+                    s.stop();
+                    log::info!("{} had already closed; no longer waiting for it", g.name);
+                    self.toasts.info(format!("{} had already closed.", g.name));
+                } else if starting {
+                    self.toasts.info(format!("{} is still starting. Try again in a moment.", g.name));
+                } else if self.running().contains(&id) {
+                    self.toasts.error(format!("Steam says {} is running, but Gamut can't find it. Close it from Steam.", g.name));
+                } else {
+                    self.toasts.info(format!("{} had already closed.", g.name));
+                }
             } else if force {
                 let n = gamut_core::procs::kill(&pids);
                 log::info!("force closed {} ({n}/{} processes)", g.name, pids.len());
-                self.toasts.success(format!("Closed {}.", g.name));
+                if n == 0 {
+                    self.toasts.error(format!("Couldn't force close {}. It may be running as administrator.", g.name));
+                } else {
+                    // Nothing is left to wait for.
+                    if let Some(s) = session.filter(|_| n == pids.len()) {
+                        s.stop();
+                    }
+                    self.toasts.success(format!("Closed {}.", g.name));
+                }
             } else if gamut_core::procs::close(&pids) == 0 {
                 self.toasts.error(format!("{} has no window to close; use Force close.", g.name));
             } else {

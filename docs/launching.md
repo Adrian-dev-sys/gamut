@@ -8,7 +8,10 @@
 
   The game counts as "running" from the click. For Steam games, `steam_starting` holds it until Steam reports the app running, or 90 s pass.
 - **Game exit.**
-  - Tracked exes: the spawned child exiting.
+  - Tracked exes (`launch::watch`): the spawned child exiting. Within 150 s of the start, anything still running in the game's
+    folders is followed until it's gone. Under 90 s the child may be a launcher, so Gamut also waits for something to appear
+    there: 180 s, or 10 s if the child showed its own window (640×400 or bigger, not a console) for about 10 s.
+    A launcher with such a window that starts its game more than 10 s after closing isn't followed.
   - Steam games: `steam::running_appid` changing away from the app.
   - Shortcuts and URLs: no process under `procs::game_dirs` any more.
 
@@ -16,6 +19,10 @@
 - **Close dialog.** Clicking "Running" asks to close the game. Both actions target the processes whose image path is under the game's install or exe folder (`procs::under`):
   - "Close game" posts WM_CLOSE to their visible windows;
   - "Force close" terminates them.
+
+  The started program itself is included while it's alive (`Session::pid`; e.g. cmd.exe for a .bat). With nothing left to close,
+  either button calls `Session::stop`, which ends the waits above. A Force close that ends everything does too. Each launch has its
+  own `Session`, and only the tracking thread clears "running", after releasing HDR, the display mode, Special K and the after-script.
 - **HDR.** A per-game `games.auto_hdr` setting.
   - `hdr::Guard` switches "Use HDR" on (DisplayConfigSetDeviceInfo, advanced color state) on HDR-capable displays, if it was off, then waits 2 s.
   - It turns HDR back off when the last HDR game exits, and only if Gamut was the one that turned it on.

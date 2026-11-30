@@ -37,6 +37,11 @@ pub fn close(pids: &[u32]) -> usize {
     sys::close_windows(pids)
 }
 
+/// Whether the process shows a window big enough to be a game (not a small splash screen or a console).
+pub fn has_game_window(pid: u32) -> bool {
+    sys::has_window(pid, 640, 400)
+}
+
 /// Terminates the processes; returns how many were killed.
 pub fn kill(pids: &[u32]) -> usize {
     pids.iter().filter(|&&p| sys::terminate(p)).count()
@@ -129,7 +134,7 @@ pub fn pe_imports(path: &Path) -> Option<(bool, Vec<String>)> {
 #[cfg(windows)]
 mod sys {
     use std::path::PathBuf;
-    use windows_sys::Win32::Foundation::{CloseHandle, HWND, INVALID_HANDLE_VALUE, LPARAM};
+    use windows_sys::Win32::Foundation::{CloseHandle, HWND, INVALID_HANDLE_VALUE, LPARAM, RECT};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
     };
@@ -137,7 +142,9 @@ mod sys {
         OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW,
         TerminateProcess,
     };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClassNameW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
+    };
 
     pub fn processes() -> Vec<(u32, PathBuf)> {
         let mut out = Vec::new();
@@ -204,6 +211,30 @@ mod sys {
         unsafe { EnumWindows(Some(each), &mut ctx as *mut Ctx as LPARAM) };
         ctx.n
     }
+
+    pub fn has_window(pid: u32, min_w: i32, min_h: i32) -> bool {
+        struct Ctx {
+            pid: u32,
+            min: (i32, i32),
+            found: bool,
+        }
+        unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> windows_sys::core::BOOL {
+            let ctx = unsafe { &mut *(lp as *mut Ctx) };
+            let mut pid = 0u32;
+            unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+            if pid == ctx.pid && unsafe { IsWindowVisible(hwnd) } != 0 {
+                let (mut r, mut class) = (RECT::default(), [0u16; 64]);
+                let sized = unsafe { GetWindowRect(hwnd, &mut r) } != 0 && r.right - r.left >= ctx.min.0 && r.bottom - r.top >= ctx.min.1;
+                let n = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) }.max(0) as usize;
+                // Windows reports a console's window as belonging to the program running in it.
+                ctx.found |= sized && String::from_utf16_lossy(&class[..n]) != "ConsoleWindowClass";
+            }
+            1
+        }
+        let mut ctx = Ctx { pid, min: (min_w, min_h), found: false };
+        unsafe { EnumWindows(Some(each), &mut ctx as *mut Ctx as LPARAM) };
+        ctx.found
+    }
 }
 
 #[cfg(not(windows))]
@@ -217,6 +248,9 @@ mod sys {
     }
     pub fn close_windows(_: &[u32]) -> usize {
         0
+    }
+    pub fn has_window(_: u32, _: i32, _: i32) -> bool {
+        false
     }
 }
 
