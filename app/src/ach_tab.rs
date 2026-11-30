@@ -1,5 +1,5 @@
 //! The Achievements tab: progress across all games, and a list of them to sort and filter. Docs: docs/achievements.md.
-use crate::achievements::{trophy_color, unlock_date, GOLD, ICON_TEX};
+use crate::achievements::{trophy_color, unlock_date, GOLD, ICON_TEX, RARE};
 use crate::stats_tab::{self as stats, card, fit, plural, GAP};
 use crate::theme::{self, ACCENT, CARD, TEXT, TEXT_DIM};
 use crate::thumbs::ThumbCache;
@@ -630,7 +630,7 @@ fn unlock_row(ui: &mut Ui, a: &Achievement, game: &str, rare: bool) -> bool {
         None if a.trophy.is_empty() => date.clone(),
         None => format!("{} · {date}", crate::achievements::capital(&a.trophy)),
     };
-    let color = if rare { tint::ink(GOLD, bg) } else { dim };
+    let color = if rare && a.percent.is_some_and(|p| p < RARE) { tint::ink(GOLD, bg) } else { dim };
     let lines = [(&*a.name, theme::bold(b), TEXT()), (game, FontId::proportional(b - 1.0), dim), (&*last, FontId::proportional(b - 1.0), color)];
     let lines = lines.map(|(text, font, color)| (fit(ui, text, font, color, w), color));
     let mut y = rect.center().y - (lines.iter().map(|l| l.0.size().y).sum::<f32>() + 4.0) / 2.0;

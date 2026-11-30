@@ -35,7 +35,7 @@ impl GameAch {
 }
 
 const SHOWN: usize = 10;
-const RARE: f32 = 10.0;
+pub const RARE: f32 = 10.0;
 pub const GOLD: Color32 = Color32::from_rgb(232, 186, 82);
 
 /// "12 / 50" for the header tile; None when there's nothing to show.
