@@ -6,8 +6,8 @@ use gamut_core::model::{Collection, Rule};
 use std::collections::HashMap;
 
 /// Tiles are at least this wide, and wider to fill the row.
-const TILE: f32 = 190.0;
-const MAX_TILE: f32 = 260.0;
+const TILE: f32 = 240.0;
+const MAX_TILE: f32 = 340.0;
 const GAP: f32 = 16.0;
 const RADIUS: CornerRadius = CornerRadius::same(10);
 /// The built-in Favorites tile; not stored in the database.
@@ -519,7 +519,9 @@ fn tiles(ui: &mut Ui, colls: &[Collection], ids: &[Option<i64>], stats: &Stats, 
     // Room for the cursor outline on both sides.
     let avail = ui.available_width() - 16.0;
     let cols = (((avail + GAP) / (TILE + GAP)).floor() as usize).max(1);
-    let size = ((avail - GAP * (cols - 1) as f32) / cols as f32).min(MAX_TILE);
+    // Whole pixels, so the covers' clip (which egui rounds) matches the tile.
+    let ppp = ui.ctx().pixels_per_point();
+    let size = (((avail - GAP * (cols - 1) as f32) / cols as f32).min(MAX_TILE) * ppp).floor() / ppp;
     theme::toolbar(ui, |ui| {
         ui.label(RichText::new("Your collections").font(theme::bold(theme::body() + 1.0)).color(TEXT()));
         let n = colls.len();
@@ -532,7 +534,8 @@ fn tiles(ui: &mut Ui, colls: &[Collection], ids: &[Option<i64>], stats: &Stats, 
         for (row, chunk) in ids.chunks(cols).enumerate() {
             let (line, _) = ui.allocate_exact_size(vec2(avail, size), Sense::hover());
             for (c, id) in chunk.iter().enumerate() {
-                let rect = Rect::from_min_size(line.min + vec2(c as f32 * (size + GAP) + 4.0, 0.0), egui::Vec2::splat(size));
+                let at = line.min + vec2(c as f32 * (size + GAP) + 4.0, 0.0);
+                let rect = Rect::from_min_size(egui::emath::GuiRounding::round_to_pixels(at, ppp), egui::Vec2::splat(size));
                 let is_cursor = cursor == Some(row * cols + c);
                 if is_cursor && follow {
                     ui.scroll_to_rect(rect.expand(12.0), None);
@@ -612,7 +615,7 @@ fn tile(ui: &mut Ui, rect: Rect, c: &Collection, count: usize, covers: &[Texture
     if !covers.is_empty() {
         // 3x3 covers on a grid turned by the tilt angle, clipped to the tile.
         let mut clip = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-        clip.set_clip_rect(rect.intersect(ui.clip_rect()));
+        clip.set_clip_rect(cover_clip(rect, ui.ctx().pixels_per_point()).intersect(ui.clip_rect()));
         let angle = -0.5;
         let rot = egui::emath::Rot2::from_angle(angle);
         let (w, h) = (rect.width() * 0.40, rect.width() * 0.60);
@@ -651,6 +654,12 @@ fn tile(ui: &mut Ui, rect: Rect, c: &Collection, count: usize, covers: &[Texture
         paint_bolt(&p, rect.right_bottom() + vec2(-15.0, -15.0));
     }
     resp
+}
+
+/// Where covers may be drawn: a pixel inside the tile (the outline hides the gap). egui rounds clips to
+/// whole pixels, so a cover could show past the tile's edge.
+fn cover_clip(rect: Rect, ppp: f32) -> Rect {
+    rect.shrink(1.0 / ppp)
 }
 
 fn games(n: usize) -> String {
@@ -692,6 +701,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn covers_stay_inside_their_tile() {
+        for ppp in [1.0f32, 1.25, 1.35, 1.5, 2.0] {
+            for i in 0..200 {
+                // Anywhere, as when a tile lifts.
+                let at = i as f32 * 0.137;
+                let rect = Rect::from_min_size(pos2(at, at * 1.7), egui::Vec2::splat(247.3));
+                let clip = cover_clip(rect, ppp);
+                // Like egui_glow's `set_clip_rect`.
+                let px = |v: f32| (v * ppp).round();
+                assert!(px(clip.left()) >= rect.left() * ppp && px(clip.top()) >= rect.top() * ppp, "{rect:?} at {ppp}");
+                assert!(px(clip.right()) <= rect.right() * ppp && px(clip.bottom()) <= rect.bottom() * ppp, "{rect:?} at {ppp}");
+            }
+        }
+    }
+
+    #[test]
     fn tiles_fit_and_match_the_columns() {
         let _colors = theme::COLORS.read();
         let ctx = egui::Context::default();
@@ -702,16 +727,20 @@ mod tests {
             .map(|id| Collection { id, name: [long, "RPG"][id as usize % 2].into(), rule: None, games: Default::default(), steam: None, sort: None })
             .collect();
         let ids: Vec<Option<i64>> = [None].into_iter().chain((0..9).map(Some)).collect();
-        for (w, expect) in [(230.0, 1), (440.0, 2), (700.0, 3), (1280.0, 6), (3440.0, 16)] {
+        for (w, expect) in [(280.0, 1), (540.0, 2), (800.0, 3), (1400.0, 5), (3440.0, 13)] {
             let mut shapes = Vec::new();
-            let mut cols = 0;
+            let (mut cols, mut hand) = (0, false);
             for i in 0..3 {
                 let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(w, 4000.0));
-                let input = egui::RawInput { screen_rect: Some(screen), time: Some(i as f64), ..Default::default() };
+                // Over the first collection, after the new tile.
+                let events = vec![egui::Event::PointerMoved(if expect > 1 { pos2(400.0, 160.0) } else { pos2(100.0, 450.0) })];
+                let input = egui::RawInput { screen_rect: Some(screen), time: Some((w + i as f32) as f64), events, ..Default::default() };
                 let mut out = ctx.run_ui(input, |ui| cols = tiles(ui, &colls, &ids, &Stats::new(), Some(3), true, &mut thumbs).0);
                 out.textures_delta.clear();
+                hand = out.platform_output.cursor_icon == egui::CursorIcon::PointingHand;
                 shapes = out.shapes;
             }
+            assert!(hand, "at {w}");
             assert_eq!(cols, expect, "at {w}");
             let mut squares: Vec<Rect> = Vec::new();
             for c in &shapes {
@@ -726,6 +755,7 @@ mod tests {
                 }
             }
             let size = squares[0].width();
+            assert!(squares.iter().all(|r| [r.left(), r.right()].iter().all(|x| (x - x.round()).abs() < 0.01)), "whole pixels at {w}");
             // The lifted tile (the cursor's) isn't in line with the others.
             let top = squares.iter().map(|r| r.top()).fold(f32::MAX, f32::min);
             let first_row = squares.iter().filter(|r| r.top() < top + size / 2.0).map(|r| r.left() as i32).collect::<std::collections::HashSet<_>>();

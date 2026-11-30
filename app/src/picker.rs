@@ -553,6 +553,7 @@ impl Picker {
                             }
                         }
                         if r.hovered() && !self.applying {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                             ui.painter().rect_stroke(rect, round, Stroke::new(2.0, ACCENT()), egui::StrokeKind::Inside);
                         }
                         let size = format!("{} × {}", t.art.width, t.art.height);

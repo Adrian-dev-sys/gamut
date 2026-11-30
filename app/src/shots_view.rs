@@ -2,12 +2,13 @@
 //! Thumbnails decode on worker threads, only for what's on screen.
 use crate::stats_tab::fit;
 use crate::theme::{self, CARD, CARD_HI, TEXT, TEXT_DIM};
+use crate::thumbs::ThumbCache;
 use crate::{editor, tint};
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use egui::{vec2, Align2, Color32, ColorImage, CornerRadius, FontId, Key, Rect, RichText, Sense, TextureHandle, Ui};
 use gamut_core::screenshots::Shot;
 use gamut_core::Game;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -150,6 +151,7 @@ impl ShotsView {
             egui::Image::new(&t).uv(uv).corner_radius(radius).paint_at(ui, rect);
         }
         if r.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             ui.painter().rect_stroke(rect, radius, egui::Stroke::new(2.0, theme::ACCENT()), egui::StrokeKind::Inside);
         }
         if r.clicked() {
@@ -242,32 +244,17 @@ fn shots_by_day(ui: &mut Ui, v: &mut ShotsView, list: &[usize]) {
     }
 }
 
+/// A game's cover in its card's title.
+const COVER: egui::Vec2 = vec2(40.0, 60.0);
 /// Space inside a game's card, between cards, and between shots.
 const PAD: f32 = 12.0;
 const GAP: f32 = 16.0;
 const BETWEEN: f32 = 8.0;
 
-/// Puts cards with that many shots in rows of `cols` columns, in order: (card, columns it takes).
-/// Small ones share a row; a card never takes more columns than it has shots.
-fn pack(counts: &[usize], cols: usize) -> Vec<Vec<(usize, usize)>> {
-    let mut rows: Vec<Vec<(usize, usize)>> = Vec::new();
-    let mut left = 0;
-    for (i, n) in counts.iter().enumerate() {
-        let span = (*n).clamp(1, cols);
-        if span > left {
-            rows.push(Vec::new());
-            left = cols;
-        }
-        left -= span;
-        rows.last_mut().unwrap().push((i, span));
-    }
-    rows
-}
-
-/// The heights of a card's title strip and its two lines of text.
+/// The heights of a card's title strip (its cover or its text, plus space) and its two lines of text.
 fn head(ui: &Ui) -> (f32, [f32; 2]) {
     let lines = [theme::bold(theme::body() + 1.0), FontId::proportional(theme::body() - 1.0)].map(|f| ui.fonts_mut(|x| x.row_height(&f)));
-    (lines[0] + lines[1] + 20.0, lines)
+    (COVER.y.max(lines[0] + lines[1] + 4.0) + 16.0, lines)
 }
 
 fn filters(ui: &mut Ui, f: &mut Filter, platforms: &[&str]) {
@@ -304,11 +291,24 @@ fn filters(ui: &mut Ui, f: &mut Filter, platforms: &[&str]) {
     });
 }
 
-/// Every game with screenshots, in a card each; only the rows on screen are drawn.
-pub fn overview(ui: &mut Ui, v: &mut ShotsView, games: &[Game]) -> Option<Ask> {
-    let mut platforms: Vec<&str> = games.iter().filter_map(|g| g.platform.as_deref()).collect();
-    platforms.sort_unstable();
-    platforms.dedup();
+/// Platforms of games with screenshots, and the one picked (its last screenshot may have been deleted).
+fn platforms<'a>(v: &ShotsView, games: &'a [Game]) -> Vec<&'a str> {
+    let with: HashSet<i64> = v.all.iter().map(|s| s.game_id).collect();
+    let mut list: Vec<&str> = games
+        .iter()
+        .filter(|g| !g.hidden && with.contains(&g.id))
+        .filter_map(|g| g.platform.as_deref())
+        .chain(games.iter().filter_map(|g| g.platform.as_deref()).find(|p| *p == v.filter.platform))
+        .collect();
+    list.sort_unstable();
+    list.dedup();
+    list
+}
+
+/// Every game with screenshots, in a card each; only the cards and shots on screen are drawn.
+pub fn overview(ui: &mut Ui, v: &mut ShotsView, games: &[Game], thumbs: &mut ThumbCache) -> Option<Ask> {
+    thumbs.set_width((COVER.x * ui.ctx().pixels_per_point()).round() as u32);
+    let platforms = platforms(v, games);
     filters(ui, &mut v.filter, &platforms);
     let f = v.filter.clone();
     let since = if f.days > 0 { gamut_core::now() - f.days * 86_400 } else { i64::MIN };
@@ -340,7 +340,6 @@ pub fn overview(ui: &mut Ui, v: &mut ShotsView, games: &[Game]) -> Option<Ask> {
         2 => order.sort_by_key(|id| std::cmp::Reverse(by_game[id].len())),
         _ => {}
     }
-    let names: HashMap<i64, &str> = shown.iter().map(|(id, g)| (*id, g.name.as_str())).collect();
     let n: usize = by_game.values().map(Vec::len).sum();
     ui.add_space(4.0);
     if order.is_empty() {
@@ -365,17 +364,13 @@ pub fn overview(ui: &mut Ui, v: &mut ShotsView, games: &[Game]) -> Option<Ask> {
         ui.label(RichText::new(KEYS).color(TEXT_DIM()));
     });
     ui.add_space(2.0);
-    // Columns as wide as a card with one shot; wider cards also take the gaps between them.
     let width = ui.available_width() - 16.0;
-    let cols = ((width + GAP) / (260.0 + GAP)).floor().max(1.0) as usize;
-    let col = (width - GAP * (cols - 1) as f32) / cols as f32;
-    let shot_h = (col * 9.0 / 16.0).round();
+    let inner = width - PAD * 2.0;
+    let cols = ((inner + BETWEEN) / (260.0 + BETWEEN)).floor().max(1.0) as usize;
+    let shot_w = (inner - BETWEEN * (cols - 1) as f32) / cols as f32;
+    let step = vec2(shot_w, (shot_w * 9.0 / 16.0).round()) + egui::Vec2::splat(BETWEEN);
     let (head_h, lines) = head(ui);
-    let rows = pack(&order.iter().map(|id| by_game[id].len()).collect::<Vec<_>>(), cols);
-    // A row has several cards only when each has one line of shots.
-    let shot_rows = |row: &[(usize, usize)]| row.iter().map(|&(i, span)| by_game[&order[i]].len().div_ceil(span)).max().unwrap_or(1);
-    let height = |row: &[(usize, usize)]| head_h + PAD * 2.0 + shot_rows(row) as f32 * (shot_h + BETWEEN) - BETWEEN;
-    let heights: Vec<f32> = rows.iter().map(|r| height(r)).collect();
+    let heights: Vec<f32> = order.iter().map(|id| head_h + PAD * 2.0 + by_game[id].len().div_ceil(cols) as f32 * step.y - BETWEEN).collect();
     let total = heights.iter().map(|h| h + GAP).sum::<f32>();
     let mut ask = None;
     let mut area = egui::ScrollArea::vertical().auto_shrink(false);
@@ -386,32 +381,24 @@ pub fn overview(ui: &mut Ui, v: &mut ShotsView, games: &[Game]) -> Option<Ask> {
         ui.set_height(total);
         let origin = ui.min_rect().min + vec2(4.0, 2.0);
         let mut top = 0.0;
-        for (row, &h) in rows.iter().zip(&heights) {
+        for (&id, &h) in order.iter().zip(&heights) {
             let y = top;
             top += h + GAP;
             if top < view.min.y || y > view.max.y {
                 continue;
             }
-            let mut x = origin.x;
-            for &(i, span) in row {
-                let w = col * span as f32 + GAP * (span - 1) as f32;
-                let rect = Rect::from_min_size(egui::pos2(x, origin.y + y), vec2(w, h));
-                x += w + GAP;
-                let id = order[i];
-                let list = &by_game[&id];
-                let latest = crate::util::date(v.all[list[0]].taken + gamut_core::utc_offset());
-                if card(ui, rect, head_h, lines, id, names[&id], &format!("{} · latest {latest}", many(list.len(), "screenshot"))) {
-                    ask = Some(Ask::OpenGame(id));
-                }
-                let shot_w = (w - PAD * 2.0 - BETWEEN * (span - 1) as f32) / span as f32;
-                let first = rect.min + vec2(PAD, head_h + PAD);
-                for p in 0..list.len() {
-                    let at = vec2((p % span) as f32 * (shot_w + BETWEEN), (p / span) as f32 * (shot_h + BETWEEN));
-                    let shot = Rect::from_min_size(first + at, vec2(shot_w, shot_h));
-                    if ui.is_rect_visible(shot) {
-                        let r = ui.interact(shot, ui.scope_id().with(("shot", &v.all[list[p]].path)), Sense::click());
-                        v.draw_thumb(ui, shot, &r, list, p);
-                    }
+            let rect = Rect::from_min_size(origin + vec2(0.0, y), vec2(width, h));
+            let list = &by_game[&id];
+            let latest = crate::util::date(v.all[list[0]].taken + gamut_core::utc_offset());
+            if card(ui, rect, head_h, lines, shown[&id], &format!("{} · latest {latest}", many(list.len(), "screenshot")), thumbs) {
+                ask = Some(Ask::OpenGame(id));
+            }
+            let first = rect.min + vec2(PAD, head_h + PAD);
+            for p in 0..list.len() {
+                let shot = Rect::from_min_size(first + vec2((p % cols) as f32, (p / cols) as f32) * step, step - egui::Vec2::splat(BETWEEN));
+                if ui.is_rect_visible(shot) {
+                    let r = ui.interact(shot, ui.scope_id().with(("shot", &v.all[list[p]].path)), Sense::click());
+                    v.draw_thumb(ui, shot, &r, list, p);
                 }
             }
         }
@@ -426,12 +413,13 @@ pub fn overview(ui: &mut Ui, v: &mut ShotsView, games: &[Game]) -> Option<Ask> {
 const KEYS: &str = "Press F12 or PS/Guide + R1 in non-Steam games, and Steam's screenshot key in Steam games.";
 
 /// A game's card, with its name as the title (like `theme::card`, but at a known size); true when the title is clicked.
-fn card(ui: &mut Ui, rect: Rect, head_h: f32, lines: [f32; 2], game: i64, name: &str, about: &str) -> bool {
+fn card(ui: &mut Ui, rect: Rect, head_h: f32, lines: [f32; 2], game: &Game, about: &str, thumbs: &mut ThumbCache) -> bool {
+    let name = game.name.as_str();
     let strip = Rect::from_min_size(rect.min, vec2(rect.width(), head_h));
-    let r = ui.interact(strip, ui.scope_id().with(("shots_of", game)), Sense::click());
+    let r = ui.interact(strip, ui.scope_id().with(("shots_of", game.id)), Sense::click());
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name}, {about}")));
     let hot = r.hovered() || r.has_focus();
-    let w = strip.width() - PAD * 2.0;
+    let w = strip.width() - PAD * 3.0 - COVER.x;
     let title = fit(ui, name, theme::bold(theme::body() + 1.0), if hot { tint::ink(theme::ACCENT(), CARD_HI()) } else { TEXT() }, w);
     let about = fit(ui, about, FontId::proportional(theme::body() - 1.0), TEXT_DIM(), w);
     let p = ui.painter();
@@ -439,7 +427,16 @@ fn card(ui: &mut Ui, rect: Rect, head_h: f32, lines: [f32; 2], game: i64, name: 
     p.rect_filled(rect, 10.0, CARD());
     p.add(tint::strip(ui.ctx(), strip.shrink2(vec2(1.0, 0.0)), CornerRadius { nw: 9, ne: 9, sw: 0, se: 0 }));
     p.rect_stroke(rect, 10.0, egui::Stroke::new(1.0, theme::edge()), egui::StrokeKind::Inside);
-    let at = strip.min + vec2(PAD, 8.0);
+    // Pixel-aligned at the decoded size, so the texture maps 1:1.
+    let ppp = ui.ctx().pixels_per_point();
+    let px = (COVER.x * ppp).round();
+    let cover = strip.min + vec2(PAD, (head_h - COVER.y) / 2.0 - 1.0);
+    let cover = Rect::from_min_size(egui::emath::GuiRounding::round_to_pixels(cover, ppp), vec2(px, (px * 1.5).round()) / ppp);
+    match thumbs.get(game.id, game.has_cover) {
+        Some(t) => egui::Image::from_texture(t).corner_radius(4).paint_at(ui, cover),
+        None => _ = p.rect_filled(cover, 4.0, theme::well()),
+    }
+    let at = strip.min + vec2(PAD * 2.0 + COVER.x, (head_h - lines[0] - lines[1] - 2.0) / 2.0 - 1.0);
     p.galley(at, title, TEXT());
     p.galley(at + vec2(0.0, lines[0] + 2.0), about, TEXT_DIM());
     r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("Open {name}")).clicked()
@@ -514,7 +511,7 @@ pub fn viewer(ctx: &egui::Context, v: &mut ShotsView, games: &[Game]) {
                 continue;
             }
             let r = at.align_size_within_rect(vec2(56.0, 120.0), rect.shrink(8.0));
-            let resp = ui.interact(r, ui.scope_id().with(label), Sense::click());
+            let resp = ui.interact(r, ui.scope_id().with(label), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             let c = if resp.hovered() { TEXT() } else { TEXT_DIM() };
             ui.painter().text(r.center(), Align2::CENTER_CENTER, label, FontId::proportional(54.0), c);
             if resp.clicked() {
@@ -600,22 +597,6 @@ mod tests {
     use super::*;
     use egui::{pos2, Shape};
 
-    #[test]
-    fn small_cards_share_rows_in_order() {
-        assert_eq!(pack(&[1, 2, 2, 9, 1], 4), [vec![(0, 1), (1, 2)], vec![(2, 2)], vec![(3, 4)], vec![(4, 1)]]);
-        assert_eq!(pack(&[1, 3, 4], 4), [vec![(0, 1), (1, 3)], vec![(2, 4)]]);
-        assert_eq!(pack(&[3, 1], 1), [vec![(0, 1)], vec![(1, 1)]]);
-        assert!(pack(&[], 4).is_empty());
-        // Cards next to each other have one line of shots each.
-        let counts = [5, 1, 1, 7, 2, 3, 1];
-        for cols in 1..9 {
-            for row in pack(&counts, cols) {
-                assert!(row.iter().map(|c| c.1).sum::<usize>() <= cols);
-                assert!(row.len() == 1 || row.iter().all(|&(i, span)| counts[i].div_ceil(span) == 1), "{cols}: {row:?}");
-            }
-        }
-    }
-
     fn view(counts: &[usize]) -> (ShotsView, Vec<Game>) {
         let long = "A name that is so long it has to be cut off, wherever it happens to be shown";
         let games = (0..counts.len()).map(|i| Game { id: i as i64, platform: Some(long.into()), ..Game::new_custom([long, "Short"][i % 2].into(), None) }).collect();
@@ -628,16 +609,18 @@ mod tests {
     #[test]
     fn cards_hold_their_title_and_shots() {
         let _colors = theme::COLORS.read();
+        let dir = std::env::temp_dir().join(format!("gamut-shots-ui-{}", std::process::id()));
         let counts = [1, 2, 13, 1, 1];
         for w in [360.0, 700.0, 1280.0, 3440.0] {
             let ctx = egui::Context::default();
             let (mut v, games) = view(&counts);
+            let mut thumbs = ThumbCache::new(&ctx, gamut_core::Paths::at(dir.clone()).unwrap(), 0);
             let mut shapes = Vec::new();
             for i in 0..3 {
                 let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(w, 20_000.0));
                 let input = egui::RawInput { screen_rect: Some(screen), time: Some(i as f64), ..Default::default() };
                 let mut out = ctx.run_ui(input, |ui| {
-                    _ = overview(ui, &mut v, &games);
+                    _ = overview(ui, &mut v, &games, &mut thumbs);
                 });
                 out.textures_delta.clear();
                 shapes = out.shapes;
@@ -660,7 +643,7 @@ mod tests {
             }
             assert_eq!((cards.len(), shots.len(), titles.len()), (5, 18, 5), "at {w}");
             for (i, a) in cards.iter().enumerate() {
-                assert!(cards[i + 1..].iter().all(|b| !a.intersects(*b)), "cards overlap at {w}");
+                assert!(cards[i + 1..].iter().all(|b| !a.y_range().intersects(b.y_range())), "cards side by side at {w}");
             }
             for (r, what) in shots.iter().map(|r| (r, "shot")).chain(titles.iter().map(|r| (r, "title"))) {
                 assert!(cards.iter().any(|c| c.contains_rect(*r)), "a {what} outside its card at {w}: {r:?}");
@@ -669,15 +652,68 @@ mod tests {
                 assert!(titles.iter().chain(&shots[i + 1..]).all(|b| !a.intersects(*b)), "shots overlap at {w}");
             }
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn clickable_things_show_a_hand() {
+        let _colors = theme::COLORS.read();
+        let ctx = egui::Context::default();
+        let dir = std::env::temp_dir().join(format!("gamut-shots-hand-{}", std::process::id()));
+        let mut thumbs = ThumbCache::new(&ctx, gamut_core::Paths::at(dir.clone()).unwrap(), 0);
+        let (mut v, games) = view(&[2]);
+        let mut t = 0.0;
+        let mut frame = |at: egui::Pos2| {
+            t += 1.0;
+            let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 900.0));
+            let input = egui::RawInput { screen_rect: Some(screen), time: Some(t), events: vec![egui::Event::PointerMoved(at)], ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| _ = overview(ui, &mut v, &games, &mut thumbs));
+            out.textures_delta.clear();
+            out
+        };
+        frame(pos2(1.0, 1.0));
+        let out = frame(pos2(1.0, 1.0));
+        assert_eq!(out.platform_output.cursor_icon, egui::CursorIcon::Default);
+        let text = |want: &str| {
+            out.shapes.iter().find_map(|c| match &c.shape {
+                Shape::Text(t) if t.galley.text().contains(want) => Some(t.visual_bounding_rect().center()),
+                _ => None,
+            })
+        };
+        let shot = out.shapes.iter().find_map(|c| match &c.shape {
+            Shape::Rect(s) if s.corner_radius == CornerRadius::same(6) && s.fill == CARD_HI() && s.rect.height() > 100.0 => Some(s.rect.center()),
+            _ => None,
+        });
+        for (what, at) in [("shot", shot), ("title", text("· latest")), ("dropdown", text("All sources"))] {
+            let at = at.unwrap_or_else(|| panic!("no {what}"));
+            frame(at);
+            assert_eq!(frame(at).platform_output.cursor_icon, egui::CursorIcon::PointingHand, "{what}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn platforms_have_screenshots() {
+        let (mut v, mut games) = view(&[1, 0, 2, 1]);
+        for (g, p) in games.iter_mut().zip(["PC", "Switch", "PS2", "Hidden"]) {
+            g.platform = Some(p.into());
+        }
+        games[3].hidden = true;
+        assert_eq!(platforms(&v, &games), ["PC", "PS2"]);
+        // Other filters don't matter, and the picked one stays.
+        v.filter = Filter { search: "zzz".into(), platform: "Switch".into(), ..Filter::default() };
+        assert_eq!(platforms(&v, &games), ["PC", "PS2", "Switch"]);
     }
 
     #[test]
     fn says_why_its_empty() {
         let ctx = egui::Context::default();
-        let texts = |v: &mut ShotsView, games: &[Game]| {
+        let dir = std::env::temp_dir().join(format!("gamut-shots-empty-{}", std::process::id()));
+        let mut thumbs = ThumbCache::new(&ctx, gamut_core::Paths::at(dir.clone()).unwrap(), 0);
+        let mut texts = |v: &mut ShotsView, games: &[Game]| {
             let mut found = Vec::new();
             for _ in 0..2 {
-                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| _ = overview(ui, v, games));
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| _ = overview(ui, v, games, &mut thumbs));
                 out.textures_delta.clear();
                 found = out.shapes.iter().filter_map(|c| if let Shape::Text(t) = &c.shape { Some(t.galley.text().to_string()) } else { None }).collect();
             }
@@ -688,5 +724,6 @@ mod tests {
         let (mut v, games) = view(&[2]);
         v.filter.search = "zzz".into();
         assert!(texts(&mut v, &games).iter().any(|t| t == "Clear filters"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

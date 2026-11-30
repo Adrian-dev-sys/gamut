@@ -3585,7 +3585,7 @@ impl eframe::App for GamutApp {
                         self.collections_home(ui);
                         None
                     }
-                    _ if self.shots_tab => match crate::shots_view::overview(ui, &mut self.shots, &self.games) {
+                    _ if self.shots_tab => match crate::shots_view::overview(ui, &mut self.shots, &self.games, &mut self.small_thumbs) {
                         Some(crate::shots_view::Ask::OpenGame(id)) => {
                             self.detail_tab_next = Some(3);
                             Some(id)

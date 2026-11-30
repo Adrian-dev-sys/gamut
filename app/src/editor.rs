@@ -1326,7 +1326,8 @@ pub(crate) fn combo(ui: &mut Ui, id: &str, shown: &str, w: f32, add: impl FnOnce
         ui.visuals_mut().selection.stroke.color = TEXT();
         add(ui);
     };
-    field_ui(ui, |ui| egui::ComboBox::from_id_salt(id).selected_text(shown).width(w).truncate().show_ui(ui, list));
+    let r = field_ui(ui, |ui| egui::ComboBox::from_id_salt(id).selected_text(shown).width(w).truncate().show_ui(ui, list));
+    r.response.on_hover_cursor(egui::CursorIcon::PointingHand);
 }
 
 /// Text field with a dropdown of known values that match what's typed.

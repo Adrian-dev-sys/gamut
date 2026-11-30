@@ -15,7 +15,7 @@
 
 ## Views (`app/src/shots_view.rs`)
 - Top-bar tab "Screenshots" (`overview`): a filter bar, then a card per game with all its shots, by latest shot. The card's title opens the game on its Screenshots tab.
-- Cards are only as wide as their shots need, so small ones share a row (`pack`, always in order); more than one line of shots takes the full width. Row heights are worked out first, from the text size, so only rows and shots in view are drawn. Shots share a height; the crop hides small differences in width.
+- Cards take the full width, one game per line, with the game's cover in the title (`small_thumbs`). Card heights are worked out first, from the text size, so only cards and shots in view are drawn. The platform filter only lists platforms with screenshots.
 - Details tab "Screenshots N": grouped by local day.
 - Viewer: full window, ←/→/Esc, Full screen (undone on close), Open, Show in folder (`explorer /select,"path"` via `raw_arg`); neighbours preload. Thumbnails are 640 px with mipmaps, decoded on 3 threads only when visible; Steam's own previews (200 px) are too small, so the full image is decoded instead; unseen textures are dropped past 300.
 - Viewer "Delete" (or Del) sends a Gamut shot and its `.thumbs` preview to the Recycle Bin; Steam shots can't be deleted here (Steam Cloud re-syncs them).

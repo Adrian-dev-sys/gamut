@@ -15,7 +15,7 @@ Steam-style groups of games, shown as tiles on the **Collections** tab (between 
 - `collection_games (collection_id, game_id)`. Removing a game deletes its memberships; a database rebuild (`salvage`) copies both tables.
 
 ## UI
-- `tiles()` draws the tab (a bar with the number of collections, then the grid) and returns its columns, which the keyboard and controller use. Tiles are 190-260 px and fill the row; covers only load on screen. Raised like cards (see themes.md); `corners` paints the page's color over the covers' square corners.
+- `tiles()` draws the tab (a bar with the number of collections, then the grid) and returns its columns, which the keyboard and controller use. Tiles are 240-340 px, on whole pixels, and fill the row; covers only load on screen. Raised like cards (see themes.md); `corners` paints the page's color over the covers' square corners, and covers stop a pixel inside the tile (`cover_clip`): egui rounds clips to whole pixels, so a bright cover could show as a dot at a corner.
 - Tiles: 3x3 tilted covers (most recently played first) under a wash tinted by the first cover, name + count. Empty collections are plain tiles.
 - Counts and covers are cached in `coll_stats`, dropped on any game reload or collection edit.
 - Clicking a tile opens the library narrowed to it (other filters and search reset; you can narrow further). A chip in the controls shows the collection; its X (or B on a controller) goes back.
