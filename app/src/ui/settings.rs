@@ -4,7 +4,8 @@ use crate::editor::{self, gap, row, scaled};
 use crate::keycheck::{self, KeyChecks};
 use crate::theme::{ACCENT_2, TEXT};
 use egui::{UiBuilder, Vec2};
-use gamut_core::specialk::update::Update;
+use crate::workers::Latest;
+use gamut_core::specialk::update::{newer, Status};
 use std::path::PathBuf;
 
 const TABS: [&str; 6] = ["Library", "Stores", "Special K", "ReShade", "Backups", "General"];
@@ -17,9 +18,11 @@ struct Info {
     /// The SteamID Gamut found, and Special K's folder.
     steam_id: String,
     sk_dir: Option<String>,
-    sk_update: Option<Update>,
+    sk_update: Status,
     sk_installing: bool,
     reshade: Option<String>,
+    reshade_latest: Latest,
+    reshade_busy: bool,
     importing: bool,
     root: String,
     own_theme: bool,
@@ -282,15 +285,22 @@ fn special_k(ui: &mut Ui, sk: &mut gamut_core::specialk::Settings, info: &Info, 
             let channels: Vec<(&str, &str)> = gamut_core::specialk::update::CHANNELS.iter().map(|c| (*c, *c)).collect();
             choose(ui, "sk_chan", &mut sk.channel, 160.0, &channels);
         });
-        if let Some(u) = &info.sk_update {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(format!("Special K {} is available (installed {}).", u.latest, u.current));
+        match &info.sk_update {
+            Status::Available(u) => _ = ui.horizontal_wrapped(|ui| {
+                keycheck::dot(ui, theme::ACCENT());
+                ui.label(format!("Special K {} is available (you have {}).", u.latest, u.current));
                 let button = egui::Button::new(if info.sk_installing { "Installing…" } else { "Install update" });
                 let r = ui.add_enabled(!info.sk_installing, button);
                 if r.on_hover_text(u.notes.chars().take(1500).collect::<String>()).clicked() {
                     asks.push(Ask::InstallSpecialK);
                 }
-            });
+            }),
+            Status::Latest { current, channel } if sk.check_updates => _ = ui.horizontal_wrapped(|ui| {
+                keycheck::dot(ui, theme::GOOD());
+                ui.label(format!("Special K {current} is up to date ({channel})."));
+            }),
+            Status::Failed if sk.check_updates => _ = ui.label(theme::note("Couldn't check for updates. Gamut will try again later.")),
+            _ => {}
         }
     });
 }
@@ -303,15 +313,43 @@ fn reshade(ui: &mut Ui, s: &mut gamut_core::reshade::Settings, info: &Info, asks
             "Like ReShade's installer, with Standard effects + SweetFX, all effects off; press Home in game. \
              Games that already have ReShade (or another dxgi/d3d9 mod) are left alone. Per game: Edit → Launch.",
         ));
-        ui.horizontal_wrapped(|ui| {
-            match &info.reshade {
-                Some(v) => ui.label(format!("Downloaded: ReShade {v}")),
-                None => ui.label(theme::note("Not downloaded yet (happens on first use).")),
-            };
-            if ui.button("Download latest").clicked() {
-                asks.push(Ask::DownloadReShade);
+    });
+    gap(ui);
+    theme::card(ui, "Version", |ui| {
+        let update = match (&info.reshade, &info.reshade_latest) {
+            (Some(have), Latest::Version(v)) if newer(v, have) => Some(v),
+            _ => None,
+        };
+        ui.horizontal_wrapped(|ui| match (&info.reshade, &info.reshade_latest) {
+            (None, _) => _ = ui.label(theme::note("Not downloaded yet (happens on first use).")),
+            (Some(have), Latest::Version(v)) => {
+                keycheck::dot(ui, if update.is_some() { theme::ACCENT() } else { theme::GOOD() });
+                ui.label(if update.is_some() { format!("ReShade {v} is available (you have {have}).") } else { format!("ReShade {have} is up to date.") });
+            }
+            (Some(have), Latest::Checking) => {
+                ui.label(format!("Downloaded: ReShade {have}"));
+                ui.add(egui::Spinner::new().size(12.0));
+                ui.label(theme::note("Checking for a newer version…"));
+            }
+            (Some(have), Latest::Failed) => {
+                ui.label(format!("Downloaded: ReShade {have}"));
+                ui.label(theme::note("Couldn't check for a newer version."));
             }
         });
+        let label = match update {
+            _ if info.reshade_busy => "Downloading…".into(),
+            Some(v) => format!("Download {v}"),
+            None if info.reshade.is_some() => "Download again".into(),
+            None => "Download".into(),
+        };
+        let r = ui.add_enabled(!info.reshade_busy, egui::Button::new(label));
+        if r.on_hover_text("Also gets the newest effects").clicked() {
+            asks.push(Ask::DownloadReShade);
+        }
+        ui.label(theme::note(
+            "New versions are used for games set up from then on; games that already have ReShade keep theirs, \
+             except Vulkan games that use Gamut's shared copy.",
+        ));
     });
 }
 
@@ -366,6 +404,8 @@ impl GamutApp {
             sk_update: self.workers.sk_update.lock().unwrap().clone(),
             sk_installing: self.workers.sk_installing.load(Ordering::Relaxed),
             reshade: (shown == 3).then(|| gamut_core::reshade::version(&self.workers.reshade_cache())).flatten(),
+            reshade_latest: if shown == 3 { self.workers.reshade_latest() } else { Latest::default() },
+            reshade_busy: self.workers.reshade_busy.load(Ordering::Relaxed),
             importing: self.workers.importing.1.load(Ordering::Relaxed) > 0,
             root: self.paths.root.display().to_string(),
             own_theme: shown == 5 && theme::file(&self.paths.root).exists(),
@@ -468,13 +508,15 @@ mod tests {
 
     /// Made-up settings: nothing of this PC's.
     fn info(full: bool) -> Info {
-        let update = Update { current: "26.1.2".into(), latest: "26.11.30".into(), notes: "Notes".into(), installer: String::new(), sha256: String::new() };
+        let update = gamut_core::specialk::update::Update { current: "26.1.2".into(), latest: "26.11.30".into(), notes: "Notes".into(), installer: String::new(), sha256: String::new() };
         Info {
             steam_id: "12345".into(),
             sk_dir: full.then(|| "D:\\Tools\\Special K".into()),
-            sk_update: full.then_some(update),
+            sk_update: if full { Status::Available(update) } else { Status::Latest { current: "26.11.30".into(), channel: "Website".into() } },
             sk_installing: false,
-            reshade: full.then(|| "6.5.1".into()),
+            reshade: Some("6.5.1".into()),
+            reshade_latest: if full { Latest::Version("6.10.0".into()) } else { Latest::Checking },
+            reshade_busy: false,
             importing: !full,
             root: "C:\\Users\\Someone\\AppData\\Local\\Gamut\\a-very-long-folder-name-to-wrap\\with-another-one-in-it\\data".into(),
             own_theme: full,
@@ -551,6 +593,36 @@ mod tests {
         fn key(&mut self, key: Key) {
             let event = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
             self.frame(vec![event(true), event(false)]);
+        }
+    }
+
+    #[test]
+    fn reshade_offers_only_newer_versions() {
+        let _colors = theme::COLORS.read();
+        let found = |v: &str| Latest::Version(v.into());
+        for (have, latest, busy, want) in [
+            (Some("6.9.0"), found("6.10.0"), false, ["ReShade 6.10.0 is available (you have 6.9.0).", "Download 6.10.0"]),
+            (Some("6.10.0"), found("6.10.0"), false, ["ReShade 6.10.0 is up to date.", "Download again"]),
+            (Some("6.10.0"), Latest::Checking, false, ["Downloaded: ReShade 6.10.0", "Download again"]),
+            (Some("6.10.0"), Latest::Failed, true, ["Couldn't check for a newer version.", "Downloading…"]),
+            (None, found("6.10.0"), false, ["Not downloaded yet (happens on first use).", "Download"]),
+        ] {
+            let info = Info { reshade: have.map(str::to_string), reshade_latest: latest, reshade_busy: busy, ..info(true) };
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let mut texts = Vec::new();
+            for _ in 0..3 {
+                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 600.0))), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| reshade(ui, &mut Default::default(), &info, &mut Vec::new()));
+                out.textures_delta.clear();
+                texts = out.shapes.iter().filter_map(|c| match &c.shape {
+                    Shape::Text(t) => Some(t.galley.text().to_string()),
+                    _ => None,
+                }).collect();
+            }
+            for w in want {
+                assert!(texts.iter().any(|t| t == w), "no {w} in {texts:?}");
+            }
         }
     }
 

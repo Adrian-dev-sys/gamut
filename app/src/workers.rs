@@ -56,9 +56,12 @@ pub struct Workers {
     pub steam_starting: Arc<Mutex<HashMap<u32, Instant>>>,
     /// Games whose HowLongToBeat times are being fetched.
     pub hltb_busy: Arc<Mutex<HashSet<i64>>>,
-    /// Newer Special K release, when one was found; true while it installs.
-    pub sk_update: Arc<Mutex<Option<specialk::update::Update>>>,
+    /// What the last Special K update check found; true while one installs.
+    pub sk_update: Arc<Mutex<specialk::update::Status>>,
     pub sk_installing: Arc<AtomicBool>,
+    /// When ReShade's newest version was last looked up, and what was found; true while it downloads.
+    reshade_latest: Arc<Mutex<(Option<Instant>, Latest)>>,
+    pub reshade_busy: Arc<AtomicBool>,
     /// Achievement fetch requests (game id; 0 = resume the background sweep).
     ach_tx: Sender<i64>,
     /// Refreshes one game's achievements from its store (0 = links or sign-ins may have changed).
@@ -70,6 +73,15 @@ pub struct Workers {
     cfg: Arc<RwLock<Config>>,
     paths: Paths,
     ctx: Context,
+}
+
+/// ReShade's newest version.
+#[derive(Clone, Default)]
+pub enum Latest {
+    #[default]
+    Checking,
+    Failed,
+    Version(String),
 }
 
 impl Workers {
@@ -97,6 +109,8 @@ impl Workers {
             hltb_busy: Default::default(),
             sk_update: Default::default(),
             sk_installing: Default::default(),
+            reshade_latest: Default::default(),
+            reshade_busy: Default::default(),
             ach_tx,
             store_ach_tx,
             ach_busy: Default::default(),
@@ -1000,39 +1014,68 @@ impl Workers {
         self.paths.root.join("reshade")
     }
 
+    /// ReShade's newest version, as far as known. Looked up again after an hour, or a minute if that failed.
+    pub fn reshade_latest(&self) -> Latest {
+        let mut slot = self.reshade_latest.lock().unwrap();
+        let wait = if matches!(slot.1, Latest::Failed) { 60 } else { 3600 };
+        if slot.0.is_none_or(|t| t.elapsed() > Duration::from_secs(wait)) {
+            slot.0 = Some(Instant::now());
+            let (shared, ctx) = (self.reshade_latest.clone(), self.ctx.clone());
+            std::thread::spawn(move || {
+                let found = gamut_core::reshade::latest().map(Latest::Version).unwrap_or_else(|e| {
+                    log::warn!("ReShade update check failed: {e:#}");
+                    Latest::Failed
+                });
+                shared.lock().unwrap().1 = found;
+                ctx.request_repaint();
+            });
+        }
+        slot.1.clone()
+    }
+
     /// Downloads (or with `force`, re-downloads) ReShade and its shaders.
     pub fn reshade_download(&self, force: bool) {
+        if self.reshade_busy.swap(true, Ordering::SeqCst) {
+            return;
+        }
         let (cache, tx, ctx) = (self.reshade_cache(), self.tx.clone(), self.ctx.clone());
+        let (latest, busy) = (self.reshade_latest.clone(), self.reshade_busy.clone());
         let _ = tx.send(Event::Info("Downloading ReShade…".into()));
         std::thread::spawn(move || {
             match gamut_core::reshade::download(&cache, force) {
                 Ok(v) => {
+                    *latest.lock().unwrap() = (Some(Instant::now()), Latest::Version(v.clone()));
                     let _ = tx.send(Event::Info(format!("ReShade {v} is ready (Standard effects + SweetFX).")));
                 }
                 Err(e) => {
                     let _ = tx.send(Event::Error(format!("ReShade download failed: {e:#}")));
                 }
             }
+            busy.store(false, Ordering::SeqCst);
             ctx.request_repaint();
         });
     }
 }
 
 impl Workers {
-    /// Checks SK's update feed at start, every 6 hours, and when the channel changes.
+    /// Checks SK's update feed at start, every 6 hours (30 minutes after a failure), and when the channel changes.
     fn spawn_sk_update_check(&self) {
+        use specialk::update::Status;
         let (cfg, tx, ctx, slot) = (self.cfg.clone(), self.tx.clone(), self.ctx.clone(), self.sk_update.clone());
         std::thread::spawn(move || {
             let mut last: Option<(Instant, String)> = None;
             let mut told = String::new();
+            let mut wait = Duration::ZERO;
             loop {
                 let sk = cfg.read().unwrap().specialk.clone();
-                let due = last.as_ref().is_none_or(|(t, ch)| *ch != sk.channel || t.elapsed() > Duration::from_secs(6 * 3600));
+                let due = last.as_ref().is_none_or(|(t, ch)| *ch != sk.channel || t.elapsed() > wait);
                 if let (true, true, Some(dir)) = (sk.check_updates, due, specialk::install_dir(&sk.path)) {
+                    let same = last.as_ref().is_some_and(|(_, ch)| *ch == sk.channel);
                     last = Some((Instant::now(), sk.channel.clone()));
+                    wait = Duration::from_secs(6 * 3600);
                     match specialk::update::check(&dir, &sk.channel) {
                         Ok(u) => {
-                            if let Some(u) = &u {
+                            if let Status::Available(u) = &u {
                                 if told != u.latest {
                                     told = u.latest.clone();
                                     log::info!("Special K update available: {} -> {}", u.current, u.latest);
@@ -1045,7 +1088,16 @@ impl Workers {
                             *slot.lock().unwrap() = u;
                             ctx.request_repaint();
                         }
-                        Err(e) => log::warn!("Special K update check failed: {e:#}"),
+                        Err(e) => {
+                            log::warn!("Special K update check failed: {e:#}");
+                            wait = Duration::from_secs(1800);
+                            // An update it already found for this channel can still be installed.
+                            let mut s = slot.lock().unwrap();
+                            if !same || !matches!(*s, Status::Available(_)) {
+                                *s = Status::Failed;
+                            }
+                            ctx.request_repaint();
+                        }
                     }
                 }
                 std::thread::sleep(Duration::from_secs(300));
@@ -1055,7 +1107,8 @@ impl Workers {
 
     /// Downloads, verifies and runs the Special K installer.
     pub fn install_sk_update(&self) {
-        let Some(u) = self.sk_update.lock().unwrap().clone() else { return };
+        use specialk::update::Status;
+        let Status::Available(u) = self.sk_update.lock().unwrap().clone() else { return };
         let sk = self.cfg.read().unwrap().specialk.clone();
         let Some(dir) = specialk::install_dir(&sk.path) else { return };
         if self.sk_installing.swap(true, Ordering::SeqCst) {
@@ -1067,7 +1120,8 @@ impl Workers {
                 Ok(()) => {
                     let now = specialk::update::installed_version(&dir).unwrap_or_default();
                     log::info!("Special K updated to {now}");
-                    *slot.lock().unwrap() = None;
+                    let done = !specialk::update::newer(&u.latest, &now);
+                    *slot.lock().unwrap() = if done { Status::Latest { current: now.clone(), channel: sk.channel } } else { Status::Unknown };
                     let _ = tx.send(Event::Info(format!("Special K updated ({now}).")));
                 }
                 Err(e) => {

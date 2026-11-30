@@ -187,7 +187,7 @@ impl Library {
             Ok(ADDED_COLS.iter().copied().filter(|(n, _)| !have.iter().any(|h| h == n)).collect())
         };
         let version = |c: &Connection| c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0));
-        if missing(&self.conn)?.is_empty() && version(&self.conn)? >= 5 {
+        if missing(&self.conn)?.is_empty() && version(&self.conn)? >= 6 {
             return Ok(());
         }
         let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -222,6 +222,15 @@ impl Library {
             // v5: Origin became the EA App, also in tags and collection rules.
             rename_origin(&tx)?;
             tx.execute("PRAGMA user_version = 5", [])?;
+        }
+        if version(&tx)? < 6 {
+            // v6: hidden achievements got descriptions; read lists without them again.
+            tx.execute(
+                "UPDATE achievement_state SET fetched = 0, schema_at = 0
+                 WHERE game_id IN (SELECT game_id FROM achievements WHERE hidden = 1 AND description = '')",
+                [],
+            )?;
+            tx.execute("PRAGMA user_version = 6", [])?;
         }
         tx.commit()?;
         Ok(())
@@ -867,12 +876,18 @@ impl Library {
                 now
             }
             Fetched::List { items, full: true } => {
+                // A description that's missing this time (its request can fail) stays.
+                let old: std::collections::HashMap<(String, String), String> = tx
+                    .prepare("SELECT key, name, description FROM achievements WHERE game_id = ?1 AND description != ''")?
+                    .query_map([id], |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)))?
+                    .collect::<rusqlite::Result<_>>()?;
                 tx.execute("DELETE FROM achievements WHERE game_id = ?1", [id])?;
                 for (i, a) in items.iter().enumerate() {
+                    let kept = old.get(&(a.key.clone(), a.name.clone())).filter(|_| a.description.is_empty());
                     tx.execute(
                         "INSERT OR REPLACE INTO achievements (game_id, key, ord, name, description, icon, icon_locked, hidden, unlocked, percent, points, trophy)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-                        params![id, a.key, i as i64, a.name, a.description, a.icon, a.icon_locked, a.hidden, a.unlocked, a.percent, a.points, a.trophy],
+                        params![id, a.key, i as i64, a.name, kept.unwrap_or(&a.description), a.icon, a.icon_locked, a.hidden, a.unlocked, a.percent, a.points, a.trophy],
                     )?;
                 }
                 now
@@ -1492,6 +1507,42 @@ mod tests {
         let rules: Vec<String> = lib.conn.prepare("SELECT rule FROM collections WHERE rule IS NOT NULL").unwrap().query_map([], |r| r.get(0)).unwrap().flatten().collect();
         let r: Rule = serde_json::from_str(&rules[0]).unwrap();
         assert_eq!((rules.len(), r.store.as_str(), r.tags), (1, "EA App", vec!["EA App".to_string(), "Origin Story".into()]));
+        drop(lib);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hidden_descriptions_are_fetched_once_more_and_kept() {
+        use crate::achievements::{Achievement, Fetched};
+        let dir = std::env::temp_dir().join(format!("gamut-hidden-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.db");
+        let list = |name: &str, hidden, description: &str| Fetched::List {
+            items: vec![Achievement { key: "k".into(), name: name.into(), hidden, description: description.into(), unlocked: 5, ..Default::default() }],
+            full: true,
+        };
+        let ids = {
+            let mut lib = Library::open(&path).unwrap();
+            let ids = [(true, ""), (true, "Told"), (false, "")].map(|(hidden, text)| {
+                let id = lib.add_custom(&Game::new_custom("G".into(), None)).unwrap();
+                lib.save_achievements(id, &list("N", hidden, text)).unwrap();
+                id
+            });
+            lib.conn.execute("PRAGMA user_version = 5", []).unwrap();
+            ids
+        };
+        let mut lib = Library::open(&path).unwrap();
+        let state = |lib: &Library, id| lib.achievement_state(id).unwrap().map(|s| (s.fetched == 0, s.schema_at == 0, s.unlocked)).unwrap();
+        assert_eq!(ids.map(|id| state(&lib, id)), [(true, true, 1), (false, false, 1), (false, false, 1)]);
+        lib.save_achievements(ids[0], &list("N", true, "")).unwrap();
+        drop(lib);
+        let mut lib = Library::open(&path).unwrap();
+        assert_eq!(state(&lib, ids[0]), (false, false, 1), "only once");
+        // A missing description keeps the old one, but not another achievement's.
+        for (name, text, want) in [("N", "", "Told"), ("N", "New", "New"), ("Other", "", "")] {
+            lib.save_achievements(ids[1], &list(name, true, text)).unwrap();
+            assert_eq!(lib.achievements(ids[1]).unwrap()[0].description, want);
+        }
         drop(lib);
         let _ = std::fs::remove_dir_all(&dir);
     }

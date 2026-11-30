@@ -170,9 +170,29 @@ pub fn steam(key: &str, steam_id: &str, appid: u32, full: bool) -> Result<Fetche
 fn schema(k: &str, appid: u32) -> Result<(Vec<SchemaAch>, HashMap<String, f32>)> {
     let url = format!("https://api.steampowered.com/ISteamUserStats/GetSchemaForGame/v2/?key={k}&appid={appid}&l=english");
     let schema: SchemaResp = crate::http::get_json(&url).ok().context("Steam achievement names request failed")?;
+    let mut schema = schema.game.stats.map(|s| s.achievements).unwrap_or_default();
+    // It leaves out hidden ones' descriptions; this list (no key needed) has them.
+    if schema.iter().any(|s| s.description.is_empty()) {
+        let url = format!("https://api.steampowered.com/IPlayerService/GetGameAchievements/v1/?appid={appid}&language=english");
+        match crate::http::get_json::<Value>(&url) {
+            Ok(v) => fill_descriptions(&mut schema, &v),
+            Err(e) => log::warn!("Steam's hidden achievement descriptions for {appid} failed: {e:#}"),
+        }
+    }
     let url = format!("https://api.steampowered.com/ISteamUserStats/GetGlobalAchievementPercentagesForApp/v2/?gameid={appid}");
     let pct = crate::http::get_json::<Value>(&url).map(|v| percentages(&v)).unwrap_or_default();
-    Ok((schema.game.stats.map(|s| s.achievements).unwrap_or_default(), pct))
+    Ok((schema, pct))
+}
+
+/// Fills in missing descriptions from `GetGameAchievements`.
+fn fill_descriptions(schema: &mut [SchemaAch], v: &Value) {
+    let list = v.pointer("/response/achievements").and_then(Value::as_array);
+    let text = |a: &Value, k: &str| a.get(k).and_then(Value::as_str).map(str::to_string);
+    let found: HashMap<String, String> =
+        list.into_iter().flatten().filter_map(|a| Some((text(a, "internal_name")?, text(a, "localized_desc")?))).collect();
+    for s in schema.iter_mut().filter(|s| s.description.is_empty()) {
+        s.description = found.get(&s.name).cloned().unwrap_or_default();
+    }
 }
 
 /// Every achievement of `appid` from the schema, with unlock times from `unlocks` (keys matched case-insensitively).
@@ -242,6 +262,11 @@ mod tests {
                 {"name":"B","displayName":"Bee","hidden":1,"icon":"b.jpg","icongray":"b_bw.jpg"}]}}}"#,
         )
         .unwrap();
+        let mut list = schema.game.stats.unwrap().achievements;
+        fill_descriptions(&mut list, &serde_json::json!({"response":{}}));
+        assert_eq!(list[1].description, "");
+        fill_descriptions(&mut list, &serde_json::json!({"response":{"achievements":[
+            {"internal_name":"A","localized_desc":"other"},{"internal_name":"B","localized_desc":"secret"},{"internal_name":"C"}]}}));
         let pct = percentages(&serde_json::json!({"achievementpercentages":{"achievements":[
             {"name":"A","percent":"12.5"},{"name":"B","percent":3.25}]}}));
         let mut items: Vec<Achievement> = player
@@ -250,9 +275,9 @@ mod tests {
             .into_iter()
             .map(|a| Achievement { key: a.apiname, name: a.name, unlocked: a.unlocktime, ..Default::default() })
             .collect();
-        merge_schema(&mut items, schema.game.stats.unwrap().achievements, &pct);
+        merge_schema(&mut items, list, &pct);
         assert_eq!(items[0].key, "A", "schema order wins");
-        assert_eq!(items[0].description, "do a");
+        assert_eq!((items[0].description.as_str(), items[1].description.as_str()), ("do a", "secret"));
         assert_eq!(items[0].percent, Some(12.5));
         assert!(items[1].hidden && items[1].unlocked == 1500 && items[1].icon_locked == "b_bw.jpg");
         assert_eq!(items[1].percent, Some(3.25));

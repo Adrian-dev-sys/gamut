@@ -36,6 +36,11 @@ fn values(c: &Config, i: usize) -> String {
     }
 }
 
+/// The dot before a status.
+pub fn dot(ui: &mut Ui, color: egui::Color32) {
+    ui.label(RichText::new("● ").color(color));
+}
+
 impl KeyChecks {
     /// Starts checks for keys that changed and then sat still for a second (immediately on first open).
     pub fn update(&mut self, c: &Config, ctx: &egui::Context) {
@@ -103,11 +108,11 @@ impl KeyChecks {
                 ui.label(RichText::new("Checking…").color(TEXT_DIM()));
             }
             Check::Ok(m) => {
-                ui.label(RichText::new("● ").color(GOOD()));
+                dot(ui, GOOD());
                 ui.label(m);
             }
             Check::Err(m) => {
-                ui.label(RichText::new("● ").color(DANGER()));
+                dot(ui, DANGER());
                 ui.add(egui::Label::new(RichText::new(m).color(DANGER())).wrap());
             }
         }

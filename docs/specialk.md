@@ -44,8 +44,8 @@ These run when SK is injected into a game (`specialk::prepare`). Every file is w
 When the option is on and Steam's "Steam Big Picture Mode" window exists, non-Steam executables are launched with `SteamTenfoot=1`. Only directly started executables get it, not shortcuts or URLs.
 
 ## Updates (`specialk/update.rs`)
-- **Check:** at start, every 6 h, and when the channel changes, Gamut reads `https://sk-data.special-k.info/repository.json`. It takes the first version whose `Branches` contains the channel (Website / Discord / Ancient) and compares it with `SpecialK64.dll`'s file version.
-- **Notify:** a toast announces a newer release, and Settings shows an "Install update" button.
+- **Check:** at start, every 6 h (30 min after a failure), and when the channel changes, Gamut reads `https://sk-data.special-k.info/repository.json`. It takes the first version whose `Branches` contains the channel (Website / Discord / Ancient) and compares it with `SpecialK64.dll`'s file version.
+- **Notify:** a toast announces a newer release, and Settings shows an "Install update" button. Otherwise it says Special K is up to date (and on which channel) or that the check failed (`update::Status`).
 - **Install:**
   1. download the installer;
   2. check its SHA-256 against the feed;

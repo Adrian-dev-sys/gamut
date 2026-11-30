@@ -7,7 +7,7 @@ The code is `core/src/reshade.rs`. It runs from `with_reshade` in `app/src/worke
   - `ReShade64.dll` and `ReShade32.dll`, unpacked from the zip appended to `ReShade_Setup_<ver>.exe` (the newest non-Addon setup linked on reshade.me);
   - the `Shaders/` and `Textures/` folders of the Standard effects package (crosire/reshade-shaders, slim branch) and SweetFX (CeeJayDK/SweetFX), placed under `reshade-shaders\`.
 
-  Settings → "Download latest" downloads them again.
+  Settings → ReShade looks up the newest version on reshade.me when it's open (at most hourly) and offers to download it. A download also gets the newest shaders and renews the Vulkan layer's copy, if there is one. The old folder is moved away first, so a file in use cancels the update without losing anything. Other games already set up keep their DLL.
 - **Find the folder.** ReShade goes next to the game's exe: `games.exe`, or for Steam games `procs::main_exe`, the largest non-helper exe within 3 levels of the install dir.
 - **Skip existing setups.** Gamut skips the game if the exe folder or the install root already has any of these: `ReShade.ini`, `ReShadePreset.ini`, `reshade-shaders`, `ReShade.log`, `dxgi.dll`, `d3d9.dll`, `d3d11.dll`, `opengl32.dll`, `reshade.asi`.
 - **Pick the DLL name.** It comes from the PE imports of the exe, and if those show no graphics API, of the DLLs next to it:

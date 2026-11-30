@@ -17,6 +17,17 @@ pub struct Update {
     pub sha256: String,
 }
 
+/// What's known about updates.
+#[derive(Debug, Clone, Default)]
+pub enum Status {
+    /// Not checked, or nothing to compare.
+    #[default]
+    Unknown,
+    Failed,
+    Latest { current: String, channel: String },
+    Available(Update),
+}
+
 #[derive(Deserialize)]
 struct Feed {
     #[serde(rename = "Main")]
@@ -49,7 +60,7 @@ pub fn installed_version(sk_dir: &Path) -> Option<String> {
 }
 
 /// Compares dotted versions numerically ("26.10.10" == "26.10.10.0").
-fn newer(latest: &str, current: &str) -> bool {
+pub fn newer(latest: &str, current: &str) -> bool {
     let parse = |s: &str| -> Vec<u64> {
         let mut v: Vec<u64> = s.split('.').map(|p| p.trim().parse().unwrap_or(0)).collect();
         while v.last() == Some(&0) {
@@ -60,8 +71,8 @@ fn newer(latest: &str, current: &str) -> bool {
     parse(latest) > parse(current)
 }
 
-/// The newest release on `channel`, if it is newer than what's installed. Network; call off the UI thread.
-pub fn check(sk_dir: &Path, channel: &str) -> Result<Option<Update>> {
+/// Compares the newest release on `channel` with what's installed. Network; call off the UI thread.
+pub fn check(sk_dir: &Path, channel: &str) -> Result<Status> {
     let current = installed_version(sk_dir).unwrap_or_else(|| "0.0.0".into());
     crate::http::throttle(FEED);
     let feed: Feed = crate::http::agent()
@@ -71,9 +82,12 @@ pub fn check(sk_dir: &Path, channel: &str) -> Result<Option<Update>> {
         .read_json()
         .context("reading Special K's update feed")?;
     let Some(v) = feed.main.versions.into_iter().find(|v| v.branches.iter().any(|b| b.eq_ignore_ascii_case(channel))) else {
-        return Ok(None);
+        return Ok(Status::Unknown);
     };
-    Ok(newer(&v.name, &current).then(|| Update {
+    if !newer(&v.name, &current) {
+        return Ok(Status::Latest { current, channel: channel.into() });
+    }
+    Ok(Status::Available(Update {
         current,
         latest: v.name,
         notes: v.notes,

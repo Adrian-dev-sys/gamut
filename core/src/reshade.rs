@@ -2,7 +2,7 @@
 //! Standard effects + SweetFX shader packages shared from Gamut's data folder (docs/reshade.md).
 use crate::model::Game;
 use crate::procs;
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -67,24 +67,38 @@ fn ready(cache: &Path) -> bool {
     cache.join("ReShade64.dll").is_file() && cache.join("ReShade32.dll").is_file() && cache.join(r"reshade-shaders\Shaders").is_dir()
 }
 
-/// Downloads ReShade and the shader packages into `cache` (when missing, or always with `force`).
-pub fn download(cache: &Path, force: bool) -> Result<String> {
-    if !force && ready(cache) {
-        return Ok(version(cache).unwrap_or_default());
-    }
+fn get(url: &str) -> Result<Vec<u8>> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(600)))
         .user_agent("gamut/0.1")
         .build()
         .into();
-    let get = |url: &str| -> Result<Vec<u8>> {
-        Ok(agent.get(url).call()?.body_mut().with_config().limit(256 * 1024 * 1024).read_to_vec()?)
-    };
-    let page = String::from_utf8_lossy(&get("https://reshade.me/").context("opening reshade.me")?).to_string();
+    Ok(agent.get(url).call()?.body_mut().with_config().limit(256 * 1024 * 1024).read_to_vec()?)
+}
+
+/// The version and address of the setup (without add-ons) linked on reshade.me.
+fn find_setup(page: &str) -> Option<(String, String)> {
     let re = regex::Regex::new(r#"/downloads/ReShade_Setup_([0-9.]+)\.exe"#).unwrap();
-    let Some(c) = re.captures(&page) else { bail!("couldn't find the ReShade download on reshade.me") };
-    let ver = c[1].to_string();
-    let setup = get(&format!("https://reshade.me{}", &c[0])).context("downloading ReShade")?;
+    re.captures(page).map(|c| (c[1].to_string(), format!("https://reshade.me{}", &c[0])))
+}
+
+fn newest() -> Result<(String, String)> {
+    let page = crate::http::get_bytes("https://reshade.me/").context("opening reshade.me")?;
+    find_setup(&String::from_utf8_lossy(&page)).context("couldn't find the ReShade download on reshade.me")
+}
+
+/// The newest version. Network; call off the UI thread.
+pub fn latest() -> Result<String> {
+    Ok(newest()?.0)
+}
+
+/// Downloads ReShade and the shader packages into `cache` (when missing, or always with `force`).
+pub fn download(cache: &Path, force: bool) -> Result<String> {
+    if !force && ready(cache) {
+        return Ok(version(cache).unwrap_or_default());
+    }
+    let (ver, url) = newest()?;
+    let setup = get(&url).context("downloading ReShade")?;
     // The setup is an exe with a zip of the DLLs appended.
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(setup)).context("reading the ReShade setup")?;
     let staging = cache.with_extension("new");
@@ -101,10 +115,28 @@ pub fn download(cache: &Path, force: bool) -> Result<String> {
         extract_package(&bytes, &staging.join("reshade-shaders"))?;
     }
     std::fs::write(staging.join("version.txt"), &ver)?;
-    let _ = std::fs::remove_dir_all(cache);
-    std::fs::rename(&staging, cache)?;
+    replace(cache, &staging)?;
     log::info!("ReShade {ver} downloaded with Standard effects + SweetFX");
     Ok(ver)
+}
+
+/// Puts the new download in place of the old one, with the Vulkan layer's files if there were any.
+fn replace(cache: &Path, staging: &Path) -> Result<()> {
+    if cache.join("vulkan").is_dir() {
+        vulkan::write_layer(staging)?;
+    }
+    // Moved away first: if a game is using it, that fails and nothing is lost.
+    let old = cache.with_extension("old");
+    let _ = std::fs::remove_dir_all(&old);
+    if cache.exists() {
+        std::fs::rename(cache, &old).context("ReShade's files are in use; close your games and try again")?;
+    }
+    if let Err(e) = std::fs::rename(staging, cache) {
+        let _ = std::fs::rename(&old, cache);
+        return Err(e.into());
+    }
+    let _ = std::fs::remove_dir_all(&old);
+    Ok(())
 }
 
 /// Copies a GitHub archive's Shaders/ and Textures/ folders into `dest`.
@@ -287,6 +319,42 @@ mod tests {
     }
 
     #[test]
+    fn finds_the_setup_without_addons() {
+        let page = r#"<a href="/downloads/ReShade_Setup_6.8.0_Addon.exe"> <a href="/downloads/ReShade_Setup_6.8.0.exe">"#;
+        assert_eq!(find_setup(page), Some(("6.8.0".into(), "https://reshade.me/downloads/ReShade_Setup_6.8.0.exe".into())));
+        assert_eq!(find_setup("<html>"), None);
+    }
+
+    #[test]
+    fn a_new_download_keeps_the_vulkan_layer() {
+        let root = temp("replace");
+        let (cache, staging) = (root.join("reshade"), root.join("reshade.new"));
+        let download = |text: &str| {
+            std::fs::create_dir_all(&staging).unwrap();
+            for dll in ["ReShade64.dll", "ReShade32.dll"] {
+                std::fs::write(staging.join(dll), text).unwrap();
+            }
+            replace(&cache, &staging)
+        };
+        download("1").unwrap();
+        assert!(!cache.join("vulkan").exists());
+        vulkan::write_layer(&cache).unwrap();
+        download("2").unwrap();
+        let layer = cache.join("vulkan").join("ReShade64.dll");
+        assert_eq!(std::fs::read_to_string(&layer).unwrap(), "2");
+        assert!(cache.join("vulkan").join("ReShade32.json").is_file());
+        assert!(!root.join("reshade.old").exists() && !staging.exists());
+        // Nothing is lost while a game has it open.
+        let open = std::fs::File::open(&layer).unwrap();
+        assert!(download("3").is_err());
+        assert_eq!(std::fs::read_to_string(&layer).unwrap(), "2");
+        drop(open);
+        download("3").unwrap();
+        assert_eq!(std::fs::read_to_string(&layer).unwrap(), "3");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn extracts_shader_folders() {
         let mut buf = Vec::new();
         {
@@ -353,6 +421,18 @@ pub mod vulkan {
         )
     }
 
+    /// Copies the DLLs to `cache`'s layer folder, with their manifests.
+    pub(super) fn write_layer(cache: &Path) -> Result<PathBuf> {
+        let dir = cache.join("vulkan");
+        std::fs::create_dir_all(&dir)?;
+        for bits in [64, 32] {
+            let dll = format!("ReShade{bits}.dll");
+            std::fs::copy(cache.join(&dll), dir.join(&dll))?;
+            std::fs::write(dir.join(format!("ReShade{bits}.json")), manifest(bits))?;
+        }
+        Ok(dir)
+    }
+
     /// Uses an existing ReShade layer (e.g. from ReShade's installer), else registers Gamut's own
     /// copy for the current user (HKCU, no admin needed).
     pub fn ensure_layer(cache: &Path) -> Result<()> {
@@ -360,14 +440,10 @@ pub mod vulkan {
             log::info!("ReShade: using the Vulkan layer at {}", p.display());
             return Ok(());
         }
-        let dir = cache.join("vulkan");
-        std::fs::create_dir_all(&dir)?;
+        let dir = write_layer(cache)?;
         let (k, _) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).create_subkey(KEY).context("opening the Vulkan layer key")?;
         for bits in [64, 32] {
-            let dll = format!("ReShade{bits}.dll");
-            std::fs::copy(cache.join(&dll), dir.join(&dll))?;
             let json = dir.join(format!("ReShade{bits}.json"));
-            std::fs::write(&json, manifest(bits))?;
             k.set_value(json.to_string_lossy().as_ref(), &0u32)?;
         }
         log::info!("ReShade: registered Gamut's Vulkan layer for this user ({})", dir.display());

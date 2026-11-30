@@ -238,6 +238,9 @@ pub fn unlock_date(t: i64) -> String {
 pub const ICON_TEX: egui::TextureOptions =
     egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
 
+/// Some icons are only 64 px, so they'd look blurry much larger.
+const ICON: f32 = 80.0;
+
 fn card(ui: &mut Ui, a: &Achievement, w: f32) {
     let open = a.unlocked > 0;
     let veiled = a.hidden && !open;
@@ -249,10 +252,10 @@ fn card(ui: &mut Ui, a: &Achievement, w: f32) {
         .inner_margin(egui::Margin::same(9))
         .show(ui, |ui| {
             ui.set_width(w - 20.0);
-            ui.set_min_height(68.0);
+            ui.set_min_height(ICON + 4.0);
             ui.horizontal_top(|ui| {
                 let icon = if open || a.icon_locked.is_empty() { &a.icon } else { &a.icon_locked };
-                let size = vec2(64.0, 64.0);
+                let size = vec2(ICON, ICON);
                 if icon.starts_with("http") {
                     // Locked ones in greyscale, also the store's own (some are only dimmed or in color).
                     let uri = if open { icon.clone() } else { format!("{}{icon}", crate::gray::PREFIX) };

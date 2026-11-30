@@ -261,8 +261,11 @@ impl SignInUi {
     }
 }
 
-fn account_label(a: &Account) -> String {
-    if a.expired { format!("Sign-in expired for {}", a.name) } else { format!("Signed in as {}", a.name) }
+/// A green dot and who's signed in, or a red one once that expired.
+fn account_status(ui: &mut Ui, a: &Account) {
+    let (color, text) = if a.expired { (theme::DANGER(), "Sign-in expired for") } else { (theme::GOOD(), "Signed in as") };
+    crate::keycheck::dot(ui, color);
+    ui.label(format!("{text} {}", a.name));
 }
 
 /// Who's signed in to Xbox or EA and Sign out, or the button that opens the store's sign-in window.
@@ -270,7 +273,7 @@ fn window_sign_in(ui: &mut Ui, store: Store, i: &Info, out: &mut Vec<Do>) {
     let owner = if store == Store::Ea { "EA" } else { "Microsoft" };
     ui.horizontal_wrapped(|ui| {
         if let Some(a) = &i.account {
-            ui.label(account_label(a));
+            account_status(ui, a);
         }
         if i.account.as_ref().is_none_or(|a| a.expired) && ui.add_enabled(!i.busy, egui::Button::new(format!("Sign in with {owner}…"))).clicked() {
             out.push(Do::Window);
@@ -329,7 +332,7 @@ fn battlenet_games(ui: &mut Ui, i: &Info, out: &mut Vec<Do>) {
 fn pasted_sign_in(ui: &mut Ui, store: Store, i: &Info, pasted: &mut String, out: &mut Vec<Do>) {
     if let Some(a) = &i.account {
         ui.horizontal_wrapped(|ui| {
-            ui.label(account_label(a));
+            account_status(ui, a);
             if ui.button("Sign out").clicked() {
                 out.push(Do::SignOut);
             }
@@ -728,6 +731,35 @@ mod card_tests {
             assert!(at.is_some(), "no {text} for {}", store.name());
         }
         out
+    }
+
+    /// The dots on a store's card, by color.
+    fn dots(store: Store, account: Option<Account>) -> Vec<egui::Color32> {
+        let (ctx, i) = (egui::Context::default(), Info { on: true, account, read: Some(1_790_000_000), ..Default::default() });
+        theme::apply(&ctx);
+        let screen = Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 600.0)));
+        let mut out = Vec::new();
+        for _ in 0..3 {
+            let mut got = ctx.run_ui(egui::RawInput { screen_rect: screen, ..Default::default() }, |ui| _ = card(ui, store, &i, &mut String::new()));
+            got.textures_delta.clear();
+            out = got.shapes.iter().filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text() == "● " => Some(t.galley.job.sections[0].format.color),
+                _ => None,
+            }).collect();
+        }
+        out
+    }
+
+    #[test]
+    fn only_kept_sign_ins_have_a_dot() {
+        let _colors = theme::COLORS.read();
+        let account = |expired| Some(Account { name: "Someone".into(), expired, problem: None });
+        for store in Store::ALL {
+            let keeps = !matches!(store, Store::Gog | Store::Ubisoft | Store::BattleNet);
+            assert_eq!(dots(store, None), []);
+            assert_eq!(dots(store, account(false)), if keeps { vec![theme::GOOD()] } else { vec![] });
+            assert_eq!(dots(store, account(true)), if keeps { vec![theme::DANGER()] } else { vec![] });
+        }
     }
 
     #[test]
