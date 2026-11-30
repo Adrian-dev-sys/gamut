@@ -190,7 +190,7 @@ impl ScanDialog {
                     ui.vertical(|ui| {
                         ui.set_max_width(w);
                         let mut list: Vec<String> = s.tags.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
-                        crate::editor::chips(ui, "scan_tags", &mut list, &mut self.tag_input, tags, "Add tag…");
+                        crate::editor::chips(ui, "scan_tags", &mut list, &mut self.tag_input, tags, "Add tag…", false);
                         s.tags = list.join(", ");
                     });
                     ui.end_row();

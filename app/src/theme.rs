@@ -190,6 +190,9 @@ impl Watcher {
     }
 }
 
+/// Opacity of the accent behind selected text and buttons.
+const SELECTED: f32 = 0.45;
+
 pub fn apply(ctx: &Context) {
     let st = STYLE.read().unwrap().clone().unwrap_or_default();
     // Fonts rebuild the atlas: only when they change.
@@ -209,7 +212,7 @@ pub fn apply(ctx: &Context) {
     v.extreme_bg_color = BG().lerp_to_gamma(PANEL(), 0.5);
     v.faint_bg_color = CARD();
     v.code_bg_color = CARD();
-    v.selection.bg_fill = ACCENT().gamma_multiply(0.45);
+    v.selection.bg_fill = ACCENT().gamma_multiply(SELECTED);
     v.selection.stroke = Stroke::new(1.0, ACCENT());
     v.hyperlink_color = ACCENT();
     v.window_corner_radius = rad(2.0);
@@ -270,6 +273,32 @@ pub fn raised_widgets(ui: &mut egui::Ui) {
 
 pub fn caption(t: &str) -> RichText {
     RichText::new(t.to_uppercase()).size(11.0).color(TEXT_DIM()).extra_letter_spacing(0.8)
+}
+
+/// Text fields and dropdowns on cards: sunken, with a clear edge (3:1) and an accent one when focused.
+/// It changes buttons too, so use `editor::field_ui` around each field.
+pub fn field_style(ui: &mut egui::Ui) {
+    let (fill, edge, focus) = field_colors();
+    let (edge, focus) = (Stroke::new(1.0, edge), Stroke::new(2.0, focus));
+    let v = ui.visuals_mut();
+    v.text_edit_bg_color = Some(fill);
+    v.selection.stroke = focus;
+    let w = &mut v.widgets;
+    for (s, fill, stroke) in [
+        (&mut w.inactive, fill, edge),
+        (&mut w.hovered, fill.lerp_to_gamma(TEXT_DIM(), 0.08), Stroke::new(1.0, focus.color)),
+        (&mut w.active, fill, focus),
+        (&mut w.open, fill, focus),
+    ] {
+        (s.bg_fill, s.weak_bg_fill, s.bg_stroke) = (fill, fill, stroke);
+    }
+}
+
+/// A field's fill, edge and focused edge. The focused edge is also the color of its selected text.
+fn field_colors() -> (Color32, Color32, Color32) {
+    let fill = well();
+    let edge = tint::legible(edge(), tint::mix_dim(CARD(), tint::CARD_TOP), 3.0);
+    (fill, edge, tint::legible(ACCENT(), fill.lerp_to_gamma(ACCENT(), SELECTED), 4.5))
 }
 
 /// Secondary explanatory text.
@@ -380,8 +409,8 @@ pub fn card<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -
             ui.label(RichText::new(title).font(bold(body() + 3.0)).color(TEXT()));
         });
         if let Some([_, idx]) = under {
-            let (rect, from) = (strip.response.rect, tint::mix(CARD_HI(), tint::STRIP));
-            let base = egui::Shape::rect_filled(rect, top, tint::mix(CARD_HI(), tint::ITEM));
+            let (rect, [from, to]) = (strip.response.rect, tint::ends(CARD_HI(), tint::STRIP));
+            let base = egui::Shape::rect_filled(rect, top, to);
             ui.painter().set(idx, egui::Shape::Vec(vec![base, tint::fade(ui.ctx(), rect, top, from, false)]));
         }
         let inner = egui::Frame::new().inner_margin(Margin::symmetric(pad, 14)).show(ui, |ui| {
@@ -582,5 +611,23 @@ mod tests {
         load(&f).unwrap();
         assert_eq!(ACCENT(), DEFAULTS[0].1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fields_stand_out_on_cards() {
+        let _colors = COLORS.read();
+        let check = || {
+            let (fill, edge, focus) = field_colors();
+            let card = tint::mix_dim(CARD(), tint::CARD_TOP);
+            for bg in [card, fill, CARD().lerp_to_gamma(well(), 0.45)] {
+                assert!(tint::contrast(edge, bg) >= 3.0 && tint::contrast(focus, bg) >= 3.0, "{bg:?}");
+            }
+            let hover = fill.lerp_to_gamma(TEXT_DIM(), 0.08);
+            let hint = hover.lerp_to_gamma(TEXT(), egui::Visuals::dark().weak_text_alpha);
+            assert!(tint::contrast(TEXT(), hover) >= 7.0 && tint::contrast(hint, hover) >= 4.5);
+            assert!(tint::contrast(focus, fill.lerp_to_gamma(ACCENT(), SELECTED)) >= 4.5, "selected text");
+        };
+        check();
+        tint::brand(check);
     }
 }

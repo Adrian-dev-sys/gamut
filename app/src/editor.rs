@@ -1,8 +1,9 @@
 //! Add/Edit game dialog: tabs for details, launch settings and art.
 use crate::picker::ArtKind;
-use crate::theme::{self, ACCENT, CARD, CARD_HI, TEXT, TEXT_DIM};
+use crate::theme::{self, ACCENT, ACCENT_2, CARD, CARD_HI, TEXT, TEXT_DIM};
+use crate::tint;
 use crate::util::{self, opt};
-use egui::{vec2, Color32, CornerRadius, RichText, Stroke, Ui};
+use egui::{pos2, vec2, Color32, CornerRadius, Rect, RichText, Stroke, Ui, UiBuilder, Vec2};
 use crossbeam_channel::{unbounded, Receiver};
 use crate::lookup::{self, Compare, CompareOut, Hit, Src};
 use gamut_core::igdb;
@@ -10,7 +11,7 @@ use gamut_core::vndb::VnDetails;
 use gamut_core::model::{to_json, Link, PlayAction};
 use gamut_core::{scrape, Config, Game, Source};
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Tab {
     General,
     Launch,
@@ -18,6 +19,18 @@ enum Tab {
     Links,
     Media,
 }
+
+/// Space around the cards and between them, heights of the bars, and the cover's size in the header.
+const PAD: f32 = 18.0;
+const GAP: f32 = 16.0;
+const HEADER: f32 = 100.0;
+const FOOTER: f32 = 60.0;
+const COVER: Vec2 = vec2(48.0, 72.0);
+/// From a card's content to its bottom edge.
+const CARD_BOTTOM: f32 = 15.0;
+
+const TABS: [(Tab, &str); 5] =
+    [(Tab::General, "General"), (Tab::Launch, "Launch"), (Tab::Actions, "Actions & scripts"), (Tab::Links, "Links & notes"), (Tab::Media, "Media")];
 
 /// Completion statuses offered besides the ones already in the library.
 const STATUSES: [&str; 8] = ["Not Played", "Plan to Play", "Playing", "Played", "Beaten", "Completed", "On Hold", "Abandoned"];
@@ -64,6 +77,7 @@ pub struct Editor {
     /// Cover and banner files, for the Media tab's previews.
     pub art_paths: Option<(std::path::PathBuf, std::path::PathBuf)>,
     art: Option<Art>,
+    small: Option<Small>,
     filled: Option<String>,
     sort_name: String,
     user_score: String,
@@ -113,6 +127,14 @@ struct Art {
     hero: Option<Option<egui::TextureHandle>>,
 }
 
+/// The header's cover, loaded at its exact size off the UI thread. `path` is None when there's no cover.
+struct Small {
+    path: Option<std::path::PathBuf>,
+    width: u32,
+    rx: Option<Receiver<Option<egui::ColorImage>>>,
+    tex: Option<egui::TextureHandle>,
+}
+
 /// Suggestion lists taken from the library (value, count).
 pub struct Lists<'a> {
     pub platforms: &'a [(String, usize)],
@@ -156,7 +178,7 @@ fn preview(ui: &mut Ui, d: &VnDetails, src: &str) -> Option<bool> {
     let have = rows.iter().filter(|r| r.1.is_some()).count() + usize::from(!text.is_empty());
     let mut out = None;
     ui.add_space(4.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(&d.title).strong().size(15.0));
         ui.label(RichText::new(format!("· {src} has {have} of 9 fields")).color(TEXT_DIM()));
     });
@@ -186,8 +208,7 @@ fn preview(ui: &mut Ui, d: &VnDetails, src: &str) -> Option<bool> {
     }
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        let fill = egui::Button::new(RichText::new("Fill form").color(Color32::WHITE)).fill(ACCENT());
-        if ui.add(fill).on_hover_text("Replace the form's fields with these (nothing is saved until Save)").clicked() {
+        if accent_button(ui, "Fill form").on_hover_text("Replace the form's fields with these (nothing is saved until Save)").clicked() {
             out = Some(true);
         }
         if ui.button("Back to results").clicked() {
@@ -243,6 +264,7 @@ impl Editor {
             play_count: g.play_count.to_string(),
             art_paths: None,
             art: None,
+            small: None,
             filled: None,
             sort_name: s(&g.sort_name),
             user_score: n(g.user_score),
@@ -329,59 +351,57 @@ impl Editor {
     }
 
     pub fn reload_art(&mut self) {
-        self.art = None;
+        (self.art, self.small) = (None, None);
         if self.icon_file.is_none() {
             (self.icon_tex, self.icon_rx) = (None, None);
         }
     }
 
     pub fn show(&mut self, ctx: &egui::Context, lists: &Lists) -> EditorOutcome {
-        let screen = ctx.content_rect();
-        let size = vec2((screen.width() * 0.8).min(1150.0), (screen.height() * 0.86).min(900.0));
+        let size = popup_size(ctx.content_rect().size());
         let mut open = true;
         let mut out = EditorOutcome::Open;
-        let title = if self.id == 0 { "Add game" } else { "Edit game" };
-        theme::dialog(ctx, "editor", false, |ui| {
-                ui.set_min_size(size);
-                ui.set_max_size(size);
-                crate::ui::dialog_header(ui, title, &mut open);
-                ui.horizontal(|ui| {
-                    let tabs =
-                        [(Tab::General, "General"), (Tab::Launch, "Launch"), (Tab::Actions, "Actions & scripts"), (Tab::Links, "Links & notes"), (Tab::Media, "Media")];
-                    for (t, label) in tabs {
-                        ui.selectable_value(&mut self.tab, t, RichText::new(label).size(14.5));
-                    }
-                });
-                ui.separator();
-                // Body takes everything above the footer.
-                let body_h = ui.available_height() - 48.0;
-                egui::ScrollArea::vertical().id_salt("ed_body").max_height(body_h).auto_shrink([false, false]).show(ui, |ui| {
-                    match self.tab {
-                        Tab::General => self.general(ui, lists, body_h),
-                        Tab::Launch => self.launch(ui),
-                        Tab::Actions => self.actions_tab(ui),
-                        Tab::Links => self.links_tab(ui, body_h),
-                        Tab::Media => {
-                            if let Some(o) = self.media(ui) {
-                                out = o;
-                            }
+        let frame = egui::Frame::new()
+            .fill(theme::BG())
+            .stroke(Stroke::new(1.0, theme::BORDER()))
+            .corner_radius(12)
+            .shadow(ctx.global_style().visuals.window_shadow);
+        theme::popup(ctx, egui::Id::unique("editor"), frame, Color32::TRANSPARENT, |ui| tint::brand(|| {
+            ui.set_min_size(size);
+            ui.set_max_size(size);
+            let all = Rect::from_min_size(ui.cursor().min, size);
+            let (head, rest) = all.split_top_bottom_at_y(all.top() + HEADER);
+            let (body, foot) = rest.split_top_bottom_at_y(rest.bottom() - FOOTER);
+            ui.scope_builder(UiBuilder::new().max_rect(head), |ui| self.header(ui, &mut open));
+            let tabs = Rect::from_min_max(body.min + vec2(PAD, 12.0), body.max - vec2(PAD, 0.0));
+            let tabs = ui.scope_builder(UiBuilder::new().max_rect(tabs), |ui| self.tabs(ui)).response.rect;
+            let body = body.with_min_y(tabs.bottom() + 12.0);
+            ui.scope_builder(UiBuilder::new().max_rect(body), |ui| {
+                let o = egui::ScrollArea::vertical().id_salt("ed_body").max_height(body.height()).auto_shrink([false, false]).show(ui, |ui| {
+                    let margin = egui::Margin { left: PAD as i8, right: PAD as i8, top: 2, bottom: 14 };
+                    egui::Frame::new().inner_margin(margin).show(ui, |ui| {
+                        let bottom = ui.min_rect().top() + body.height() - 16.0;
+                        match self.tab {
+                            Tab::General => self.general(ui, lists, bottom),
+                            Tab::Launch => self.launch(ui),
+                            Tab::Actions => self.actions_tab(ui),
+                            Tab::Links => self.links_tab(ui, bottom),
+                            Tab::Media => return self.media(ui),
                         }
-                    }
+                        None
+                    })
+                    .inner
                 });
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Cancel").clicked() {
-                            open = false;
-                        }
-                        let ok = !self.name.trim().is_empty();
-                        let save = egui::Button::new(RichText::new("Save").color(Color32::WHITE)).fill(ACCENT()).min_size(vec2(90.0, 0.0));
-                        if ui.add_enabled(ok, save).on_disabled_hover_text("A name is required").clicked() {
-                            out = EditorOutcome::Save;
-                        }
-                    });
-                });
+                if let Some(o) = o.inner {
+                    out = o;
+                }
             });
+            ui.scope_builder(UiBuilder::new().max_rect(foot), |ui| {
+                if self.footer(ui, &mut open) {
+                    out = EditorOutcome::Save;
+                }
+            });
+        }));
         if !open {
             EditorOutcome::Cancel
         } else {
@@ -389,60 +409,204 @@ impl Editor {
         }
     }
 
-    fn general(&mut self, ui: &mut Ui, lists: &Lists, body_h: f32) {
-        let col_w = (ui.available_width() - 40.0) / 2.0;
-        let field_w = col_w - 130.0;
-        ui.add_space(4.0);
-        self.lookup_panel(ui, lists.igdb);
-        ui.columns(2, |cols| {
-            let grid = |ui: &mut Ui, id: &str, f: &mut dyn FnMut(&mut Ui)| {
-                egui::Grid::new(id).num_columns(2).spacing([14.0, 10.0]).min_col_width(110.0).show(ui, |ui| f(ui));
-            };
-            grid(&mut cols[0], "ed_left", &mut |ui| {
-                row(ui, "Name", |ui| text(ui, &mut self.name, field_w, ""));
-                row(ui, "Sorting name", |ui| text(ui, &mut self.sort_name, field_w, "sorts by the name when empty"));
-                row(ui, "Platform", |ui| suggest(ui, "ed_platform", &mut self.platform, lists.platforms, field_w, "PC (Windows)"));
-                row(ui, "Store", |ui| text(ui, &mut self.store, field_w, "e.g. GOG, PlayStation"));
-                row(ui, "Developer", |ui| text(ui, &mut self.developer, field_w, ""));
-                row(ui, "Publisher", |ui| text(ui, &mut self.publisher, field_w, ""));
-                let steam = self.source == Source::Steam;
-                row(ui, "Time played", |ui| {
-                    ui.add_enabled_ui(!steam, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.add(egui::TextEdit::singleline(&mut self.play_h).desired_width(50.0));
-                            ui.label(RichText::new("h").color(TEXT_DIM()));
-                            ui.add(egui::TextEdit::singleline(&mut self.play_m).desired_width(36.0));
-                            ui.label(RichText::new("m").color(TEXT_DIM()));
-                        });
-                    })
-                    .response
-                    .on_disabled_hover_text("Steam keeps this game's playtime; Gamut takes it from Steam.");
-                });
-            });
-            grid(&mut cols[1], "ed_right", &mut |ui| {
-                row(ui, "Release date", |ui| text(ui, &mut self.release, field_w, "DD/MM/YYYY"));
-                row(ui, "Series", |ui| text(ui, &mut self.series, field_w, ""));
-                row(ui, "Completion", |ui| completion(ui, &mut self.completion, lists.completions, field_w));
-                row(ui, "Critic score", |ui| text(ui, &mut self.critic, 60.0, "0–100"));
-                row(ui, "Community score", |ui| text(ui, &mut self.community, 60.0, "0–100"));
-                row(ui, "Your score", |ui| text(ui, &mut self.user_score, 60.0, "0–100"));
-                row(ui, "Play count", |ui| text(ui, &mut self.play_count, 60.0, "0"));
+    /// The game's cover, name, completion and scores as they're typed, and the ✕.
+    fn header(&mut self, ui: &mut Ui, open: &mut bool) {
+        let rect = ui.max_rect();
+        let ends = tint::ends(theme::PANEL(), tint::HEADER);
+        let top = CornerRadius { nw: 11, ne: 11, sw: 0, se: 0 };
+        ui.painter().rect_filled(rect, top, ends[1]);
+        ui.painter().add(tint::fade(ui.ctx(), rect, top, ends[0], false));
+        ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, theme::edge()));
+        let x = Rect::from_min_size(pos2(rect.right() - PAD - 28.0, rect.top() + 14.0), vec2(28.0, 28.0));
+        let r = ui.scope_builder(UiBuilder::new().max_rect(x), |ui| theme::x_button(ui, 28.0)).inner;
+        if r.on_hover_text("Close (Esc)").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            *open = false;
+        }
+        let cover = Rect::from_min_size(rect.min + vec2(PAD, (HEADER - COVER.y) / 2.0), COVER);
+        self.small_cover(ui, cover);
+        let side = Rect::from_min_max(pos2(cover.right() + 14.0, cover.top()), pos2(x.left() - 8.0, cover.bottom()));
+        ui.scope_builder(UiBuilder::new().max_rect(side), |ui| {
+            // Readable at both ends.
+            let on = |c: Color32, ratio| ends.into_iter().fold(c, |c, bg| tint::legible(c, bg, ratio));
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let (kind, unnamed) = if self.id == 0 { ("Add game", "New game") } else { ("Edit game", "No name") };
+            ui.label(theme::caption(kind).color(on(TEXT_DIM(), 4.5)));
+            let name = self.name.trim();
+            let (name, color) = if name.is_empty() { (unnamed, on(TEXT_DIM(), 4.5)) } else { (name, TEXT()) };
+            ui.add(egui::Label::new(RichText::new(name).font(theme::bold(theme::body() + 6.0)).color(color)).truncate().selectable(false));
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                if !self.completion.is_empty() {
+                    let (dot, _) = ui.allocate_exact_size(vec2(9.0, 9.0), egui::Sense::hover());
+                    ui.painter().circle_filled(dot.center(), 4.5, on(theme::completion_color(&self.completion), 3.0));
+                    let text = egui::WidgetText::from(RichText::new(&self.completion).color(TEXT()));
+                    // Leaves room for the scores.
+                    let w = (ui.available_width() - scaled(350.0)).clamp(60.0, 180.0);
+                    ui.label(text.into_galley(ui, Some(egui::TextWrapMode::Truncate), w, egui::TextStyle::Body));
+                    ui.add_space(8.0);
+                }
+                for (label, v) in [("Yours", &self.user_score), ("Critics", &self.critic), ("Community", &self.community)] {
+                    if let Some(v) = score(v) {
+                        ui.label(RichText::new(label).color(on(TEXT_DIM(), 4.5)));
+                        tint::badge(ui, &v.to_string(), crate::ui::details::score_color(v));
+                        ui.add_space(4.0);
+                    }
+                }
             });
         });
-        ui.add_space(10.0);
-        theme::section(ui, "Genres");
-        chips(ui, "ed_genres", &mut self.genres, &mut self.genre_input, lists.genres, "Add genre…");
-        ui.add_space(6.0);
-        theme::section(ui, "Tags");
-        chips(ui, "ed_tags", &mut self.tags, &mut self.tag_input, lists.tags, "Add tag…");
-        ui.add_space(6.0);
-        theme::section(ui, "Description");
-        let h = (body_h - (ui.cursor().top() - ui.min_rect().top()) - 12.0).max(220.0);
-        egui::ScrollArea::vertical().id_salt("ed_desc").min_scrolled_height(h).max_height(h).show(ui, |ui| {
-            ui.add_sized(
-                vec2(ui.available_width(), h),
-                egui::TextEdit::multiline(&mut self.description).hint_text("No description"),
-            );
+    }
+
+    /// The cover in `rect` (the picked file if there is one), or the name's first letter without one.
+    fn small_cover(&mut self, ui: &mut Ui, rect: Rect) {
+        let path = self.cover_file.clone().or_else(|| self.art_paths.as_ref().map(|p| p.0.clone()));
+        let width = (rect.width() * ui.ctx().pixels_per_point()).round() as u32;
+        if self.small.as_ref().is_none_or(|s| s.path != path || s.width != width) {
+            let rx = path.clone().map(|p| {
+                let (tx, rx) = unbounded();
+                let ctx = ui.ctx().clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(p.exists().then(|| crate::thumbs::load_large(&p, width)).flatten());
+                    ctx.request_repaint();
+                });
+                rx
+            });
+            self.small = Some(Small { path, width, rx, tex: None });
+        }
+        let Some(s) = self.small.as_mut() else { return };
+        if let Some(img) = s.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            s.tex = img.map(|i| ui.ctx().load_texture("ed_small", i, egui::TextureOptions::LINEAR));
+            s.rx = None;
+        }
+        ui.painter().add(theme::card_shadow().as_shape(rect, 6));
+        match &s.tex {
+            Some(t) => {
+                let uv = crate::ui::cover_uv(t.aspect_ratio(), rect.aspect_ratio());
+                egui::Image::from_texture(t).uv(uv).corner_radius(6).paint_at(ui, rect);
+            }
+            None => {
+                let [from, to] = tint::ends(CARD_HI(), tint::STRIP);
+                ui.painter().rect_filled(rect, 6.0, to);
+                ui.painter().add(tint::fade(ui.ctx(), rect, 6, from, true));
+                // Not while it loads, or it would flash.
+                if s.rx.is_none() {
+                    let first = self.name.trim().chars().next().map_or("+".into(), |c| c.to_uppercase().to_string());
+                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, first, theme::bold(24.0), TEXT());
+                }
+            }
+        }
+        ui.painter().rect_stroke(rect, 6.0, Stroke::new(1.0, theme::edge()), egui::StrokeKind::Inside);
+    }
+
+    fn tabs(&mut self, ui: &mut Ui) {
+        theme::toolbar(ui, |ui| {
+            for (t, label) in TABS {
+                let text = RichText::new(label).size(theme::body() + 1.0);
+                if ui.add(egui::Button::selectable(self.tab == t, text).min_size(vec2(0.0, 30.0))).clicked() {
+                    self.tab = t;
+                }
+            }
+        });
+    }
+
+    /// Cancel and Save, always visible. True when Save was clicked.
+    fn footer(&mut self, ui: &mut Ui, open: &mut bool) -> bool {
+        let rect = ui.max_rect();
+        let bottom = CornerRadius { nw: 0, ne: 0, sw: 11, se: 11 };
+        ui.painter().rect_filled(rect, bottom, tint::mix(theme::PANEL(), tint::BAR));
+        ui.painter().hline(rect.x_range(), rect.top(), Stroke::new(1.0, theme::edge()));
+        let inner = UiBuilder::new().max_rect(rect.shrink2(vec2(PAD, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center));
+        ui.scope_builder(inner, |ui| {
+            theme::raised_widgets(ui);
+            if ui.add(egui::Button::new("Cancel").min_size(vec2(90.0, 36.0))).clicked() {
+                *open = false;
+            }
+            let ok = !self.name.trim().is_empty();
+            let text = RichText::new("Save").size(theme::body() + 1.0);
+            tint::sized_button(ui, ok, text, vec2(120.0, 36.0), ACCENT(), ACCENT_2()).on_disabled_hover_text("A name is required").clicked()
+        })
+        .inner
+    }
+
+    /// `bottom` is where the last card ends if there's room.
+    fn general(&mut self, ui: &mut Ui, lists: &Lists, bottom: f32) {
+        self.lookup_panel(ui, lists.igdb);
+        if ui.available_width() < 720.0 {
+            self.details(ui, lists);
+            gap(ui);
+            self.progress(ui, lists, None);
+        } else {
+            let spacing = ui.spacing().item_spacing;
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.x = GAP;
+                ui.columns(2, |cols| {
+                    for c in cols.iter_mut() {
+                        c.spacing_mut().item_spacing = spacing;
+                    }
+                    self.details(&mut cols[0], lists);
+                    // Both cards end at the same height.
+                    let bottom = cols[0].min_rect().bottom();
+                    self.progress(&mut cols[1], lists, Some(bottom));
+                });
+            });
+        }
+        gap(ui);
+        theme::card(ui, "Genres & tags", |ui| {
+            ui.label(RichText::new("Genres").color(TEXT_DIM()));
+            chips(ui, "ed_genres", &mut self.genres, &mut self.genre_input, lists.genres, "Add genre…", true);
+            ui.add_space(6.0);
+            ui.label(RichText::new("Tags").color(TEXT_DIM()));
+            chips(ui, "ed_tags", &mut self.tags, &mut self.tag_input, lists.tags, "Add tag…", true);
+        });
+        gap(ui);
+        theme::card(ui, "Description", |ui| {
+            let h = (bottom - CARD_BOTTOM - ui.cursor().top()).max(220.0);
+            egui::ScrollArea::vertical().id_salt("ed_desc").min_scrolled_height(h).max_height(h).show(ui, |ui| {
+                field_ui(ui, |ui| {
+                    ui.add_sized(
+                        vec2(ui.available_width(), h),
+                        egui::TextEdit::multiline(&mut self.description).hint_text("No description"),
+                    )
+                });
+            });
+        });
+    }
+
+    fn details(&mut self, ui: &mut Ui, lists: &Lists) {
+        theme::card(ui, "Details", |ui| {
+            row(ui, "Name", |ui| text(ui, &mut self.name, 0.0, ""));
+            row(ui, "Sorting name", |ui| text(ui, &mut self.sort_name, 0.0, "sorts by the name when empty"));
+            row(ui, "Platform", |ui| suggest(ui, "ed_platform", &mut self.platform, lists.platforms, "PC (Windows)"));
+            row(ui, "Store", |ui| text(ui, &mut self.store, 0.0, "e.g. GOG, PlayStation"));
+            row(ui, "Developer", |ui| text(ui, &mut self.developer, 0.0, ""));
+            row(ui, "Publisher", |ui| text(ui, &mut self.publisher, 0.0, ""));
+            row(ui, "Release date", |ui| text(ui, &mut self.release, 0.0, "DD/MM/YYYY"));
+            row(ui, "Series", |ui| text(ui, &mut self.series, 0.0, ""));
+        });
+    }
+
+    fn progress(&mut self, ui: &mut Ui, lists: &Lists, bottom: Option<f32>) {
+        theme::card(ui, "Progress & scores", |ui| {
+            if let Some(b) = bottom {
+                ui.set_min_height(b - CARD_BOTTOM - ui.cursor().top());
+            }
+            let steam = self.source == Source::Steam;
+            row(ui, "Time played", |ui| {
+                ui.add_enabled_ui(!steam, |ui| {
+                    ui.horizontal(|ui| {
+                        short(ui, &mut self.play_h, "");
+                        ui.label(RichText::new("h").color(TEXT_DIM()));
+                        short(ui, &mut self.play_m, "");
+                        ui.label(RichText::new("m").color(TEXT_DIM()));
+                    });
+                })
+                .response
+                .on_disabled_hover_text("Steam keeps this game's playtime; Gamut takes it from Steam.");
+            });
+            row(ui, "Play count", |ui| short(ui, &mut self.play_count, "0"));
+            row(ui, "Completion", |ui| completion(ui, &mut self.completion, lists.completions));
+            row(ui, "Your score", |ui| short(ui, &mut self.user_score, "0–100"));
+            row(ui, "Critic score", |ui| short(ui, &mut self.critic, "0–100"));
+            row(ui, "Community score", |ui| short(ui, &mut self.community, "0–100"));
         });
     }
 
@@ -450,10 +614,7 @@ impl Editor {
     fn lookup_panel(&mut self, ui: &mut Ui, cfg: Option<&Config>) {
         if let Some(c) = self.compare.as_mut() {
             let mut out = None;
-            egui::Frame::new().fill(CARD()).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
-                theme::raised_widgets(ui);
-                out = c.show(ui, cfg);
-            });
+            theme::card(ui, "Compare all", |ui| out = c.show(ui, cfg));
             match out {
                 Some(CompareOut::Apply(p)) => {
                     self.apply_picked(p);
@@ -462,7 +623,7 @@ impl Editor {
                 Some(CompareOut::Close) => self.compare = None,
                 None => {}
             }
-            ui.add_space(8.0);
+            gap(ui);
             return;
         }
         if let Some(s) = self.lookup.as_mut() {
@@ -484,8 +645,10 @@ impl Editor {
         let hint = Src::hint;
         match self.lookup.as_mut() {
             None => {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Fill from").color(TEXT_DIM()));
+                theme::toolbar(ui, |ui| {
+                    theme::raised_widgets(ui);
+                    ui.add_space(6.0);
+                    ui.label("Fill from");
                     for src in srcs {
                         let on = src != Src::Igdb || cfg.is_some();
                         let r = ui
@@ -498,22 +661,22 @@ impl Editor {
                             search = true;
                         }
                     }
-                    ui.separator();
-                    let all = egui::Button::new(RichText::new("Compare all…").color(Color32::WHITE)).fill(ACCENT());
-                    if ui.add(all).on_hover_text("Search every source at once, side by side, and mix fields between them").clicked() {
+                    if accent_button(ui, "Compare all…").on_hover_text("Search every source at once, side by side, and mix fields between them").clicked() {
                         let year = util::release_input(&self.release).get(..4).and_then(|y| y.parse().ok());
                         self.compare = Some(Compare::new(ui.ctx(), cfg, &self.name, &self.platform, year));
                     }
                     if let Some(f) = &self.filled {
-                        ui.label(RichText::new(f).color(TEXT_DIM()));
+                        ui.label(f);
                     }
                 });
             }
             Some(s) => {
                 let mut close = false;
-                egui::Frame::new().fill(CARD()).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
-                    theme::raised_widgets(ui);
-                    ui.horizontal(|ui| {
+                theme::card(ui, "Fill from", |ui| {
+                    let w = ui.available_width().min(300.0);
+                    ui.horizontal_wrapped(|ui| {
+                        // Accent on accent is hard to read.
+                        ui.visuals_mut().selection.stroke.color = TEXT();
                         // Switching source keeps the query, so the same game can be compared across sources.
                         for src in srcs {
                             let on = src != Src::Igdb || cfg.is_some();
@@ -523,8 +686,7 @@ impl Editor {
                                 search = true;
                             }
                         }
-                        ui.separator();
-                        let r = ui.add(egui::TextEdit::singleline(&mut s.query).desired_width(300.0).hint_text("Game name"));
+                        let r = field_ui(ui, |ui| ui.add(egui::TextEdit::singleline(&mut s.query).desired_width(w).hint_text("Game name")));
                         if ui.button("Search").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
                             s.preview = None;
                             search = true;
@@ -595,7 +757,7 @@ impl Editor {
                 ctx.request_repaint();
             });
         }
-        ui.add_space(8.0);
+        gap(ui);
     }
 
     /// Replaces the form's details with an entry's (fields it lacks stay); its tags are added.
@@ -650,54 +812,12 @@ impl Editor {
     }
 
     fn launch(&mut self, ui: &mut Ui) {
-        ui.add_space(4.0);
-        let w = (ui.available_width() - 160.0).min(700.0);
-        egui::Grid::new("ed_launch").num_columns(2).spacing([14.0, 10.0]).min_col_width(110.0).show(ui, |ui| {
-            row(ui, "Special K", |ui| {
-                const OPTS: [(Option<bool>, &str); 3] =
-                    [(None, "Use the global setting"), (Some(true), "Always inject"), (Some(false), "Never inject")];
-                egui::ComboBox::from_id_salt("ed_sk")
-                    .width(220.0)
-                    .selected_text(OPTS.iter().find(|o| o.0 == self.specialk).map_or("", |o| o.1))
-                    .show_ui(ui, |ui| {
-                        for (v, l) in OPTS {
-                            ui.selectable_value(&mut self.specialk, v, l);
-                        }
-                    });
-            });
-            row(ui, "ReShade", |ui| {
-                const OPTS: [(Option<bool>, &str); 3] =
-                    [(None, "Use the global setting"), (Some(true), "Install on first start"), (Some(false), "Never install")];
-                ui.horizontal(|ui| {
-                    egui::ComboBox::from_id_salt("ed_rs")
-                        .width(220.0)
-                        .selected_text(OPTS.iter().find(|o| o.0 == self.reshade).map_or("", |o| o.1))
-                        .show_ui(ui, |ui| {
-                            for (v, l) in OPTS {
-                                ui.selectable_value(&mut self.reshade, v, l);
-                            }
-                        });
-                    let dir = self.rs_dir.get_or_insert_with(|| gamut_core::reshade::installed_dir(&self.orig)).clone();
-                    if let Some(d) = dir {
-                        if ui.button("Remove ReShade").on_hover_text(format!("Deletes the ReShade files Gamut added in {}", d.display())).clicked() {
-                            match gamut_core::reshade::uninstall(&self.orig) {
-                                Ok(_) => self.rs_dir = Some(None),
-                                Err(e) => log::warn!("removing ReShade failed: {e:#}"),
-                            }
-                        }
-                    }
-                });
-            });
-            row(ui, "HDR", |ui| {
-                ui.checkbox(&mut self.auto_hdr, "Turn Windows HDR on while this game runs");
-            });
-            row(ui, "Display", |ui| self.display_row(ui));
+        theme::card(ui, "Files and folders", |ui| {
             if self.source == Source::Steam {
-                return;
-            }
-            row(ui, "Executable", |ui| {
-                ui.horizontal(|ui| {
-                    text(ui, &mut self.exe, w - 90.0, "exe, shortcut or URL");
+                ui.label(theme::hint("Steam games start through Steam; executable and arguments are set there."));
+            } else {
+                row(ui, "Executable", |ui| {
+                    text(ui, &mut self.exe, BROWSE, "exe, shortcut or URL");
                     if ui.button("Browse…").clicked() {
                         if let Some(p) = rfd::FileDialog::new()
                             .add_filter("Programs", &["exe", "bat", "cmd", "lnk", "url"])
@@ -713,20 +833,51 @@ impl Editor {
                         }
                     }
                 });
-            });
-            row(ui, "Arguments", |ui| text(ui, &mut self.args, w, ""));
-            row(ui, "Working folder", |ui| text(ui, &mut self.work_dir, w, "defaults to the exe's folder"));
+                row(ui, "Arguments", |ui| text(ui, &mut self.args, 0.0, ""));
+                row(ui, "Working folder", |ui| text(ui, &mut self.work_dir, 0.0, "defaults to the exe's folder"));
+            }
+            self.install_section(ui);
         });
-        if self.source == Source::Steam {
-            ui.add_space(6.0);
-            ui.label(theme::hint("Steam games start through Steam; executable and arguments are set there."));
-        }
-        ui.add_space(14.0);
-        self.install_section(ui, w);
+        gap(ui);
+        theme::card(ui, "Display, HDR and mods", |ui| {
+            row(ui, "Display", |ui| self.display_row(ui));
+            row(ui, "HDR", |ui| {
+                ui.checkbox(&mut self.auto_hdr, "Turn Windows HDR on while this game runs");
+            });
+            row(ui, "Special K", |ui| {
+                const OPTS: [(Option<bool>, &str); 3] =
+                    [(None, "Use the global setting"), (Some(true), "Always inject"), (Some(false), "Never inject")];
+                let shown = OPTS.iter().find(|o| o.0 == self.specialk).map_or("", |o| o.1);
+                combo(ui, "ed_sk", shown, 220.0, |ui| {
+                    for (v, l) in OPTS {
+                        ui.selectable_value(&mut self.specialk, v, l);
+                    }
+                });
+            });
+            row(ui, "ReShade", |ui| {
+                const OPTS: [(Option<bool>, &str); 3] =
+                    [(None, "Use the global setting"), (Some(true), "Install on first start"), (Some(false), "Never install")];
+                let shown = OPTS.iter().find(|o| o.0 == self.reshade).map_or("", |o| o.1);
+                combo(ui, "ed_rs", shown, 220.0, |ui| {
+                    for (v, l) in OPTS {
+                        ui.selectable_value(&mut self.reshade, v, l);
+                    }
+                });
+                let dir = self.rs_dir.get_or_insert_with(|| gamut_core::reshade::installed_dir(&self.orig)).clone();
+                if let Some(d) = dir {
+                    if ui.button("Remove ReShade").on_hover_text(format!("Deletes the ReShade files Gamut added in {}", d.display())).clicked() {
+                        match gamut_core::reshade::uninstall(&self.orig) {
+                            Ok(_) => self.rs_dir = Some(None),
+                            Err(e) => log::warn!("removing ReShade failed: {e:#}"),
+                        }
+                    }
+                }
+            });
+        });
     }
 
     /// Install folder and size, and the save folder.
-    fn install_section(&mut self, ui: &mut Ui, w: f32) {
+    fn install_section(&mut self, ui: &mut Ui) {
         if let Some(b) = self.size_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             (self.install_size, self.size_rx) = (Some(b), None);
         }
@@ -742,63 +893,61 @@ impl Editor {
             };
         }
         let steam = self.source == Source::Steam;
-        egui::Grid::new("ed_install").num_columns(2).spacing([14.0, 10.0]).min_col_width(110.0).show(ui, |ui| {
-            row(ui, "Install folder", |ui| {
-                ui.horizontal(|ui| {
-                    ui.add_enabled_ui(!steam, |ui| text(ui, &mut self.install_dir, w - 90.0, "the game's folder"))
-                        .response
-                        .on_disabled_hover_text("Steam keeps this up to date.");
-                    if !steam && ui.button("Browse…").clicked() {
-                        if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                            self.install_dir = p.display().to_string();
-                        }
+        row(ui, "Install folder", |ui| {
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(!steam, |ui| text(ui, &mut self.install_dir, if steam { 0.0 } else { BROWSE }, "the game's folder"))
+                    .response
+                    .on_disabled_hover_text("Steam keeps this up to date.");
+                if !steam && ui.button("Browse…").clicked() {
+                    if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                        self.install_dir = p.display().to_string();
                     }
-                });
+                }
             });
-            row(ui, "Size", |ui| {
-                ui.horizontal(|ui| {
-                    let dir = self.folder();
-                    ui.label(self.install_size.map(gamut_core::format_size).unwrap_or_else(|| "—".into()));
-                    if self.size_rx.is_some() {
-                        ui.spinner();
-                    } else if ui.add_enabled(dir.is_some(), egui::Button::new("Recalculate")).clicked() {
-                        let (tx, rx) = unbounded();
-                        let ctx = ui.ctx().clone();
-                        let mut g = self.orig.clone();
-                        g.install_dir = opt(&self.install_dir).or(g.install_dir);
-                        g.exe = opt(&self.exe).or(g.exe);
-                        g.args = opt(&self.args).or(g.args);
-                        let shared = self.shared.clone();
-                        std::thread::spawn(move || {
-                            let _ = tx.send(gamut_core::game_size(&g, &shared).unwrap_or(0));
-                            ctx.request_repaint();
-                        });
-                        self.size_rx = Some(rx);
-                    }
-                });
+        });
+        row(ui, "Size", |ui| {
+            ui.horizontal(|ui| {
+                let dir = self.folder();
+                ui.label(self.install_size.map(gamut_core::format_size).unwrap_or_else(|| "—".into()));
+                if self.size_rx.is_some() {
+                    ui.spinner();
+                } else if ui.add_enabled(dir.is_some(), egui::Button::new("Recalculate")).clicked() {
+                    let (tx, rx) = unbounded();
+                    let ctx = ui.ctx().clone();
+                    let mut g = self.orig.clone();
+                    g.install_dir = opt(&self.install_dir).or(g.install_dir);
+                    g.exe = opt(&self.exe).or(g.exe);
+                    g.args = opt(&self.args).or(g.args);
+                    let shared = self.shared.clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(gamut_core::game_size(&g, &shared).unwrap_or(0));
+                        ctx.request_repaint();
+                    });
+                    self.size_rx = Some(rx);
+                }
             });
-            row(ui, "Save folder", |ui| {
-                ui.horizontal(|ui| {
-                    text(ui, &mut self.save_dir, w - 220.0, "where the game keeps its saves");
-                    if ui.button("Browse…").clicked() {
-                        if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                            self.save_dir = p.display().to_string();
-                        }
+        });
+        row(ui, "Save folder", |ui| {
+            ui.horizontal(|ui| {
+                text(ui, &mut self.save_dir, BROWSE + 60.0, "where the game keeps its saves");
+                if ui.button("Browse…").clicked() {
+                    if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                        self.save_dir = p.display().to_string();
                     }
-                    if self.save_rx.is_some() {
-                        ui.spinner();
-                    } else if ui.button("Find").on_hover_text("Look up the save location on PCGamingWiki").clicked() {
-                        let (tx, rx) = unbounded();
-                        let ctx = ui.ctx().clone();
-                        let mut g = self.orig.clone();
-                        g.install_dir = opt(&self.install_dir).or(g.install_dir);
-                        std::thread::spawn(move || {
-                            let _ = tx.send(gamut_core::pcgw::find_save_dir(&g).map_err(|e| format!("{e:#}")));
-                            ctx.request_repaint();
-                        });
-                        (self.save_rx, self.save_msg) = (Some(rx), None);
-                    }
-                });
+                }
+                if self.save_rx.is_some() {
+                    ui.spinner();
+                } else if ui.button("Find").on_hover_text("Look up the save location on PCGamingWiki").clicked() {
+                    let (tx, rx) = unbounded();
+                    let ctx = ui.ctx().clone();
+                    let mut g = self.orig.clone();
+                    g.install_dir = opt(&self.install_dir).or(g.install_dir);
+                    std::thread::spawn(move || {
+                        let _ = tx.send(gamut_core::pcgw::find_save_dir(&g).map_err(|e| format!("{e:#}")));
+                        ctx.request_repaint();
+                    });
+                    (self.save_rx, self.save_msg) = (Some(rx), None);
+                }
             });
         });
         if let Some(m) = &self.save_msg {
@@ -825,9 +974,9 @@ impl Editor {
         };
         let cur = mons.iter().find(|(m, _)| m.device == d.device).or_else(|| mons.iter().find(|(m, _)| m.primary));
         ui.vertical(|ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let screen = if d.device.is_empty() { "Main display".to_string() } else { cur.map_or(short(&d.device).to_string(), |(m, _)| label(m)) };
-                egui::ComboBox::from_id_salt("disp_dev").selected_text(screen).width(200.0).show_ui(ui, |ui| {
+                combo(ui, "disp_dev", &screen, 200.0, |ui| {
                     ui.selectable_value(&mut d.device, String::new(), "Main display");
                     for (m, _) in mons.iter() {
                         ui.selectable_value(&mut d.device, m.device.clone(), label(m));
@@ -837,7 +986,7 @@ impl Editor {
                 let mut sizes: Vec<(u32, u32)> = modes.iter().map(|m| (m.width, m.height)).collect();
                 sizes.dedup();
                 let res = if d.width == 0 { "Same resolution".to_string() } else { format!("{}×{}", d.width, d.height) };
-                egui::ComboBox::from_id_salt("disp_res").selected_text(res).width(140.0).show_ui(ui, |ui| {
+                combo(ui, "disp_res", &res, 140.0, |ui| {
                     if ui.selectable_label(d.width == 0, "Same resolution").clicked() {
                         (d.width, d.height) = (0, 0);
                     }
@@ -852,7 +1001,7 @@ impl Editor {
                 rates.sort_unstable_by(|a, b| b.cmp(a));
                 rates.dedup();
                 let hz = if d.hz == 0 { "Same refresh rate".to_string() } else { format!("{} Hz", d.hz) };
-                egui::ComboBox::from_id_salt("disp_hz").selected_text(hz).width(130.0).show_ui(ui, |ui| {
+                combo(ui, "disp_hz", &hz, 130.0, |ui| {
                     ui.selectable_value(&mut d.hz, 0, "Same refresh rate");
                     for r in rates {
                         ui.selectable_value(&mut d.hz, r, format!("{r} Hz"));
@@ -864,137 +1013,155 @@ impl Editor {
     }
 
     fn actions_tab(&mut self, ui: &mut Ui) {
-        ui.add_space(4.0);
-        theme::section(ui, "Other ways to start it");
-        ui.label(theme::hint(
-            "Show up next to Play (mod managers, config tools, other versions). \"Counts as playing\" tracks time and applies Special K, ReShade and HDR.",
-        ));
-        ui.add_space(4.0);
-        let w = ui.available_width();
-        let mut remove = None;
-        for (i, a) in self.actions.iter_mut().enumerate() {
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.set_width(w - 16.0);
-                ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut a.name).hint_text("Name").desired_width(180.0));
-                    ui.add(egui::TextEdit::singleline(&mut a.path).hint_text("exe, file or URL").desired_width(w - 420.0));
-                    if ui.button("Browse…").clicked() {
-                        if let Some(p) = rfd::FileDialog::new().pick_file() {
-                            if a.name.trim().is_empty() {
-                                a.name = p.file_stem().unwrap_or_default().to_string_lossy().into();
+        theme::card(ui, "Other ways to start it", |ui| {
+            ui.label(theme::hint(
+                "Show up next to Play (mod managers, config tools, other versions). \"Counts as playing\" tracks time and applies Special K, ReShade and HDR.",
+            ));
+            ui.add_space(4.0);
+            let mut remove = None;
+            // Darker than the card, so the fields' and buttons' edges stay clear.
+            let fill = CARD().lerp_to_gamma(theme::well(), 0.45);
+            for (i, a) in self.actions.iter_mut().enumerate() {
+                theme::item().fill(fill).inner_margin(10).show(ui, |ui| {
+                    let w = ui.available_width();
+                    ui.set_width(w);
+                    ui.horizontal_wrapped(|ui| {
+                        field(ui, &mut a.name, 180.0, "Name");
+                        field(ui, &mut a.path, (w - scaled(366.0)).max(150.0), "exe, file or URL");
+                        if ui.button("Browse…").clicked() {
+                            if let Some(p) = rfd::FileDialog::new().pick_file() {
+                                if a.name.trim().is_empty() {
+                                    a.name = p.file_stem().unwrap_or_default().to_string_lossy().into();
+                                }
+                                a.path = p.display().to_string();
                             }
-                            a.path = p.display().to_string();
                         }
+                        if ui.button("Remove").clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        field(ui, &mut a.args, w.min(300.0), "Arguments");
+                        field(ui, &mut a.work_dir, w.min(280.0), "Working folder (default: its folder)");
+                        ui.checkbox(&mut a.track, "Counts as playing");
+                    });
+                });
+            }
+            if let Some(i) = remove {
+                self.actions.remove(i);
+            }
+            if ui.button("Add action").clicked() {
+                self.actions.push(PlayAction::default());
+            }
+        });
+        gap(ui);
+        theme::card(ui, "Scripts", |ui| {
+            ui.label(theme::hint(
+                "PowerShell. Before: runs and is waited for (up to 2 minutes) before the game starts. After: runs when the game exits. \
+                 $env:GAMUT_GAME_NAME, GAMUT_GAME_DIR and GAMUT_GAME_EXE are set.",
+            ));
+            for (label, s) in [("Before starting", &mut self.script_before), ("After exiting", &mut self.script_after)] {
+                ui.add_space(4.0);
+                ui.label(label);
+                field_ui(ui, |ui| {
+                    ui.add(egui::TextEdit::multiline(s).code_editor().desired_rows(5).desired_width(f32::INFINITY).hint_text("e.g. Start-Process \"C:\\Tools\\DSX.exe\""))
+                });
+            }
+        });
+    }
+
+    fn links_tab(&mut self, ui: &mut Ui, bottom: f32) {
+        theme::card(ui, "Links", |ui| {
+            ui.label(theme::hint("Shown in the details view, after Steam store, PCGamingWiki, HowLongToBeat and the other automatic ones."));
+            ui.add_space(4.0);
+            let w = ui.available_width();
+            let (mut remove, mut swap) = (None, None);
+            let n = self.links.len();
+            for (i, l) in self.links.iter_mut().enumerate() {
+                ui.horizontal_wrapped(|ui| {
+                    field(ui, &mut l.name, 180.0, "Name");
+                    field(ui, &mut l.url, (w - scaled(392.0)).max(150.0), "https://…");
+                    if ui.add_enabled(i > 0, egui::Button::new("Up")).clicked() {
+                        swap = Some(i - 1);
+                    }
+                    if ui.add_enabled(i + 1 < n, egui::Button::new("Down")).clicked() {
+                        swap = Some(i);
                     }
                     if ui.button("Remove").clicked() {
                         remove = Some(i);
                     }
                 });
-                ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut a.args).hint_text("Arguments").desired_width(300.0));
-                    ui.add(egui::TextEdit::singleline(&mut a.work_dir).hint_text("Working folder (default: its folder)").desired_width(260.0));
-                    ui.checkbox(&mut a.track, "Counts as playing");
-                });
+            }
+            if let Some(i) = swap {
+                self.links.swap(i, i + 1);
+            }
+            if let Some(i) = remove {
+                self.links.remove(i);
+            }
+            if ui.button("Add link").clicked() {
+                self.links.push(Link::default());
+            }
+        });
+        gap(ui);
+        theme::card(ui, "Notes", |ui| {
+            let size = vec2(ui.available_width(), (bottom - CARD_BOTTOM - ui.cursor().top()).max(180.0));
+            field_ui(ui, |ui| {
+                ui.add_sized(size, egui::TextEdit::multiline(&mut self.notes).hint_text("Anything you want to remember about this game"))
             });
-        }
-        if let Some(i) = remove {
-            self.actions.remove(i);
-        }
-        if ui.button("Add action").clicked() {
-            self.actions.push(PlayAction::default());
-        }
-        ui.add_space(14.0);
-        theme::section(ui, "Scripts");
-        ui.label(theme::hint(
-            "PowerShell. Before: runs and is waited for (up to 2 minutes) before the game starts. After: runs when the game exits. \
-             $env:GAMUT_GAME_NAME, GAMUT_GAME_DIR and GAMUT_GAME_EXE are set.",
-        ));
-        ui.add_space(4.0);
-        for (label, s) in [("Before starting", &mut self.script_before), ("After exiting", &mut self.script_after)] {
-            ui.label(label);
-            ui.add(egui::TextEdit::multiline(s).code_editor().desired_rows(5).desired_width(f32::INFINITY).hint_text("e.g. Start-Process \"C:\\Tools\\DSX.exe\""));
-            ui.add_space(6.0);
-        }
-    }
-
-    fn links_tab(&mut self, ui: &mut Ui, body_h: f32) {
-        ui.add_space(4.0);
-        theme::section(ui, "Links");
-        ui.label(theme::hint("Shown in the details view, after Steam store, PCGamingWiki, HowLongToBeat and the other automatic ones."));
-        ui.add_space(4.0);
-        let w = ui.available_width();
-        let (mut remove, mut swap) = (None, None);
-        let n = self.links.len();
-        for (i, l) in self.links.iter_mut().enumerate() {
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut l.name).hint_text("Name").desired_width(180.0));
-                ui.add(egui::TextEdit::singleline(&mut l.url).hint_text("https://…").desired_width(w - 400.0));
-                if ui.add_enabled(i > 0, egui::Button::new("Up")).clicked() {
-                    swap = Some(i - 1);
-                }
-                if ui.add_enabled(i + 1 < n, egui::Button::new("Down")).clicked() {
-                    swap = Some(i);
-                }
-                if ui.button("Remove").clicked() {
-                    remove = Some(i);
-                }
-            });
-        }
-        if let Some(i) = swap {
-            self.links.swap(i, i + 1);
-        }
-        if let Some(i) = remove {
-            self.links.remove(i);
-        }
-        if ui.button("Add link").clicked() {
-            self.links.push(Link::default());
-        }
-        ui.add_space(14.0);
-        theme::section(ui, "Notes");
-        let h = (body_h - (ui.cursor().top() - ui.min_rect().top()) - 12.0).max(180.0);
-        ui.add_sized(vec2(ui.available_width(), h), egui::TextEdit::multiline(&mut self.notes).hint_text("Anything you want to remember about this game"));
+        });
     }
 
     fn media(&mut self, ui: &mut Ui) -> Option<EditorOutcome> {
-        ui.add_space(4.0);
         let mut out = None;
         if self.id == 0 {
-            ui.label(theme::hint("Pick a cover file now, or search for art after saving."));
-            ui.horizontal(|ui| {
-                if ui.button("Choose cover file…").clicked() {
-                    self.cover_file = rfd::FileDialog::new().add_filter("Images", &["jpg", "jpeg", "png", "webp"]).pick_file();
-                }
-                let t = self.cover_file.as_ref().map_or("none".into(), |p| p.file_name().unwrap_or_default().to_string_lossy().to_string());
-                ui.label(RichText::new(t).color(TEXT_DIM()));
+            theme::card(ui, "Cover", |ui| {
+                ui.label(theme::hint("Pick a cover file now, or search for art after saving."));
+                ui.horizontal(|ui| {
+                    if ui.button("Choose cover file…").clicked() {
+                        self.cover_file = rfd::FileDialog::new().add_filter("Images", &["jpg", "jpeg", "png", "webp"]).pick_file();
+                    }
+                    let t = self.cover_file.as_ref().map_or("none".into(), |p| p.file_name().unwrap_or_default().to_string_lossy().to_string());
+                    ui.add(egui::Label::new(RichText::new(t).color(TEXT_DIM())).truncate());
+                });
             });
             return None;
         }
         ui.label(theme::hint("Search SteamGridDB, IGDB, VNDB and Steam, or use a file from your PC."));
-        ui.add_space(8.0);
-        if self.icon_section(ui) {
-            out = Some(EditorOutcome::PickArt(self.id, ArtKind::Icon));
-        }
-        ui.add_space(10.0);
+        ui.add_space(4.0);
         self.poll_art(ui.ctx());
-        let art = self.art.as_ref();
-        let cover_h = 300.0;
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                theme::section(ui, "Cover");
-                art_box(ui, art.and_then(|a| a.cover.as_ref()), vec2(cover_h * 2.0 / 3.0, cover_h), "No cover yet");
-                ui.add_space(6.0);
-                if ui.button("Change cover…").clicked() {
-                    out = Some(EditorOutcome::PickArt(self.id, ArtKind::Cover));
-                }
+        let cover = vec2(200.0, 300.0);
+        let (all, cover_w) = (ui.available_width(), cover.x + 30.0);
+        let wide = all - cover_w - GAP >= 360.0;
+        let layout = if wide { egui::Layout::left_to_right(egui::Align::Min) } else { egui::Layout::top_down(egui::Align::Min) };
+        ui.with_layout(layout, |ui| {
+            let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing, Vec2::splat(GAP));
+            let column = |ui: &mut Ui, w: f32, add: &mut dyn FnMut(&mut Ui)| {
+                ui.allocate_ui_with_layout(vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_width(w);
+                    ui.spacing_mut().item_spacing = spacing;
+                    add(ui);
+                });
+            };
+            column(ui, if wide { cover_w } else { all }, &mut |ui| {
+                theme::card(ui, "Cover", |ui| {
+                    art_box(ui, self.art.as_ref().and_then(|a| a.cover.as_ref()), cover, "No cover yet");
+                    if ui.button("Change cover…").clicked() {
+                        out = Some(EditorOutcome::PickArt(self.id, ArtKind::Cover));
+                    }
+                });
             });
-            ui.add_space(24.0);
-            ui.vertical(|ui| {
-                theme::section(ui, "Banner");
-                let w = (ui.available_width() - 8.0).clamp(320.0, 760.0);
-                art_box(ui, art.and_then(|a| a.hero.as_ref()), vec2(w, w * 620.0 / 1920.0), "No banner yet (the cover is used)");
-                ui.add_space(6.0);
-                if ui.button("Change banner…").clicked() {
-                    out = Some(EditorOutcome::PickArt(self.id, ArtKind::Banner));
+            column(ui, if wide { all - cover_w - GAP } else { all }, &mut |ui| {
+                theme::card(ui, "Banner", |ui| {
+                    let w = ui.available_width();
+                    let hero = self.art.as_ref().and_then(|a| a.hero.as_ref());
+                    art_box(ui, hero, vec2(w, w * 620.0 / 1920.0), "No banner yet (the cover is used)");
+                    if ui.button("Change banner…").clicked() {
+                        out = Some(EditorOutcome::PickArt(self.id, ArtKind::Banner));
+                    }
+                });
+                gap(ui);
+                if theme::card(ui, "Icon", |ui| self.icon_section(ui)) {
+                    out = Some(EditorOutcome::PickArt(self.id, ArtKind::Icon));
                 }
             });
         });
@@ -1022,11 +1189,10 @@ impl Editor {
             self.icon_tex = Some(img.map(|i| ui.ctx().load_texture("ed_icon", i, egui::TextureOptions::LINEAR)));
             self.icon_rx = None;
         }
-        theme::section(ui, "Icon");
         ui.horizontal(|ui| {
             art_box(ui, self.icon_tex.as_ref(), vec2(64.0, 64.0), "");
             ui.add_space(8.0);
-            ui.vertical(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if self.id != 0 && ui.button("Search online…").on_hover_text("SteamGridDB and Steam").clicked() {
                     self.icon_file = None;
                     pick = true;
@@ -1074,7 +1240,7 @@ impl Editor {
 /// An art preview: the image fitted into `size`, a spinner while it loads, or a placeholder.
 fn art_box(ui: &mut Ui, tex: Option<&Option<egui::TextureHandle>>, size: egui::Vec2, empty: &str) {
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(8), CARD());
+    ui.painter().rect(rect, 8.0, theme::well(), Stroke::new(1.0, theme::edge()), egui::StrokeKind::Inside);
     match tex {
         Some(Some(t)) => {
             // Fit inside the box, keeping the image's aspect ratio.
@@ -1092,20 +1258,82 @@ fn art_box(ui: &mut Ui, tex: Option<&Option<egui::TextureHandle>>, size: egui::V
     }
 }
 
-fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
-    ui.label(RichText::new(label).color(TEXT_DIM()));
-    add(ui);
-    ui.end_row();
+fn popup_size(screen: Vec2) -> Vec2 {
+    vec2((screen.x * 0.8).min(1150.0) + 36.0, (screen.y * 0.86).min(900.0) + 36.0).floor()
 }
 
-fn text(ui: &mut Ui, v: &mut String, w: f32, hint: &str) {
-    ui.add(egui::TextEdit::singleline(v).desired_width(w).hint_text(hint));
+/// Between cards.
+fn gap(ui: &mut Ui) {
+    ui.add_space(GAP - ui.spacing().item_spacing.y);
+}
+
+/// A score as it's saved (0 to 100).
+fn score(s: &str) -> Option<i64> {
+    s.trim().parse::<i64>().ok().map(|v| v.clamp(0, 100))
+}
+
+fn accent_button(ui: &mut Ui, text: &str) -> egui::Response {
+    tint::sized_button(ui, true, RichText::new(text), vec2(0.0, 28.0), ACCENT(), ACCENT_2())
+}
+
+/// A width that depends on text, at the default text size.
+fn scaled(w: f32) -> f32 {
+    w * theme::body() / 14.0
+}
+
+/// Room for a "Browse…" button next to a field.
+const BROWSE: f32 = 93.0;
+
+/// A label with its fields on the right.
+fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
+    let w = scaled(123.0);
+    ui.horizontal(|ui| {
+        let size = vec2(w, ui.spacing().interact_size.y);
+        ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.set_width(w);
+            ui.label(RichText::new(label).color(TEXT_DIM()));
+        });
+        add(ui);
+    });
+}
+
+/// Draws text fields and dropdowns in the fields' style. Not in a scope, so they still wrap to the next line.
+pub(crate) fn field_ui<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let style = ui.style().clone();
+    theme::field_style(ui);
+    let r = add(ui);
+    ui.set_style(style);
+    r
+}
+
+fn field(ui: &mut Ui, v: &mut String, w: f32, hint: &str) -> egui::Response {
+    field_ui(ui, |ui| ui.add(egui::TextEdit::singleline(v).desired_width(w).hint_text(hint)))
+}
+
+/// As wide as fits, with `room` left on its right.
+fn text(ui: &mut Ui, v: &mut String, room: f32, hint: &str) {
+    field(ui, v, (ui.available_width() - scaled(room)).max(90.0), hint);
+}
+
+/// For numbers.
+fn short(ui: &mut Ui, v: &mut String, hint: &str) {
+    field(ui, v, scaled(76.0), hint);
+}
+
+fn combo(ui: &mut Ui, id: &str, shown: &str, w: f32, add: impl FnOnce(&mut Ui)) {
+    let list = |ui: &mut Ui| {
+        // Accent on accent is hard to read.
+        ui.visuals_mut().selection.stroke.color = TEXT();
+        add(ui);
+    };
+    field_ui(ui, |ui| egui::ComboBox::from_id_salt(id).selected_text(shown).width(w).truncate().show_ui(ui, list));
 }
 
 /// Text field with a dropdown of known values that match what's typed.
-fn suggest(ui: &mut Ui, id: &str, v: &mut String, items: &[(String, usize)], w: f32, hint: &str) {
+fn suggest(ui: &mut Ui, id: &str, v: &mut String, items: &[(String, usize)], hint: &str) {
     use egui::containers::{Popup, PopupCloseBehavior, SetOpenCommand};
-    let r = ui.add(egui::TextEdit::singleline(v).desired_width(w).hint_text(hint));
+    let w = ui.available_width();
+    let r = field(ui, v, w, hint);
     let q = v.trim().to_lowercase();
     let hits: Vec<&String> = items.iter().map(|(s, _)| s).filter(|s| s.to_lowercase().contains(&q) && **s != *v).take(30).collect();
     let open = (r.gained_focus() || r.changed()).then_some(SetOpenCommand::Bool(true));
@@ -1133,34 +1361,33 @@ fn suggest(ui: &mut Ui, id: &str, v: &mut String, items: &[(String, usize)], w: 
     }
 }
 
-fn completion(ui: &mut Ui, v: &mut String, known: &[(String, usize)], w: f32) {
+fn completion(ui: &mut Ui, v: &mut String, known: &[(String, usize)]) {
     let mut all: Vec<String> = STATUSES.iter().map(|s| s.to_string()).collect();
     for (k, _) in known {
         if !all.contains(k) {
             all.push(k.clone());
         }
     }
-    egui::ComboBox::from_id_salt("ed_completion")
-        .width(w)
-        .selected_text(if v.is_empty() { "—" } else { v.as_str() })
-        .show_ui(ui, |ui| {
-            ui.selectable_value(v, String::new(), "—");
-            for s in all {
-                let label = s.clone();
-                ui.selectable_value(v, s, label);
-            }
-        });
+    let shown = if v.is_empty() { "—".to_string() } else { v.clone() };
+    combo(ui, "ed_completion", &shown, ui.available_width(), |ui| {
+        ui.selectable_value(v, String::new(), "—");
+        for s in all {
+            let label = s.clone();
+            ui.selectable_value(v, s, label);
+        }
+    });
 }
 
 /// One removable chip; long text is cut with "…" (full text on hover). True when ✕ was clicked.
-fn chip(ui: &mut Ui, text: &str, id: egui::Id) -> bool {
+fn chip(ui: &mut Ui, text: &str, id: egui::Id, on_card: bool) -> bool {
     let mut job = egui::text::LayoutJob::simple_singleline(text.into(), egui::FontId::proportional(13.0), TEXT());
     job.wrap = egui::text::TextWrapping::truncate_at_width(220.0);
     let galley = ui.painter().layout_job(job);
     let cut = galley.elided;
     let (h, x) = (24.0, 18.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(10.0 + galley.size().x + 6.0 + x + 3.0, h), egui::Sense::hover());
-    ui.painter().rect(rect, CornerRadius::same(12), CARD(), Stroke::new(1.0, CARD_HI()), egui::StrokeKind::Inside);
+    let (fill, edge) = if on_card { (tint::mix(CARD_HI(), tint::ITEM), theme::edge()) } else { (CARD(), CARD_HI()) };
+    ui.painter().rect(rect, CornerRadius::same(12), fill, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
     ui.painter().galley(egui::pos2(rect.left() + 10.0, rect.center().y - galley.size().y / 2.0), galley, TEXT());
     if cut {
         resp.on_hover_text(text);
@@ -1170,18 +1397,20 @@ fn chip(ui: &mut Ui, text: &str, id: egui::Id) -> bool {
 }
 
 /// Removable chips plus an input that adds on Enter/comma, with suggestions from the library.
-pub(crate) fn chips(ui: &mut Ui, id: &str, items: &mut Vec<String>, input: &mut String, known: &[(String, usize)], hint: &str) {
+/// `on_card` makes them stand out from a `theme::card`.
+pub(crate) fn chips(ui: &mut Ui, id: &str, items: &mut Vec<String>, input: &mut String, known: &[(String, usize)], hint: &str, on_card: bool) {
     use egui::containers::{Popup, PopupCloseBehavior, SetOpenCommand};
     let mut remove = None;
     let mut add: Option<String> = None;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
         for (i, t) in items.iter().enumerate() {
-            if chip(ui, t, ui.make_persistent_id((id, i))) {
+            if chip(ui, t, ui.make_persistent_id((id, i)), on_card) {
                 remove = Some(i);
             }
         }
-        let r = ui.add(egui::TextEdit::singleline(input).desired_width(170.0).hint_text(hint));
+        let edit = egui::TextEdit::singleline(input).desired_width(170.0).hint_text(hint);
+        let r = if on_card { field_ui(ui, |ui| ui.add(edit)) } else { ui.add(edit) };
         if input.contains(',') {
             add = Some(input.replace(',', ""));
         }
@@ -1227,5 +1456,103 @@ pub(crate) fn chips(ui: &mut Ui, id: &str, items: &mut Vec<String>, input: &mut 
             items.push(a);
         }
         input.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::Shape;
+
+    fn game(source: Source) -> Game {
+        let mut g = Game::new_custom("A game with quite a long name that has to be cut in narrow windows".into(), None);
+        (g.id, g.source) = (1, source);
+        g.completion = Some("A custom status with a very long name".into());
+        (g.user_score, g.critic_score, g.community_score) = (Some(100), Some(100), Some(100));
+        g.tags = Some((0..12).map(|i| format!("Tag number {i}")).collect::<Vec<_>>().join(", "));
+        g.links = to_json(&[Link::default(), Link::default()]);
+        g.actions = to_json(&[PlayAction::default()]);
+        g
+    }
+
+    fn entry() -> VnDetails {
+        let text = |s: &str| Some(s.repeat(8));
+        let meta = gamut_core::model::Metadata { description: text("A long description. "), developer: text("Some developer, "), ..Default::default() };
+        VnDetails { title: "A long title ".repeat(8), meta, tags: vec!["A tag".into(); 20] }
+    }
+
+    fn lookup(preview: Option<(VnDetails, Option<i64>)>) -> Option<Lookup> {
+        let results = vec![Hit::Steam(1, "A result".into())];
+        Some(Lookup { src: Src::Steam, query: "A name".into(), results, busy: false, error: None, rx: None, preview })
+    }
+
+    /// The popup's rect and everything drawn in it, once it has faded in.
+    fn draw(ed: &mut Editor, screen: Vec2) -> (Rect, Vec<egui::epaint::ClippedShape>) {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let lists = Lists { platforms: &[], tags: &[], genres: &[], completions: &[], igdb: None };
+        let mut shapes = vec![];
+        for i in 0..5 {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, screen)), time: Some(i as f64), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| _ = ed.show(ui.ctx(), &lists));
+            out.textures_delta.clear();
+            shapes = out.shapes;
+        }
+        (ctx.memory(|m| m.area_rect(egui::Id::unique("editor"))).unwrap(), shapes)
+    }
+
+    #[test]
+    fn every_tab_fits() {
+        let _colors = theme::COLORS.read();
+        for screen in [vec2(720.0, 480.0), vec2(1000.0, 700.0), vec2(1280.0, 720.0), vec2(1920.0, 1080.0)] {
+            for (tab, _) in TABS {
+                let custom = || Editor::from_game(&game(Source::Custom));
+                let mut all = vec![Editor::new_custom(), custom(), Editor::from_game(&game(Source::Steam))];
+                if tab == Tab::General {
+                    all.extend([lookup(None), lookup(Some((entry(), None)))].map(|lookup| Editor { lookup, ..custom() }));
+                    all.push(Editor { compare: Some(Compare::filled(&entry())), ..custom() });
+                }
+                for (i, mut ed) in all.into_iter().enumerate() {
+                    ed.tab = tab;
+                    // Not this PC's screens.
+                    ed.monitors = Some(Vec::new());
+                    let (rect, shapes) = draw(&mut ed, screen);
+                    let at = format!("{tab:?} in {screen:?}, editor {i}");
+                    // With its outline.
+                    assert!((rect.size() - popup_size(screen) - Vec2::splat(2.0)).length() < 0.3, "{at}: {rect:?}");
+                    assert!(Rect::from_min_size(egui::Pos2::ZERO, screen).contains_rect(rect), "{at}: {rect:?}");
+                    for c in &shapes {
+                        let s = &c.shape;
+                        let r = match s {
+                            Shape::Text(t) if !t.galley.text().trim().is_empty() => t.visual_bounding_rect(),
+                            // Not shadows or the dimmed background.
+                            Shape::Rect(r) if r.blur_width == 0.0 && r.rect.width() < screen.x => r.rect,
+                            _ => continue,
+                        };
+                        // Compare all can scroll sideways.
+                        let r = if c.clip_rect.width() < rect.width() { r.intersect(c.clip_rect) } else { r };
+                        assert!(r.left() >= rect.left() - 2.0 && r.right() <= rect.right() + 2.0, "{at}: {s:?}");
+                    }
+                    let shown = |text: &str| shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == text && rect.contains_rect(t.visual_bounding_rect())));
+                    assert!(shown("Save") && shown("Cancel"), "{at}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn header_shows_whats_typed() {
+        let _colors = theme::COLORS.read();
+        let texts = |ed: &mut Editor| -> Vec<String> {
+            let (_, shapes) = draw(ed, vec2(1280.0, 720.0));
+            shapes.iter().filter_map(|s| if let Shape::Text(t) = &s.shape { Some(t.galley.text().to_string()) } else { None }).collect()
+        };
+        let mut ed = Editor::new_custom();
+        let got = texts(&mut ed);
+        assert!(got.iter().any(|t| t == "New game") && got.iter().any(|t| t == "+") && !got.iter().any(|t| t == "Yours"));
+        (ed.name, ed.user_score) = ("half-life".into(), " 120 ".into());
+        let got = texts(&mut ed);
+        assert!(got.iter().any(|t| t == "H") && got.iter().any(|t| t == "Yours") && got.iter().any(|t| t == "100"), "as it's saved");
+        assert_eq!([score(""), score("x"), score("85"), score("-5")], [None, None, Some(85), Some(0)]);
     }
 }

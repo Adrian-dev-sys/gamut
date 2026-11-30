@@ -128,7 +128,7 @@ pub(super) fn side(ui: &mut Ui, g: &Game, hltb: Option<Times>) -> Option<String>
 }
 
 /// For scores out of 100: green from 75, yellow from 50, red below.
-fn score_color(score: i64) -> egui::Color32 {
+pub(crate) fn score_color(score: i64) -> egui::Color32 {
     match score {
         75.. => GOOD(),
         50.. => crate::achievements::GOLD,

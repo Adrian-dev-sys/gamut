@@ -1,4 +1,5 @@
 //! Metadata lookups for the editor: Steam, GOG, IGDB and VNDB searches, and the "Compare all" view.
+use crate::editor::field_ui;
 use crate::theme::{self, ACCENT, CARD_HI, TEXT, TEXT_DIM};
 use crate::util;
 use crossbeam_channel::{unbounded, Receiver};
@@ -195,6 +196,14 @@ impl Compare {
         c
     }
 
+    /// Every source with this entry, without searching.
+    #[cfg(test)]
+    pub fn filled(d: &VnDetails) -> Self {
+        let col = |src| Col { src, hits: vec![Hit::Steam(1, d.title.clone())], pick: 0, details: Some(d.clone()), busy: false, error: None, rx: None };
+        let cols = Src::ALL.map(col).into();
+        Compare { query: String::new(), name: String::new(), platform: None, year: None, cols, choice: [None; 9], touched: false }
+    }
+
     fn search_all(&mut self, ctx: &egui::Context, cfg: Option<&Config>) {
         self.choice = [None; 9];
         self.touched = false;
@@ -280,8 +289,8 @@ impl Compare {
         let ctx = ui.ctx().clone();
         let mut out = None;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Compare all").strong().size(15.0));
-            let r = ui.add(egui::TextEdit::singleline(&mut self.query).desired_width(300.0).hint_text("Game name"));
+            let w = (ui.available_width() - 200.0).clamp(90.0, 300.0);
+            let r = field_ui(ui, |ui| ui.add(egui::TextEdit::singleline(&mut self.query).desired_width(w).hint_text("Game name")));
             if ui.button("Search").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
                 self.search_all(&ctx, cfg);
             }
@@ -305,7 +314,8 @@ impl Compare {
         let col_w = ((ui.available_width() - label_w - 20.0) / self.cols.len() as f32 - 12.0).max(120.0);
         let mut refetch = None;
         let mut take_all = None;
-        egui::Grid::new("cmp_grid").num_columns(self.cols.len() + 1).spacing([12.0, 6.0]).min_col_width(label_w).show(ui, |ui| {
+        // Scrolls sideways when the sources don't fit.
+        egui::ScrollArea::horizontal().id_salt("cmp_scroll").show(ui, |ui| egui::Grid::new("cmp_grid").num_columns(self.cols.len() + 1).spacing([12.0, 6.0]).min_col_width(label_w).show(ui, |ui| {
             // Header: source, its picked entry, field count.
             ui.label("");
             for (i, c) in self.cols.iter_mut().enumerate() {
@@ -331,10 +341,12 @@ impl Compare {
                     if !c.hits.is_empty() {
                         let before = c.pick;
                         let text: String = c.hits[c.pick].label().chars().take(40).collect();
-                        egui::ComboBox::from_id_salt(("cmp_pick", i)).width(col_w - 8.0).truncate().selected_text(text).show_ui(ui, |ui| {
-                            for (j, h) in c.hits.iter().enumerate() {
-                                ui.selectable_value(&mut c.pick, j, h.label());
-                            }
+                        field_ui(ui, |ui| {
+                            egui::ComboBox::from_id_salt(("cmp_pick", i)).width(col_w - 8.0).truncate().selected_text(text).show_ui(ui, |ui| {
+                                for (j, h) in c.hits.iter().enumerate() {
+                                    ui.selectable_value(&mut c.pick, j, h.label());
+                                }
+                            });
                         });
                         if c.pick != before {
                             refetch = Some(i);
@@ -375,7 +387,7 @@ impl Compare {
                     };
                     let frame = egui::Frame::new()
                         .fill(if chosen { CARD_HI() } else { egui::Color32::TRANSPARENT })
-                        .stroke(if chosen { Stroke::new(1.5, ACCENT()) } else { Stroke::new(1.0, CARD_HI()) })
+                        .stroke(if chosen { Stroke::new(1.5, ACCENT()) } else { Stroke::new(1.0, theme::edge()) })
                         .corner_radius(CornerRadius::same(6))
                         .inner_margin(egui::Margin::same(6))
                         .show(ui, |ui| {
@@ -399,7 +411,7 @@ impl Compare {
                 }
                 ui.end_row();
             }
-        });
+        }));
         if let Some(i) = take_all {
             self.touched = true;
             for f in 0..FIELDS.len() {
@@ -415,8 +427,8 @@ impl Compare {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             let n = self.choice.iter().filter(|c| c.is_some()).count();
-            let apply = egui::Button::new(RichText::new(format!("Fill {n} fields")).color(egui::Color32::WHITE)).fill(ACCENT());
-            if ui.add_enabled(n > 0, apply).on_hover_text("Fill the form with the selected cells (nothing is saved until Save)").clicked() {
+            let text = RichText::new(format!("Fill {n} fields"));
+            if crate::tint::sized_button(ui, n > 0, text, egui::vec2(0.0, 28.0), ACCENT(), theme::ACCENT_2()).on_hover_text("Fill the form with the selected cells (nothing is saved until Save)").clicked() {
                 out = Some(CompareOut::Apply(self.picked()));
             }
             ui.label(RichText::new("Unselected fields keep what the form has.").color(TEXT_DIM()));

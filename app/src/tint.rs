@@ -1,4 +1,4 @@
-//! Cover colors and gradients for the game page. Docs: docs/themes.md.
+//! Cover colors and gradients for the game page, and the accent's for Edit game. Docs: docs/themes.md.
 use crate::theme::{self, CARD_HI};
 use egui::{pos2, Color32, Context, CornerRadius, Rect, Rgba, Shape, Stroke, TextureHandle, Ui};
 use std::cell::Cell;
@@ -21,6 +21,7 @@ pub const BAR: f32 = 0.2;
 pub const ITEM: f32 = 0.14;
 pub const EDGE: f32 = 0.35;
 pub const ROW: f32 = 0.1;
+pub const HEADER: f32 = 0.5;
 
 /// The banner's art is this much taller than the banner, so it fades out behind the header.
 pub const ART: f32 = 1.3;
@@ -35,17 +36,30 @@ const GRAIN_SIZE: usize = 256;
 thread_local! {
     /// The tint and how far it has faded in, only while the game page draws itself.
     static TINT: Cell<Option<(Color32, f32)>> = const { Cell::new(None) };
+    /// What gradients to the right end in, with `brand` only.
+    static SECOND: Cell<Option<Color32>> = const { Cell::new(None) };
 }
 
 /// Draws with surfaces tinted by `color`. `fade` goes from 0 to 1.
 pub fn scoped<R>(color: Color32, fade: f32, add: impl FnOnce() -> R) -> R {
-    struct Restore(Option<(Color32, f32)>);
+    with(color, None, fade, add)
+}
+
+/// Draws with surfaces in Gamut's own colors: accent, with gradients to accent 2.
+pub fn brand<R>(add: impl FnOnce() -> R) -> R {
+    with(theme::ACCENT(), Some(theme::ACCENT_2()), 1.0, add)
+}
+
+fn with<R>(color: Color32, second: Option<Color32>, fade: f32, add: impl FnOnce() -> R) -> R {
+    struct Restore(Option<(Color32, f32)>, Option<Color32>);
     impl Drop for Restore {
         fn drop(&mut self) {
             TINT.set(self.0);
+            SECOND.set(self.1);
         }
     }
-    let _restore = Restore(TINT.replace(Some((crate::palette::toned_down(color), fade))));
+    let tone = crate::palette::toned_down;
+    let _restore = Restore(TINT.replace(Some((tone(color), fade))), SECOND.replace(second.map(tone)));
     add()
 }
 
@@ -78,6 +92,11 @@ fn page() -> Color32 {
 /// `base` with some of the tint, for bright text; unchanged without one.
 pub fn mix(base: Color32, amount: f32) -> Color32 {
     TINT.get().map_or(base, |(c, fade)| blend(base, c, amount * fade * STRENGTH))
+}
+
+/// Where a gradient on `base` starts and ends. Without a second color, it ends in a little of the first.
+pub fn ends(base: Color32, amount: f32) -> [Color32; 2] {
+    [mix(base, amount), SECOND.get().map_or_else(|| mix(base, ITEM), |c| blend(base, c, amount))]
 }
 
 /// `mix` for surfaces with dim text and links.
@@ -234,9 +253,13 @@ fn grain(ctx: &Context) -> TextureHandle {
 
 /// A large button with a gradient. Still an egui button, so focus and the controller work as usual.
 pub fn main_button(ui: &mut Ui, enabled: bool, text: &str, from: Color32, to: Color32) -> egui::Response {
+    sized_button(ui, enabled, egui::RichText::new(text).size(17.0), egui::vec2(150.0, 38.0), from, to)
+}
+
+/// `main_button` in another size.
+pub fn sized_button(ui: &mut Ui, enabled: bool, text: egui::RichText, size: egui::Vec2, from: Color32, to: Color32) -> egui::Response {
     let bg = ui.painter().add(Shape::Noop);
-    let text = egui::RichText::new(text).size(17.0).strong().color(Color32::WHITE);
-    let button = egui::Button::new(text).fill(Color32::TRANSPARENT).min_size(egui::vec2(150.0, 38.0));
+    let button = egui::Button::new(text.strong().color(Color32::WHITE)).fill(Color32::TRANSPARENT).min_size(size);
     let r = ui.add_enabled(enabled, button);
     let radius = ui.visuals().widgets.inactive.corner_radius;
     let shape = if enabled {
@@ -383,6 +406,24 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn own_colors_go_from_accent_to_accent_2() {
+        let _colors = theme::COLORS.read();
+        let plain = scoped(ACCENT(), 1.0, || ends(CARD_HI(), STRIP));
+        brand(|| {
+            for (base, amount) in [(CARD_HI(), STRIP), (PANEL(), HEADER)] {
+                let [from, to] = ends(base, amount);
+                assert!(hsv(to)[0] > hsv(from)[0] + 0.05, "blue, then purple");
+                for bg in [from, to] {
+                    assert!(contrast(TEXT(), bg) >= 7.0 && contrast(legible(TEXT_DIM(), bg, 4.5), bg) >= 4.5, "{bg:?}");
+                }
+            }
+            assert_eq!(scoped(ACCENT(), 1.0, || ends(CARD_HI(), STRIP)), plain, "a page inside has no second color");
+        });
+        assert_eq!(scoped(ACCENT(), 1.0, || ends(CARD_HI(), STRIP)), plain, "nor one after it");
+        assert_eq!(plain[1], scoped(ACCENT(), 1.0, || mix(CARD_HI(), ITEM)));
     }
 
     #[test]

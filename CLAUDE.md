@@ -16,7 +16,7 @@ Native Windows game library (Playnite alternative). Rust workspace: `core/` (lib
 ## Test
 `cargo test`; `gamut-cli --data <tmp> scan|fetch|list|seed N` exercises core against the real Steam install.
 Debugging: the app logs to `<data>\gamut.log` (last run in `gamut.old.log`; `RUST_LOG=debug` for more). Use `log::` in code and `Toasts` (`app/src/notify.rs`) for user-facing success/error messages.
-Long checkout paths break MSVC linking (LNK1104): set `CARGO_TARGET_DIR` to a short path.
+Build only in the repo's `target`: never set `CARGO_TARGET_DIR` or make other build folders (they grew to 25 GB).
 
 ## Docs
 - `docs/playnite-import.md` – Playnite import: LiteDB reader, field mapping, emulator launch resolution, merge rules.
@@ -34,7 +34,7 @@ Long checkout paths break MSVC linking (LNK1104): set `CARGO_TARGET_DIR` to a sh
 - `docs/dlc.md` – DLC tab: owned DLC from Steam's, GOG Galaxy's, Epic's, Ubisoft Connect's, the EA App's, Xbox's and PlayStation's data.
 - `docs/collections.md` – Collections tab: hand-filled and dynamic (filter) collections, storage, tiles.
 - `docs/scanners.md` – folder scanners: finding game folders/collections, main exe guess, name cleanup, review and import.
-- `docs/game-details.md` – sorting name, user score, notes, links, extra actions, before/after scripts, install size, icon, save folder (PCGamingWiki), HowLongToBeat, Playnite extras, uninstall.
+- `docs/game-details.md` – sorting name, user score, notes, links, Edit game popup, extra actions, before/after scripts, install size, icon, save folder (PCGamingWiki), HowLongToBeat, Playnite extras, uninstall.
 - `docs/health.md` – Library health: missing exe/ROM/folder/drive, no launcher, same-platform duplicates, skip/ignore settings.
 - `docs/screenshots.md` – F12 capture for non-Steam games (HDR tone-mapping), Steam screenshot import, Screenshots tabs and viewer.
 - `docs/igdb.md` – IGDB metadata/art for non-Steam games: Twitch credentials, strict matching, pipeline, manual fill (Steam, GOG, IGDB, VNDB).

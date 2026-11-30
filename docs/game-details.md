@@ -15,8 +15,14 @@ Columns on `games` (added in `db.rs` `ADDED_COLS`): `sort_name`, `user_score`, `
 - `ui/details.rs`: the boxes, the info cards (`side`) and the column widths (`columns`): info on the left, at least 260 px wide, and the tab's content next to it. With less than 360 px left for the content, the info goes below it.
 - Everything sits on `BG` (popup and list mode), in `theme::card`s. Achievements are `theme::item`s outside a card, unlocked ones lighter; DLC are lighter boxes inside one. Inside a card, use `well()` or `CARD_HI`: `CARD` wouldn't show.
 
-## Editor tabs
-- **General**: Sorting name (grid "Name" sort and its tiebreaks use it; cleared when equal to the name), Your score.
+## Edit game popup (`editor.rs`)
+- Also Add game. Same layers as the game page, but always in Gamut's own colors (`tint::brand`), not the cover's. The header (small cover, name, completion, scores as typed) and the Save bar stay in place; only the tab scrolls.
+- Each group of fields is a `theme::card`. Draw text fields and dropdowns inside `field_ui` (`field`, `text`, `short`, `combo`). It isn't a `ui.scope`: those don't wrap, so fields would push the popup wider. Dropdowns are truncated for the same reason. Widths that depend on text go through `scaled`.
+- The header's cover is loaded by the popup itself: `small_thumbs` changes size with the page behind it.
+- `every_tab_fits` draws every tab at several window sizes; nothing may make the popup wider.
+
+### Tabs
+- **General**: the "Fill from" tools, Details, Progress & scores, Genres & tags, Description. Sorting name (grid "Name" sort and its tiebreaks use it; cleared when equal to the name), Your score.
 - **Launch**: install folder (custom games only; Steam keeps its own), size (Steam fills it from the manifest's `SizeOnDisk`; other installed games are measured in the background after each Steam scan, `workers::sizes`; "Recalculate" redoes one), save folder (Browse or "Find" on PCGamingWiki).
 - **Actions & scripts**: extra actions (name, path, args, working folder, "Counts as playing"); PowerShell before/after scripts.
 - **Links & notes**: own links (shown after the automatic ones), notes (shown above the description).

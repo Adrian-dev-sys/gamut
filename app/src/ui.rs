@@ -19,7 +19,7 @@ use std::sync::{Arc, RwLock};
 
 mod backups;
 mod collections;
-mod details;
+pub(crate) mod details;
 mod list;
 mod storage;
 mod stores;

@@ -80,7 +80,7 @@ impl HealthDialog {
             ui.collapsing("Settings", |ui| {
                 ui.label("Don't check these platforms").on_hover_text("Games you play on the console itself, for example.");
                 let before = self.settings.skip_platforms.clone();
-                crate::editor::chips(ui, "health_skip", &mut self.settings.skip_platforms, &mut self.skip_input, platforms, "add a platform");
+                crate::editor::chips(ui, "health_skip", &mut self.settings.skip_platforms, &mut self.skip_input, platforms, "add a platform", false);
                 if self.settings.skip_platforms != before {
                     out = Some(HealthOut::Save);
                 }
