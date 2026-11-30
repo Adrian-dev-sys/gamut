@@ -23,6 +23,7 @@ pub(crate) mod details;
 mod list;
 mod storage;
 mod stores;
+mod toolbar;
 mod uninstall;
 
 use gamut_core::model::Collection;
@@ -336,8 +337,8 @@ pub struct GamutApp {
     coll_cols: usize,
     coll_scroll_until: f64,
     coll_stats: Option<collections::Stats>,
-    /// Top bar widths last frame: logo + tabs, library controls, app buttons.
-    bar_w: (f32, f32, f32),
+    /// The top bar's Filters panel is open.
+    filters_open: bool,
     /// The collection whose sort was last applied, and the library sort it replaced.
     coll_seen: Option<i64>,
     sort_before: Option<Sort>,
@@ -488,7 +489,7 @@ impl GamutApp {
             coll_cols: 1,
             coll_scroll_until: 0.0,
             coll_stats: None,
-            bar_w: (620.0, 9999.0, 660.0),
+            filters_open: false,
             coll_seen: None,
             sort_before: None,
             coll_dialog: None,
@@ -820,108 +821,6 @@ impl GamutApp {
 
     // ---------- panels ----------
 
-    /// Logo, tabs and app buttons; the library controls share the row only when everything fits.
-    fn top_bar(&mut self, ui: &mut Ui) {
-        let library = self.ach_tab.is_none() && self.stats_tab.is_none() && !self.shots_tab && !self.coll_tab;
-        let full = ui.available_width();
-        let (tabs_w, controls_w, buttons_w) = self.bar_w;
-        // Narrow: the buttons fold into a menu. Not very wide: the controls get a row of their own.
-        let menu = full < tabs_w + buttons_w + 16.0;
-        let one_row = library && !menu && tabs_w + controls_w + buttons_w + 24.0 < full;
-        ui.horizontal(|ui| {
-            let left = ui.cursor().left();
-            theme::logo(ui);
-            ui.add_space(14.0);
-            let now = ui.input(|i| i.time);
-            let tab = |ui: &mut Ui, on: bool, label: &str| ui.selectable_label(on, RichText::new(label).size(15.0)).clicked();
-            if tab(ui, library && self.collection.is_none(), "Library") {
-                (self.ach_tab, self.stats_tab, self.shots_tab, self.coll_tab) = (None, None, false, false);
-                self.collection = None;
-            }
-            if tab(ui, self.coll_tab || (library && self.collection.is_some()), "Collections") {
-                (self.ach_tab, self.stats_tab, self.shots_tab, self.coll_tab) = (None, None, false, true);
-                self.collection = None;
-            }
-            if tab(ui, self.ach_tab.is_some(), "Achievements") && self.ach_tab.is_none() {
-                (self.ach_tab, self.stats_tab, self.shots_tab, self.coll_tab) = (Some(crate::ach_tab::Overview::load(&self.lib, &self.games, now)), None, false, false);
-            }
-            if tab(ui, self.stats_tab.is_some(), "Statistics") && self.stats_tab.is_none() {
-                (self.ach_tab, self.stats_tab, self.shots_tab, self.coll_tab) = (None, Some(crate::stats_tab::Stats::load(&self.lib, &self.games, now)), false, false);
-            }
-            if tab(ui, self.shots_tab, "Screenshots") {
-                (self.ach_tab, self.stats_tab, self.shots_tab, self.coll_tab) = (None, None, true, false);
-            }
-            ui.add_space(14.0);
-            self.bar_w.0 = ui.cursor().left() - left;
-            if one_row {
-                self.bar_w.1 = ui.scope(|ui| self.grid_controls(ui)).response.rect.width();
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if menu {
-                    ui.menu_button("Menu", |ui| {
-                        ui.set_min_width(180.0);
-                        self.app_buttons(ui, true);
-                    });
-                } else {
-                    self.app_buttons(ui, false);
-                    self.bar_w.2 = ui.min_rect().width();
-                }
-            });
-        });
-        if library && !one_row {
-            ui.add_space(6.0);
-            let r = ui.horizontal_wrapped(|ui| self.grid_controls(ui)).response.rect;
-            // Only an unwrapped row tells the controls' real width.
-            if r.height() < 40.0 {
-                self.bar_w.1 = r.width();
-            }
-        }
-    }
-
-    /// Add game … Big screen, in reading order (`in_menu`) or right to left for the top bar.
-    fn app_buttons(&mut self, ui: &mut Ui, in_menu: bool) {
-        let scanning = self.workers.scanning.load(Ordering::Relaxed);
-        let items: [(&str, bool, &str); 7] = [
-            ("Add game", true, ""),
-            ("Scan folders", true, "Find games in a folder and add them"),
-            ("Health", true, "Find games that can't start and likely duplicates"),
-            ("Refresh", !scanning, "Rescan Steam (and its collections) and sync the stores in Settings → Stores"),
-            ("Random game", !self.view.is_empty(), "Open a random game from the ones shown (Ctrl+R)"),
-            ("Settings", true, ""),
-            ("Big screen", true, "Full screen, controller-friendly (F11, or View on a controller)"),
-        ];
-        let order: Vec<usize> = if in_menu { (0..items.len()).collect() } else { (0..items.len()).rev().collect() };
-        for i in order {
-            let (label, enabled, tip) = items[i];
-            let mut r = ui.add_enabled(enabled, egui::Button::new(label));
-            if !tip.is_empty() {
-                r = r.on_hover_text(tip);
-            }
-            if !r.clicked() {
-                continue;
-            }
-            if in_menu {
-                ui.close();
-            }
-            let ctx = ui.ctx().clone();
-            match i {
-                0 => {
-                    self.editor = Some(Editor::new_custom());
-                    self.ed_lists = editor_facets(&self.games);
-                }
-                1 => self.scans = Some(crate::scan_ui::ScanDialog::new(self.cfg.read().unwrap().scanners.clone())),
-                2 => self.health = Some(crate::health_ui::HealthDialog::new(self.cfg.read().unwrap().health.clone(), &self.games)),
-                3 => self.workers.rescan(),
-                4 => self.random_game(&ctx),
-                5 => {
-                    self.settings = Some(self.cfg.read().unwrap().clone());
-                    self.storage.reset();
-                }
-                _ => self.toggle_big(&ctx),
-            }
-        }
-    }
-
     /// Enters or leaves big screen: full screen, larger UI, the library with a visible cursor.
     fn toggle_big(&mut self, ctx: &egui::Context) {
         match self.big.take() {
@@ -1012,6 +911,8 @@ impl GamutApp {
                     self.shots.viewer = None;
                 }
                 _ if self.any_dialog() => {}
+                Pad::Back if self.filters_open => self.filters_open = false,
+                _ if self.filters_open => {}
                 Pad::Menu => {
                     if let Some(id) = self.selected.or(self.cursor.filter(|_| self.kb_focus && grid)) {
                         self.game_menu = Some(id);
@@ -1167,80 +1068,6 @@ impl GamutApp {
             || self.confirm_coll_delete.is_some()
     }
 
-    /// Search, filters, sort and cover size for the library grid.
-    fn grid_controls(&mut self, ui: &mut Ui) {
-        let search = ui.add(
-            egui::TextEdit::singleline(&mut self.search)
-                .hint_text("Search  (Ctrl+F)")
-                .desired_width(260.0),
-        );
-        if std::mem::take(&mut self.focus_search) {
-            search.request_focus();
-        }
-        self.collection_chip(ui);
-        egui::ComboBox::from_id_salt("filter")
-            .selected_text(match self.filter {
-                Filter::All => "All games",
-                Filter::Installed => "Installed",
-                Filter::Favorites => "Favorites",
-                Filter::Steam => "Steam",
-                Filter::Custom => "Custom",
-                Filter::Hidden => "Hidden",
-            })
-            .show_ui(ui, |ui| {
-                for (f, l) in [
-                    (Filter::All, "All games"),
-                    (Filter::Installed, "Installed"),
-                    (Filter::Favorites, "Favorites"),
-                    (Filter::Steam, "Steam"),
-                    (Filter::Custom, "Custom"),
-                    (Filter::Hidden, "Hidden"),
-                ] {
-                    ui.selectable_value(&mut self.filter, f, l);
-                }
-            })
-            .response
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        if let Some(s) = facet_picker(ui, "store", "All stores", &self.store, &mut self.store_query, &self.stores) {
-            self.store = s;
-        }
-        if let Some(p) = facet_picker(ui, "platform", "All platforms", &self.platform, &mut self.platform_query, &self.platforms) {
-            self.platform = p;
-        }
-        if let Some(t) = facet_picker(ui, "tag", "All tags", &self.tag, &mut self.tag_query, &self.tags) {
-            self.tag = t;
-        }
-        if let Some(c) = facet_picker(ui, "completion", "Any status", &self.completion, &mut self.completion_query, &self.completions) {
-            self.completion = c;
-        }
-        egui::ComboBox::from_id_salt("sort")
-            .selected_text(SORT_LABELS.iter().find(|(x, _)| *x == self.sort).map_or("", |(_, l)| *l))
-            .height(400.0)
-            .show_ui(ui, |ui| {
-                for (x, l) in SORT_LABELS {
-                    ui.selectable_value(&mut self.sort, x, l);
-                }
-            })
-            .response
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let (mut w, list) = { let c = self.cfg.read().unwrap(); (c.card_width, c.list_view) };
-        if !list
-            && ui
-                .add(egui::Slider::new(&mut w, 110.0..=280.0).show_value(false))
-                .on_hover_text("Cover size")
-                .changed()
-        {
-            self.cfg.write().unwrap().card_width = w;
-        }
-        for (on, label, tip) in [(false, "Grid", "Cover grid"), (true, "List", "One row per game, sortable columns")] {
-            let b = ui.add(egui::Button::new(label).selected(list == on)).on_hover_text(tip);
-            if b.clicked() && list != on {
-                self.cfg.write().unwrap().list_view = on;
-                self.scroll_to = Some(0.0);
-            }
-        }
-    }
-
     fn status_bar(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             let visible = self.games.iter().filter(|g| !g.hidden).count();
@@ -1277,41 +1104,6 @@ impl GamutApp {
                 });
             }
         });
-    }
-
-    /// Selection bar shown while several games are selected.
-    fn bulk_bar(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
-        if self.multi.is_empty() {
-            return;
-        }
-        egui::Frame::new().fill(CARD()).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(12, 6)).show(ui, |ui| {
-            theme::raised_widgets(ui);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("{} selected", self.multi.len())).strong());
-                ui.separator();
-                for (label, op) in [
-                    ("Favorite", Bulk::Fav(true)),
-                    ("Unfavorite", Bulk::Fav(false)),
-                    ("Hide", Bulk::Hide(true)),
-                    ("Unhide", Bulk::Hide(false)),
-                    ("Refresh metadata…", Bulk::Refresh),
-                ] {
-                    if ui.button(label).clicked() {
-                        actions.push(Action::Bulk(op));
-                    }
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Clear").on_hover_text("Esc").clicked() {
-                        self.multi.clear();
-                    }
-                    if ui.button("Select all").on_hover_text("Ctrl+A").clicked() {
-                        self.select_all();
-                    }
-                    ui.label(RichText::new("Ctrl+click to add, Shift+click for a range").color(TEXT_DIM()).size(12.0));
-                });
-            });
-        });
-        ui.add_space(8.0);
     }
 
     fn select_all(&mut self) {
@@ -1468,9 +1260,7 @@ impl GamutApp {
         self.grid_page = ((ui.available_height() / (row_h + gap)).floor() as usize).max(1);
 
         if self.view.is_empty() {
-            ui.centered_and_justified(|ui| {
-                ui.label(RichText::new("No games here. Try Refresh, or + Add game.").color(TEXT_DIM()));
-            });
+            self.no_games(ui);
             return;
         }
 
@@ -3150,14 +2940,15 @@ fn badge(p: &egui::Painter, at: egui::Pos2, text: &str, fill: Color32) {
 
 /// Items of a comma-joined list column.
 /// Type-to-filter field with a suggestion list; returns the picked value ("" = all).
-fn facet_picker(ui: &mut Ui, id: &str, all: &str, current: &str, query: &mut String, items: &[(String, usize)]) -> Option<String> {
+fn facet_picker(ui: &mut Ui, id: &str, all: &str, current: &str, query: &mut String, items: &[(String, usize)], w: f32) -> Option<String> {
     use egui::containers::{Popup, PopupCloseBehavior, SetOpenCommand};
     let te_id = ui.make_persistent_id(id);
     let pid = te_id.with("popup");
     let editing = ui.memory(|m| m.has_focus(te_id)) || Popup::is_id_open(ui.ctx(), pid);
     let mut text = if editing { query.clone() } else { current.to_string() };
     let hint = if current.is_empty() { all } else { current };
-    let r = ui.add(egui::TextEdit::singleline(&mut text).id(te_id).hint_text(hint).desired_width(160.0));
+    let r = ui.add(egui::TextEdit::singleline(&mut text).id(te_id).hint_text(hint).desired_width(w));
+    toolbar::arrow(ui, r.rect);
     if r.gained_focus() {
         text.clear();
     }
@@ -3544,9 +3335,12 @@ impl eframe::App for GamutApp {
         });
         let mut actions = Vec::new();
         let grid_shown = self.ach_tab.is_none() && self.stats_tab.is_none() && !self.shots_tab && !self.coll_tab;
-        let blocked = self.popup() || self.any_dialog();
+        if !grid_shown || self.popup() || self.any_dialog() || self.big.is_some() {
+            self.filters_open = false;
+        }
+        let blocked = self.popup() || self.any_dialog() || self.filters_open;
         // Before handle_pad: a B that closes a dialog mustn't also close the details under it.
-        let blocked_by_dialog = self.any_dialog();
+        let blocked_by_dialog = self.any_dialog() || self.filters_open;
         if ctx.input(|i| i.key_pressed(Key::F11)) {
             self.toggle_big(&ctx);
         }

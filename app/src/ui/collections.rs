@@ -163,34 +163,20 @@ impl GamutApp {
         self.coll_stats = Some(stats);
     }
 
-    /// Library controls: the open collection (with a way out), or saving the current filters as one.
-    pub(super) fn collection_chip(&mut self, ui: &mut Ui) {
-        if let Some(c) = self.collection.and_then(|id| self.collections.iter().find(|c| c.id == id)) {
-            let name = c.name.clone();
-            egui::Frame::new().fill(ACCENT().gamma_multiply(0.25)).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::symmetric(8, 2)).show(ui, |ui| {
-                ui.label(RichText::new(name).strong().color(Color32::WHITE));
-                if theme::x_button(ui, 20.0).on_hover_text("Back to all games").clicked() {
-                    self.collection = None;
-                    self.scroll_to = Some(0.0);
-                }
-            });
-            return;
-        }
-        let filtered = self.filter != Filter::All || !self.store.is_empty() || !self.platform.is_empty() || !self.tag.is_empty() || !self.completion.is_empty();
-        if filtered && self.filter != Filter::Hidden && ui.button("Save as collection").on_hover_text("A collection that always shows the games matching these filters").clicked() {
-            let rule = Rule {
-                filter: key_of(&FILTERS, self.filter).into(),
-                store: self.store.clone(),
-                platform: self.platform.clone(),
-                tags: if self.tag.is_empty() { Vec::new() } else { vec![self.tag.clone()] },
-                completion: self.completion.clone(),
-                ..Default::default()
-            };
-            let mut d = CollDialog::new(Vec::new(), Some(rule));
-            d.dynamic = true;
-            d.name = [&self.tag, &self.store, &self.platform, &self.completion].into_iter().find(|s| !s.is_empty()).cloned().unwrap_or_default();
-            self.coll_dialog = Some(d);
-        }
+    /// Opens the new collection dialog with the library's current filters.
+    pub(super) fn save_filters(&mut self) {
+        let rule = Rule {
+            filter: key_of(&FILTERS, self.filter).into(),
+            store: self.store.clone(),
+            platform: self.platform.clone(),
+            tags: if self.tag.is_empty() { Vec::new() } else { vec![self.tag.clone()] },
+            completion: self.completion.clone(),
+            ..Default::default()
+        };
+        let mut d = CollDialog::new(Vec::new(), Some(rule));
+        d.dynamic = true;
+        d.name = [&self.tag, &self.store, &self.platform, &self.completion].into_iter().find(|s| !s.is_empty()).cloned().unwrap_or_default();
+        self.coll_dialog = Some(d);
     }
 
     /// A collection with its own sort switches to it while open; leaving restores the library's.
@@ -368,14 +354,14 @@ impl GamutApp {
                     let [sq, pq, tq, cq] = &mut d.queries;
                     ui.label(RichText::new("Store").color(TEXT_DIM()));
                     ui.horizontal(|ui| {
-                        if let Some(s) = facet_picker(ui, "coll_store", "All stores", &d.rule.store, sq, &self.stores) {
+                        if let Some(s) = facet_picker(ui, "coll_store", "All stores", &d.rule.store, sq, &self.stores, 160.0) {
                             d.rule.store = s;
                         }
                     });
                     ui.end_row();
                     ui.label(RichText::new("Platform").color(TEXT_DIM()));
                     ui.horizontal(|ui| {
-                        if let Some(p) = facet_picker(ui, "coll_platform", "All platforms", &d.rule.platform, pq, &self.platforms) {
+                        if let Some(p) = facet_picker(ui, "coll_platform", "All platforms", &d.rule.platform, pq, &self.platforms, 160.0) {
                             d.rule.platform = p;
                         }
                     });
@@ -398,7 +384,7 @@ impl GamutApp {
                                 d.rule.tags.remove(i);
                             }
                             let hint = if d.rule.tags.is_empty() { "Any tag (add one…)" } else { "Add a tag…" };
-                            if let Some(t) = facet_picker(ui, "coll_tag", hint, "", tq, &self.tags).filter(|t| !t.is_empty()) {
+                            if let Some(t) = facet_picker(ui, "coll_tag", hint, "", tq, &self.tags, 160.0).filter(|t| !t.is_empty()) {
                                 if !d.rule.tags.contains(&t) {
                                     d.rule.tags.push(t);
                                 }
@@ -414,7 +400,7 @@ impl GamutApp {
                     ui.end_row();
                     ui.label(RichText::new("Status").color(TEXT_DIM()));
                     ui.horizontal(|ui| {
-                        if let Some(c) = facet_picker(ui, "coll_status", "Any status", &d.rule.completion, cq, &self.completions) {
+                        if let Some(c) = facet_picker(ui, "coll_status", "Any status", &d.rule.completion, cq, &self.completions, 160.0) {
                             d.rule.completion = c;
                         }
                     });

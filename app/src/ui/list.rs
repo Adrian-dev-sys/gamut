@@ -123,9 +123,7 @@ impl GamutApp {
         ui.painter().hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0, CARD_HI()));
 
         if self.view.is_empty() {
-            ui.centered_and_justified(|ui| {
-                ui.label(RichText::new("No games here. Try Refresh, or + Add game.").color(TEXT_DIM()));
-            });
+            self.no_games(ui);
             return;
         }
         // Moving between the full width and the side panel starts a new scroll area: keep the open game in view.

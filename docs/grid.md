@@ -1,5 +1,17 @@
 # Library grid
 
+## Top bar (`app/src/ui/toolbar.rs`)
+- One row: tabs, search, the open collection (if any), Filters, sort, cover size, Grid/List, game count, then the app buttons
+  (Scan folders, Health and Refresh are under Tools). `fit` folds it step by step from measured widths: shorter search, no count,
+  app buttons in Menu, size and Grid/List in View, and last the controls in a row of their own. Search always stays visible.
+- Filters panel (`filters`, `panel`): quick filters, store, platform, tag, status, Clear filters, Save as collection. The button is lit
+  and shows how many are on (tooltip lists them); its X clears those only, not the search or the open collection.
+- egui's memory holds one open popup, so the panel keeps its own state (`filters_open`) and closes itself; the `facet_picker` lists
+  inside use the memory. Esc or a click elsewhere closes an open list first. While it's open, grid keys and the controller are off (B closes it).
+- `bar` takes borrowed state (`Controls`) and returns `Ask`s, so tests draw and click it without the app.
+- No games to show: `no_games` says why and offers to clear the search/filters.
+
+## Sorting, cursor and selection
 - Sort: names use `util::nat_key` (digit runs compare as numbers, case-insensitive) for the Name sort and
   every name tie-break.
 - Cursor (`GamutApp::cursor`, drawn white only while `kb_focus`): arrows, Home/End, PageUp/PageDown move it

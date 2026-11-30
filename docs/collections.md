@@ -7,7 +7,7 @@ Steam-style groups of games, shown as tiles on the **Collections** tab (between 
   Bulk menu also has *Remove from <name>* while that collection is open.
 - **Dynamic** (lightning badge): a saved filter set (All/Installed/Favorites/Steam/Custom + platform, tags, status).
   Several tags match with OR (any) or AND (all); the first version's single `tag` is read as one more tag.
-  Create from the "+" tile, or *Save as collection* in the library controls while filters are active.
+  Create from the "+" tile, or *Save as collection* in the library's Filters panel.
 - **Favorites** is built in (id -1, not stored) and can't be renamed or deleted.
 
 ## Storage
