@@ -197,7 +197,9 @@ fn bar(ui: &mut Ui, tab: Option<usize>, mut controls: Option<Controls>, scanning
                 }
                 if r.clicked() {
                     asks.push(Ask::App(i));
-                    ui.close();
+                    if f.menu || TOOLS.contains(&i) {
+                        ui.close();
+                    }
                 }
             };
             if f.menu {
