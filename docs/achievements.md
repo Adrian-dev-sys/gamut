@@ -64,7 +64,7 @@ Locked icons are drawn in greyscale, also the stores' own locked ones: `gray+<ur
 - Percentages are rounded down, so only perfect games show 100%; started ones show at least 1%.
 - Unlocks at an unknown time (1) don't count as recent. Rarity counts only achievements with a `percent` (Xbox and the EA App have none); 0 shows as "under 0.1%".
 - A game whose achievements have points counts as RetroAchievements; others go by `health::store`, or "Other".
-- Tiles, cards, charts and rankings are shared with `stats_tab.rs`; `tint::brand` gives it Edit game's plain titles with a thin line.
+- Tiles, cards, charts and rankings are shared with `stats_tab.rs`, and both have the same plain look without a tint (see themes.md).
 
 ## Details page and Settings
 - The game page has About / Achievements tabs (the choice sticks while browsing games); the header tile shows the count.

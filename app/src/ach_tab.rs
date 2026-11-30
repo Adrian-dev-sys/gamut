@@ -345,7 +345,7 @@ pub fn show(ui: &mut Ui, ov: &mut Overview, thumbs: &mut ThumbCache, busy: bool)
         area = area.vertical_scroll_offset(0.0);
     }
     let out = area.show(ui, |ui| {
-        page(ui, |ui| tint::brand(|| body(ui, ov, &mut view, thumbs, busy, &mut open)));
+        page(ui, |ui| body(ui, ov, &mut view, thumbs, busy, &mut open));
     });
     ov.to_top = theme::to_top_button(ui, out.inner_rect, out.state.clamped_offset().y);
     if ov.to_top {
@@ -552,8 +552,7 @@ fn grid(ui: &mut Ui, ov: &Overview, list: &[usize], sort: Sort, thumbs: &mut Thu
 /// A raised box that can be clicked; its outline shows the mouse and the keyboard.
 fn raised(ui: &Ui, rect: Rect, resp: &egui::Response) -> Color32 {
     let hot = resp.hovered() || resp.has_focus();
-    let fill = tint::mix(CARD(), tint::ITEM);
-    let fill = if hot { fill.lerp_to_gamma(TEXT_DIM(), 0.1) } else { fill };
+    let fill = if hot { CARD().lerp_to_gamma(TEXT_DIM(), 0.1) } else { CARD() };
     let line = if hot { Stroke::new(1.5, ACCENT()) } else { Stroke::new(1.0, theme::edge()) };
     ui.painter().rect(rect, 8.0, fill, line, egui::StrokeKind::Inside);
     fill
@@ -840,14 +839,11 @@ mod tests {
     #[test]
     fn numbers_and_bars_stand_out() {
         let _colors = theme::COLORS.read();
-        tint::brand(|| {
-            let bg = tint::mix(CARD(), tint::ITEM);
-            for bg in [bg, bg.lerp_to_gamma(TEXT_DIM(), 0.1)] {
-                assert!(tint::contrast(TEXT(), bg) >= 7.0);
-                assert!([TEXT_DIM(), GOLD].into_iter().all(|c| tint::contrast(tint::ink(c, bg), bg) >= 4.5));
-            }
-            assert!([ACCENT(), GOLD].into_iter().all(|c| tint::contrast(c, theme::well()) >= 3.0));
-            assert!(TROPHIES.into_iter().all(|t| tint::contrast(tint::ink(trophy_color(t), CARD()), CARD()) >= 3.0));
-        });
+        for bg in [CARD(), CARD().lerp_to_gamma(TEXT_DIM(), 0.1)] {
+            assert!(tint::contrast(TEXT(), bg) >= 7.0);
+            assert!([TEXT_DIM(), GOLD].into_iter().all(|c| tint::contrast(tint::ink(c, bg), bg) >= 4.5));
+        }
+        assert!([ACCENT(), GOLD].into_iter().all(|c| tint::contrast(c, theme::well()) >= 3.0));
+        assert!(TROPHIES.into_iter().all(|t| tint::contrast(tint::ink(trophy_color(t), CARD()), CARD()) >= 3.0));
     }
 }

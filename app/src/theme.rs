@@ -397,20 +397,18 @@ fn paint_tile(ui: &mut egui::Ui, label: &str, value: &str, dot: Option<Color32>,
 pub fn card<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let frame = egui::Frame::new().fill(CARD()).stroke(Stroke::new(1.0, edge())).corner_radius(10).shadow(card_shadow());
     let pad = if ui.available_width() < 340.0 { 14 } else { 18 };
-    // The gradients go under the text once their sizes are known.
+    // The title's background and the gradient go under the text once their sizes are known.
     let mut under = None;
     let content = |ui: &mut egui::Ui| {
-        under = tint::active().then(|| [(); 2].map(|_| ui.painter().add(egui::Shape::Noop)));
+        under = tint::active().then(|| ui.painter().add(egui::Shape::Noop));
+        let title_bg = ui.painter().add(egui::Shape::Noop);
         let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing, egui::Vec2::ZERO);
         let top = CornerRadius { nw: 9, ne: 9, sw: 0, se: 0 };
-        let fill = if under.is_some() { Color32::TRANSPARENT } else { CARD_HI() };
-        let strip = egui::Frame::new().fill(fill).corner_radius(top).inner_margin(Margin::symmetric(pad, 10)).show(ui, |ui| {
+        let strip = egui::Frame::new().inner_margin(Margin::symmetric(pad, 10)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(RichText::new(title).font(bold(body() + 3.0)).color(TEXT()));
         });
-        if let Some([_, idx]) = under {
-            ui.painter().set(idx, tint::strip(ui.ctx(), strip.response.rect, top));
-        }
+        ui.painter().set(title_bg, tint::strip(ui.ctx(), strip.response.rect, top));
         let inner = egui::Frame::new().inner_margin(Margin::symmetric(pad, 14)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing = spacing;
@@ -420,7 +418,7 @@ pub fn card<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -
         inner.inner
     };
     let shown = frame.show(ui, content);
-    if let Some([idx, _]) = under {
+    if let Some(idx) = under {
         let rect = shown.response.rect.shrink(1.0);
         ui.painter().set(idx, tint::fade(ui.ctx(), rect, 9, tint::mix_dim(CARD(), tint::CARD_TOP), true));
     }

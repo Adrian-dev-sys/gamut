@@ -40,7 +40,7 @@ Hidden games don't count.
   Achievements tab shows.
 
 ## Look
-- `theme::card` (title strip, edge, shadow), raised tiles (`CARD_HI`), sunken tracks and empty cells (`theme::well`). Text follows
+- `theme::card` (title strip with a thin line, edge, shadow), raised tiles (`CARD_HI`), sunken tracks and empty cells (`theme::well`). Text follows
   the theme's body size. Two cards side by side get the same height (measured in the last frame); narrow windows stack them.
 - One hue (accent). Heatmap steps split the non-zero values into four groups, so one huge day doesn't hide the rest.
   Every bar and cell has a tooltip; rows and covers of games open them.

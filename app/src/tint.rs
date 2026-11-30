@@ -22,7 +22,7 @@ pub const ITEM: f32 = 0.14;
 pub const EDGE: f32 = 0.35;
 pub const ROW: f32 = 0.1;
 pub const HEADER: f32 = 0.35;
-/// With `brand`, card titles get a line this high, with this much of the card's color in it.
+/// Outside game pages, card titles get a line this high, with this much of the card's color in it.
 const LINE: f32 = 2.0;
 const LINE_SOFT: f32 = 0.2;
 
@@ -173,10 +173,10 @@ pub fn fade(ctx: &Context, rect: Rect, radius: impl Into<CornerRadius>, color: C
     egui::epaint::RectShape::filled(rect, radius, color).with_texture(ramp(ctx, down).id(), uv).into()
 }
 
-/// The background of a card's title. With `brand` it's plain, with a thin line below it that goes from accent
-/// to accent 2: a gradient behind every title was too much.
+/// The background of a card's title. Outside game pages it's plain, with a thin line below it that goes from
+/// accent to accent 2: a gradient behind every title was too much.
 pub fn strip(ctx: &Context, rect: Rect, radius: CornerRadius) -> Shape {
-    if SECOND.get().is_none() {
+    if active() && SECOND.get().is_none() {
         let [from, to] = ends(CARD_HI(), STRIP);
         return Shape::Vec(vec![Shape::rect_filled(rect, radius, to), fade(ctx, rect, radius, from, false)]);
     }
@@ -455,12 +455,14 @@ mod tests {
         let page = scoped(ACCENT(), 1.0, parts);
         assert_eq!(fill(&page[0]), Some((scoped(ACCENT(), 1.0, || mix(CARD_HI(), ITEM)), false)));
         assert!(fill(&page[1]).is_some_and(|f| f.1), "game pages keep their gradient");
-        let own = brand(parts);
-        assert_eq!(fill(&own[0]), Some((CARD_HI(), false)));
-        let Shape::Mesh(line) = &own[1] else { panic!("no line") };
-        assert_eq!(line.calc_bounds(), rect.with_min_y(38.0));
-        assert!(hsv(line.vertices[1].color)[0] > hsv(line.vertices[0].color)[0] + 0.05, "blue, then purple");
-        assert!(line.vertices.iter().all(|v| contrast(v.color, CARD_HI()) >= 3.0));
+        // Edit game, and pages without a tint.
+        for own in [brand(parts), parts()] {
+            assert_eq!(fill(&own[0]), Some((CARD_HI(), false)));
+            let Shape::Mesh(line) = &own[1] else { panic!("no line") };
+            assert_eq!(line.calc_bounds(), rect.with_min_y(38.0));
+            assert!(hsv(line.vertices[1].color)[0] > hsv(line.vertices[0].color)[0] + 0.05, "blue, then purple");
+            assert!(line.vertices.iter().all(|v| contrast(v.color, CARD_HI()) >= 3.0));
+        }
     }
 
     #[test]
