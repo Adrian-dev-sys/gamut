@@ -244,6 +244,8 @@ fn shots_by_day(ui: &mut Ui, v: &mut ShotsView, list: &[usize]) {
     }
 }
 
+/// The all-games tab's widest, centered: wider cards would be mostly empty with only a few shots.
+const MAX_W: f32 = 1800.0;
 /// A game's cover in its card's title.
 const COVER: egui::Vec2 = vec2(40.0, 60.0);
 /// Space inside a game's card, between cards, and between shots.
@@ -257,8 +259,21 @@ fn head(ui: &Ui) -> (f32, [f32; 2]) {
     (COVER.y.max(lines[0] + lines[1] + 4.0) + 16.0, lines)
 }
 
+/// The width of the centered column, and the space on its left.
+fn column(full: f32) -> (f32, f32) {
+    let w = full.min(MAX_W);
+    (w, ((full - w) / 2.0).floor())
+}
+
+/// Draws in the centered column.
+fn centered(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    let (w, left) = column(ui.available_width());
+    let area = ui.available_rect_before_wrap();
+    let area = Rect::from_min_size(area.min + vec2(left, 0.0), vec2(w, area.height()));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(area), add);
+}
+
 fn filters(ui: &mut Ui, f: &mut Filter, platforms: &[&str]) {
-    theme::raised_widgets(ui);
     theme::toolbar(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 8.0;
         editor::field_ui(ui, |ui| ui.add(egui::TextEdit::singleline(&mut f.search).hint_text("Search games").desired_width(200.0)));
@@ -309,7 +324,8 @@ fn platforms<'a>(v: &ShotsView, games: &'a [Game]) -> Vec<&'a str> {
 pub fn overview(ui: &mut Ui, v: &mut ShotsView, games: &[Game], thumbs: &mut ThumbCache) -> Option<Ask> {
     thumbs.set_width((COVER.x * ui.ctx().pixels_per_point()).round() as u32);
     let platforms = platforms(v, games);
-    filters(ui, &mut v.filter, &platforms);
+    theme::raised_widgets(ui);
+    centered(ui, |ui| filters(ui, &mut v.filter, &platforms));
     let f = v.filter.clone();
     let since = if f.days > 0 { gamut_core::now() - f.days * 86_400 } else { i64::MIN };
     let words: Vec<String> = f.search.to_lowercase().split_whitespace().map(String::from).collect();
@@ -359,12 +375,17 @@ pub fn overview(ui: &mut Ui, v: &mut ShotsView, games: &[Game], thumbs: &mut Thu
         return None;
     }
     let many = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
-    ui.horizontal_wrapped(|ui| {
-        ui.label(format!("{} in {}", many(n, "screenshot"), many(order.len(), "game")));
-        ui.label(RichText::new(KEYS).color(TEXT_DIM()));
+    centered(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!("{} in {}", many(n, "screenshot"), many(order.len(), "game")));
+            ui.label(RichText::new(KEYS).color(TEXT_DIM()));
+        });
     });
     ui.add_space(2.0);
-    let width = ui.available_width() - 16.0;
+    // The scroll area keeps the full width, so the sides scroll too.
+    let (width, left) = column(ui.available_width());
+    // Without room on the sides, the scrollbar needs some.
+    let (width, left) = if left >= 16.0 { (width, left) } else { (width - 16.0, left + 4.0) };
     let inner = width - PAD * 2.0;
     let cols = ((inner + BETWEEN) / (260.0 + BETWEEN)).floor().max(1.0) as usize;
     let shot_w = (inner - BETWEEN * (cols - 1) as f32) / cols as f32;
@@ -379,7 +400,7 @@ pub fn overview(ui: &mut Ui, v: &mut ShotsView, games: &[Game], thumbs: &mut Thu
     }
     let out = area.show_viewport(ui, |ui, view| {
         ui.set_height(total);
-        let origin = ui.min_rect().min + vec2(4.0, 2.0);
+        let origin = ui.min_rect().min + vec2(left, 2.0);
         let mut top = 0.0;
         for (&id, &h) in order.iter().zip(&heights) {
             let y = top;
@@ -611,7 +632,7 @@ mod tests {
         let _colors = theme::COLORS.read();
         let dir = std::env::temp_dir().join(format!("gamut-shots-ui-{}", std::process::id()));
         let counts = [1, 2, 13, 1, 1];
-        for w in [360.0, 700.0, 1280.0, 3440.0] {
+        for (w, per_row) in [(360.0, 1), (700.0, 2), (1280.0, 4), (1800.0, 6), (3440.0, 6)] {
             let ctx = egui::Context::default();
             let (mut v, games) = view(&counts);
             let mut thumbs = ThumbCache::new(&ctx, gamut_core::Paths::at(dir.clone()).unwrap(), 0);
@@ -642,6 +663,14 @@ mod tests {
                 }
             }
             assert_eq!((cards.len(), shots.len(), titles.len()), (5, 18, 5), "at {w}");
+            for c in &cards {
+                // Centered, or next to the scrollbar.
+                let (left, width) = if w > MAX_W { ((w - MAX_W) / 2.0, MAX_W) } else { (4.0, w - 16.0) };
+                assert_eq!((c.left(), c.width()), (left, width), "at {w}");
+            }
+            let big = cards.iter().max_by(|a, b| a.height().total_cmp(&b.height())).unwrap();
+            let top = shots.iter().filter(|s| big.contains_rect(**s)).map(|s| s.top()).fold(f32::MAX, f32::min);
+            assert_eq!(shots.iter().filter(|s| s.top() == top).count(), per_row, "at {w}");
             for (i, a) in cards.iter().enumerate() {
                 assert!(cards[i + 1..].iter().all(|b| !a.y_range().intersects(b.y_range())), "cards side by side at {w}");
             }
