@@ -1809,7 +1809,7 @@ impl GamutApp {
                             .on_hover_cursor(egui::CursorIcon::PointingHand);
                     });
                     ui.add_space(14.0);
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         let status = match (g.source, g.installed) {
                             (Source::Steam, true) => "Installed",
                             (Source::Steam, false) => "Not installed",
@@ -1820,9 +1820,16 @@ impl GamutApp {
                         stat(ui, "LAST PLAYED", &util::date(g.last_played));
                         stat(ui, "TIME PLAYED", &util::playtime(g.playtime_min));
                         stat(ui, "ADDED", &if g.added > 0 { util::date(g.added) } else { "Unknown".into() });
-                        stat(ui, "STATUS", status);
-                        if let Some(c) = &g.completion {
-                            stat(ui, "COMPLETION", c);
+                        stat_dot(ui, "STATUS", status, Some(if is_running || g.installed { GOOD() } else { TEXT_DIM() }));
+                        let completion = g.completion.as_deref().map(str::trim).filter(|c| !c.is_empty()).unwrap_or("Not set");
+                        stat_dot(ui, "COMPLETION", completion, Some(theme::completion_color(completion)));
+                        if g.source == Source::Steam || g.exe.is_some() {
+                            let (value, color, tip) = if g.auto_hdr {
+                                ("Yes", GOOD(), "Gamut turns Windows HDR on when it starts this game, and back off afterwards if it was off.")
+                            } else {
+                                ("No", TEXT_DIM(), "Gamut leaves Windows HDR as it is. The game may still support HDR.")
+                            };
+                            stat_dot(ui, "HDR ON LAUNCH", value, Some(color)).on_hover_text(format!("{tip}\nChange it in Edit → Launch."));
                         }
                         stat(ui, "PLAY COUNT", &g.play_count.to_string());
                         if let Some(t) = self.ach.as_ref().filter(|a| steam_ach && a.id == id).and_then(crate::achievements::tile) {
@@ -3190,18 +3197,28 @@ fn paint_vgradient(p: &egui::Painter, r: Rect, top: Color32, bottom: Color32) {
 
 /// Caption over a value, used for stat tiles.
 fn stat(ui: &mut Ui, label: &str, value: &str) {
-    egui::Frame::new()
-        .fill(CARD())
-        .stroke(Stroke::new(1.0, theme::BORDER()))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(egui::Margin::symmetric(14, 8))
-        .show(ui, |ui| {
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 3.0;
-                ui.label(theme::caption(label));
-                ui.label(RichText::new(value).size(15.0).strong());
-            });
-        });
+    stat_dot(ui, label, value, None);
+}
+
+/// `stat` with a colored dot before the value. Painted at its exact size, so a row of them can wrap.
+fn stat_dot(ui: &mut Ui, label: &str, value: &str, dot: Option<Color32>) -> egui::Response {
+    const PAD: egui::Vec2 = vec2(14.0, 8.0);
+    let galley = |t: RichText| egui::WidgetText::from(t).into_galley(ui, Some(egui::TextWrapMode::Truncate), 260.0, egui::TextStyle::Body);
+    let (top, text) = (galley(theme::caption(label)), galley(RichText::new(value).size(15.0).color(theme::TEXT())));
+    let indent = if dot.is_some() { 15.0 } else { 0.0 };
+    let size = vec2(top.size().x.max(text.size().x + indent), top.size().y + 3.0 + text.size().y) + PAD * 2.0;
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{label}: {value}")));
+    let p = ui.painter();
+    p.rect(rect, 8.0, CARD(), Stroke::new(1.0, theme::BORDER()), egui::StrokeKind::Inside);
+    let at = rect.min + PAD;
+    let below = at + vec2(indent, top.size().y + 3.0);
+    if let Some(c) = dot {
+        p.circle_filled(pos2(at.x + 4.5, below.y + text.size().y / 2.0), 4.5, c);
+    }
+    p.galley(at, top, TEXT_DIM());
+    p.galley(below, text, theme::TEXT());
+    resp
 }
 
 /// A titled group in the details column.
@@ -4052,6 +4069,24 @@ fn is_heading(l: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stat_boxes_wrap() {
+        let ctx = egui::Context::default();
+        let mut rects = Vec::new();
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 400.0))), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            rects.clear();
+            ui.horizontal_wrapped(|ui| {
+                for (label, value) in [("STATUS", "Installed"), ("COMPLETION", "Not Played"), ("HDR ON LAUNCH", "Yes"), ("PLAY COUNT", "10")] {
+                    rects.push(super::stat_dot(ui, label, value, Some(super::theme::completion_color(value))).rect);
+                }
+            });
+        });
+        out.textures_delta.clear();
+        assert!(rects.iter().all(|r| r.right() <= 400.0), "{rects:?}");
+        assert!(rects[3].top() >= rects[0].bottom(), "{rects:?}");
+    }
+
     #[test]
     fn shine_sweeps_over_the_cover() {
         let img = super::shine_image();

@@ -279,6 +279,17 @@ pub fn body() -> f32 {
     f32::from_bits(BODY.load(Ordering::Relaxed))
 }
 
+/// A completion status' color, for a dot next to its name. Unplayed and unknown ones are gray.
+pub fn completion_color(status: &str) -> Color32 {
+    match status.trim().to_lowercase().as_str() {
+        "beaten" | "completed" => GOOD(),
+        "playing" | "played" => ACCENT(),
+        "on hold" | "plan to play" => ACCENT_2(),
+        "abandoned" => DANGER(),
+        _ => TEXT_DIM(),
+    }
+}
+
 /// Edge of raised boxes: clearer than BORDER, which nearly disappears on cards.
 pub fn edge() -> Color32 {
     BORDER().lerp_to_gamma(TEXT_DIM(), 0.3)

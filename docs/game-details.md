@@ -2,6 +2,10 @@
 
 Columns on `games` (added in `db.rs` `ADDED_COLS`): `sort_name`, `user_score`, `notes`, `links` (JSON `[Link]`), `actions` (JSON `[PlayAction]`), `script_before`, `script_after`, `install_size` (bytes), `save_dir`, `display` (JSON `display::DisplayMode`). Icons are files at `Paths::icon(id)` (`icons/<id>.img`), no column.
 
+## Boxes under Play
+- `stat`/`stat_dot` in `ui.rs` are painted at their exact size, so the row wraps. A dot colors Status, Completion (`theme::completion_color`; always shown, "Not set" without a status) and HDR.
+- "HDR on launch" is `auto_hdr`, shown for games that can be started here. "No" means Gamut leaves Windows HDR alone, not that the game has no HDR.
+
 ## Editor tabs
 - **General**: Sorting name (grid "Name" sort and its tiebreaks use it; cleared when equal to the name), Your score.
 - **Launch**: install folder (custom games only; Steam keeps its own), size (Steam fills it from the manifest's `SizeOnDisk`; other installed games are measured in the background after each Steam scan, `workers::sizes`; "Recalculate" redoes one), save folder (Browse or "Find" on PCGamingWiki).
