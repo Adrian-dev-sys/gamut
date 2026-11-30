@@ -163,7 +163,7 @@ mod dxgi {
             let formats: &[DXGI_FORMAT] = if hdr_on { &[DXGI_FORMAT_R16G16B16A16_FLOAT] } else { &[DXGI_FORMAT_B8G8R8A8_UNORM] };
             let out5: IDXGIOutput5 = output.cast()?;
             let dup = out5.DuplicateOutput1(&device, 0, formats)?;
-            // The first frame can be black (only the pointer changed, say): then try newer ones for a moment.
+            // A frame was once all black (cause unknown), so newer ones are tried for a moment.
             // A screen that stays black is saved as it is.
             let mut first: Option<(ID3D11Texture2D, D3D11_TEXTURE2D_DESC, std::time::Instant)> = None;
             let mut frames = Vec::new();
