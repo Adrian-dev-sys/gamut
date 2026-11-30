@@ -8,6 +8,12 @@ const COLORS: usize = 8;
 /// How much colorful areas count extra. 0 = only size matters, so most covers would be grey or black.
 const COLORFUL: f32 = 12.0;
 
+/// Lightness from which page colors are darkened, and how much of the lightness above it they keep.
+const BRIGHT: f32 = 0.35;
+const KEEP: f32 = 0.55;
+/// The lightest a page can be, so a white title is still readable (3:1). Only the brightest covers reach it.
+const LIGHTEST: f32 = 0.64;
+
 /// Perceptual color (OKLab): lightness from 0 to 1, then green–red and blue–yellow.
 pub type Lab = [f32; 3];
 
@@ -55,11 +61,17 @@ pub fn main(img: &ColorImage) -> Color32 {
     best.map_or(Color32::BLACK, |(c, _)| rgb(*c))
 }
 
-/// The same color, darkened until its luminance is at most `max`.
-pub fn darkened(color: Color32, max: f32) -> Color32 {
+/// The page's version of a color: the brighter, the more it's darkened. The hue stays, and dark colors don't change.
+pub fn toned_down(color: Color32) -> Color32 {
     let [l, a, b] = lab(color);
-    let dark = |k: f32| rgb([l * k, a * k, b * k]);
-    (0..=100).map(|i| dark(1.0 - i as f32 / 100.0)).find(|c| crate::tint::luminance(*c) <= max).unwrap_or(Color32::BLACK)
+    if l <= BRIGHT {
+        return color;
+    }
+    let dark = (BRIGHT + (l - BRIGHT) * KEEP).min(LIGHTEST);
+    // Keeps more of the saturation than darkening would (a power of 1), unless the screen can't show that color.
+    let shades = (0..=8).map(|i| (dark / l).powf(0.6 + 0.05 * i as f32)).map(|k| [dark, a * k, b * k]);
+    let shown = |c: &Lab| distance(&lab(rgb(*c)), c) < 0.0001;
+    shades.clone().find(shown).or(shades.last()).map_or(color, rgb)
 }
 
 /// Average colors of a small grid over the image.
@@ -157,10 +169,10 @@ mod tests {
             let c = Color32::from_rgb(c[0], c[1], c[2]);
             let back = rgb(lab(c));
             assert!(c.to_array().iter().zip(back.to_array()).all(|(a, b)| a.abs_diff(b) <= 1), "{c:?} {back:?}");
-            assert!(crate::tint::luminance(darkened(c, 0.1)) <= 0.1);
         }
-        let dark = Color32::from_rgb(40, 20, 30);
-        assert!(distance(&lab(darkened(dark, 0.2)), &lab(dark)) < 0.0001, "dark colors stay as they are");
+        // No jumps, and brighter colors stay brighter.
+        let grays: Vec<_> = (0..=255).map(|v| toned_down(Color32::from_gray(v)).r()).collect();
+        assert!(grays.windows(2).all(|w| w[0] <= w[1] && w[1] - w[0] <= 2), "{grays:?}");
         assert_eq!(main(&ColorImage::new([3, 2], vec![Color32::BLACK; 6])), Color32::BLACK);
     }
 }

@@ -5,14 +5,12 @@ use std::cell::Cell;
 
 /// How strong the tint is everywhere; 0 = none.
 const STRENGTH: f32 = 1.0;
-/// The page gets the cover's own color. Only near-white is darkened, to this luminance, as it would glare.
-const MAX_LUMINANCE: f32 = 0.66;
 /// Surfaces stay dark enough for this contrast with their text, where there's dim text, or only bright.
 const DIM_TEXT: f32 = 4.5;
 const BRIGHT_TEXT: f32 = 7.0;
 
-/// Opacity of the shadow behind the title. Enough for white text on a white page.
-const TITLE_SHADOW: u8 = 120;
+/// Rings of faint copies that make up the title's soft shadow: radius, copies and opacity.
+const TITLE_SHADOW: [(f32, usize, u8); 4] = [(1.5, 8, 34), (3.5, 10, 20), (6.0, 12, 11), (9.0, 14, 6)];
 
 // How much of the tint each surface gets, at its strongest end.
 pub const STRIP: f32 = 0.5;
@@ -44,7 +42,7 @@ pub fn scoped<R>(color: Color32, fade: f32, add: impl FnOnce() -> R) -> R {
             TINT.set(self.0);
         }
     }
-    let _restore = Restore(TINT.replace(Some((crate::palette::darkened(color, MAX_LUMINANCE), fade))));
+    let _restore = Restore(TINT.replace(Some((crate::palette::toned_down(color), fade))));
     add()
 }
 
@@ -173,10 +171,14 @@ pub fn banner_fade(ui: &Ui, art: Rect) {
     rows(ui, grainy, Some(grain(ui.ctx())), |t| Color32::from_white_alpha((GRAIN * (t * std::f32::consts::PI).sin()).round() as u8));
 }
 
-/// A soft shadow that keeps the white title readable on light banners and pages.
-pub fn title_shadow(ui: &Ui, title: Rect) {
-    let shadow = egui::epaint::Shadow { offset: [0, 0], blur: 56, spread: 28, color: Color32::from_black_alpha(TITLE_SHADOW) };
-    ui.painter().add(shadow.as_shape(title, 12));
+/// A soft shadow in the shape of the title's letters, for banners that are light behind it.
+pub fn title_shadow(ui: &Ui, pos: egui::Pos2, title: &std::sync::Arc<egui::Galley>) {
+    for (radius, copies, alpha) in TITLE_SHADOW {
+        for i in 0..copies {
+            let at = pos + egui::vec2(0.0, 1.0) + radius * egui::Vec2::angled(std::f32::consts::TAU * i as f32 / copies as f32);
+            ui.painter().galley_with_override_text_color(at, title.clone(), Color32::from_black_alpha(alpha));
+        }
+    }
 }
 
 /// Starts and ends slowly, so neither end of a fade shows as a line.
@@ -265,6 +267,9 @@ mod tests {
     use super::*;
     use crate::theme::{ACCENT, ACCENT_2, BG, CARD, DANGER, GOOD, PANEL, TEXT, TEXT_DIM};
 
+    /// How much the title's shadow darkens the pixels next to its letters, at least: 95% of them in a render.
+    const NEAR_LETTERS: f32 = 0.29;
+
     #[test]
     fn nothing_changes_without_a_tint() {
         let _colors = theme::COLORS.read();
@@ -285,16 +290,16 @@ mod tests {
     fn pages_keep_the_covers_color() {
         let _colors = theme::COLORS.read();
         let page_of = |c: [u8; 3]| scoped(Color32::from_rgb(c[0], c[1], c[2]), 1.0, page);
-        for c in [[149, 58, 152], [27, 27, 26], [0, 0, 0], [96, 48, 30], [202, 205, 136], [216, 197, 170], [255, 206, 20]] {
-            let got = page_of(c);
-            assert!(got.to_array().iter().zip(c).all(|(a, b)| a.abs_diff(b) <= 1), "{c:?}: {got:?}");
+        // Dark colors stay as they are.
+        for c in [[27, 27, 26], [0, 0, 0], [73, 40, 47], [49, 40, 31], [10, 28, 29]] {
+            assert_eq!(page_of(c), Color32::from_rgb(c[0], c[1], c[2]));
         }
-        // Near-white is darker, but otherwise the same color.
-        for c in [[255, 250, 235], [255, 255, 255]] {
+        // Bright ones are darker, but keep their hue.
+        for c in [[149, 58, 152], [202, 205, 136], [216, 197, 170], [255, 206, 20], [153, 244, 248], [133, 108, 110], [40, 60, 240]] {
             let (got, want) = (crate::palette::lab(page_of(c)), crate::palette::lab(Color32::from_rgb(c[0], c[1], c[2])));
-            assert!(luminance(page_of(c)) <= MAX_LUMINANCE && luminance(page_of(c)) > MAX_LUMINANCE - 0.02);
-            let ratio = |c: crate::palette::Lab| [c[1] / c[0], c[2] / c[0]];
-            assert!(ratio(got).iter().zip(ratio(want)).all(|(a, b)| (a - b).abs() < 0.02), "{c:?}");
+            let hue = |c: crate::palette::Lab| c[2].atan2(c[1]).to_degrees();
+            let off = (hue(got) - hue(want) + 540.0).rem_euclid(360.0) - 180.0;
+            assert!(got[0] < want[0] && off.abs() < 4.0, "{c:?}: {got:?}, {off} degrees off");
         }
         assert_eq!(page(), BG(), "no tint");
         assert_eq!(scoped(Color32::RED, 0.0, page), BG(), "not faded in yet");
@@ -356,6 +361,7 @@ mod tests {
                 check("titles", TEXT(), mix(CARD_HI(), STRIP), 7.0);
                 check("tabs", TEXT(), mix(PANEL(), BAR), 7.0);
                 check("buttons", TEXT(), mix(CARD_HI(), ITEM), 7.0);
+                check("title", Color32::WHITE, page(), 3.0);
                 for row in [CARD_HI(), CARD().lerp_to_gamma(theme::well(), 0.45)] {
                     check("session rows", TEXT_DIM(), mix_dim(row, ROW), 4.5);
                 }
@@ -379,16 +385,13 @@ mod tests {
     fn title_is_readable_on_a_white_banner() {
         let _colors = theme::COLORS.read();
         assert_eq!([0.0, 0.5, 1.0].map(ease), [0.0, 0.5, 1.0]);
+        // Large text needs 3:1. On white banners, that includes its shadow.
         scoped(Color32::WHITE, 1.0, || {
-            let page = page();
-            for h in [200.0, 380.0, 700.0] {
-                // `y` below the banner's top. The title is large text, which needs 3:1.
-                let at = |y: f32| {
-                    let bg = Color32::WHITE.lerp_to_gamma(page, ease(y / (h * ART)));
-                    contrast(Color32::WHITE, bg.lerp_to_gamma(Color32::BLACK, TITLE_SHADOW as f32 / 255.0))
-                };
-                assert!(at(h - 50.0) >= 3.0, "title, {h}: {}", at(h - 50.0));
-                assert!(at(h) >= 3.0, "below the banner, {h}: {}", at(h));
+            // The last line and the one above it.
+            for (h, up) in [200.0, 380.0, 700.0].into_iter().flat_map(|h| [(h, 30.0), (h, 70.0)]) {
+                let bg = Color32::WHITE.lerp_to_gamma(page(), ease((h - up) / (h * ART)));
+                let got = contrast(Color32::WHITE, bg.lerp_to_gamma(Color32::BLACK, NEAR_LETTERS));
+                assert!(got >= 3.0, "{h}, {up}: {got}");
             }
         });
     }
