@@ -112,6 +112,11 @@ pub fn frame_peak(lum: impl Iterator<Item = f32>) -> f32 {
     0.0
 }
 
+/// Whether every value (0 to 1, or scRGB) is black.
+fn is_black(mut values: impl Iterator<Item = f32>) -> bool {
+    values.all(|v| v < 0.001)
+}
+
 mod dxgi {
     use super::*;
     use windows::core::Interface;
@@ -158,39 +163,68 @@ mod dxgi {
             let formats: &[DXGI_FORMAT] = if hdr_on { &[DXGI_FORMAT_R16G16B16A16_FLOAT] } else { &[DXGI_FORMAT_B8G8R8A8_UNORM] };
             let out5: IDXGIOutput5 = output.cast()?;
             let dup = out5.DuplicateOutput1(&device, 0, formats)?;
-            let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
-            let mut res = None;
-            dup.AcquireNextFrame(500, &mut info, &mut res)?;
-            let tex: ID3D11Texture2D = res.context("no frame")?.cast()?;
-            let mut td = D3D11_TEXTURE2D_DESC::default();
-            tex.GetDesc(&mut td);
-            let st = D3D11_TEXTURE2D_DESC {
-                Usage: D3D11_USAGE_STAGING,
-                BindFlags: 0,
-                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-                MiscFlags: 0,
-                MipLevels: 1,
-                ArraySize: 1,
-                ..td
-            };
-            let mut staging = None;
-            device.CreateTexture2D(&st, None, Some(&mut staging))?;
-            let staging = staging.context("no staging texture")?;
-            ctx.CopyResource(&staging, &tex);
-            let _ = dup.ReleaseFrame();
+            // The first frame can be black (only the pointer changed, say): then try newer ones for a moment.
+            // A screen that stays black is saved as it is.
+            let mut first: Option<(ID3D11Texture2D, D3D11_TEXTURE2D_DESC, std::time::Instant)> = None;
+            let mut frames = Vec::new();
+            let mut black = true;
+            while black {
+                let wait = first.as_ref().map_or(500, |f| 500u32.saturating_sub(f.2.elapsed().as_millis() as u32));
+                let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+                let mut res = None;
+                if wait == 0 {
+                    break;
+                }
+                match dup.AcquireNextFrame(wait, &mut info, &mut res) {
+                    Ok(()) => {}
+                    // No newer frame: the last one stays.
+                    Err(_) if first.is_some() => break,
+                    Err(e) => return Err(e.into()),
+                }
+                let tex: ID3D11Texture2D = res.context("no frame")?.cast()?;
+                if first.is_none() {
+                    let mut td = D3D11_TEXTURE2D_DESC::default();
+                    tex.GetDesc(&mut td);
+                    let st = D3D11_TEXTURE2D_DESC {
+                        Usage: D3D11_USAGE_STAGING,
+                        BindFlags: 0,
+                        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                        MiscFlags: 0,
+                        MipLevels: 1,
+                        ArraySize: 1,
+                        ..td
+                    };
+                    let mut staging = None;
+                    device.CreateTexture2D(&st, None, Some(&mut staging))?;
+                    first = Some((staging.context("no staging texture")?, td, std::time::Instant::now()));
+                }
+                let Some((staging, td, _)) = &first else { bail!("no frame") };
+                let (x0, y0, w, h) = crop(td, &desc.DesktopCoordinates, tl, rc)?;
+                ctx.CopyResource(staging, &tex);
+                // Mapping waits for the copy, so the frame is only released after it.
+                let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+                ctx.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+                let hdr = td.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+                let base = map.pData as *const u8;
+                black = is_black((0..h).step_by(4).flat_map(|y| (0..w).step_by(4).map(move |x| (x0 + x, y0 + y))).map(|(x, y)| {
+                    let row = base.add(y * map.RowPitch as usize);
+                    if hdr {
+                        let p = row.add(x * 8) as *const u16;
+                        f16(*p).max(f16(*p.add(1))).max(f16(*p.add(2)))
+                    } else {
+                        let p = row.add(x * 4);
+                        (*p).max(*p.add(1)).max(*p.add(2)) as f32 / 255.0
+                    }
+                }));
+                ctx.Unmap(staging, 0);
+                let _ = dup.ReleaseFrame();
+                frames.push((info.LastPresentTime != 0, info.ProtectedContentMaskedOut.as_bool()));
+            }
+            let (staging, td, _) = first.context("no frame")?;
+            let (x0, y0, w, h) = crop(&td, &desc.DesktopCoordinates, tl, rc)?;
+            let hdr = td.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
             let mut map = D3D11_MAPPED_SUBRESOURCE::default();
             ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
-            // Crop to the window, in output coordinates.
-            let d = desc.DesktopCoordinates;
-            let x0 = (tl.x - d.left).clamp(0, td.Width as i32) as usize;
-            let y0 = (tl.y - d.top).clamp(0, td.Height as i32) as usize;
-            let w = ((rc.right - rc.left) as usize).min(td.Width as usize - x0);
-            let h = ((rc.bottom - rc.top) as usize).min(td.Height as usize - y0);
-            let hdr = td.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
-            if td.Format != DXGI_FORMAT_B8G8R8A8_UNORM && !hdr {
-                ctx.Unmap(&staging, 0);
-                bail!("unexpected desktop format {:?}", td.Format);
-            }
             let base = map.pData as *const u8;
             let pixel = |x: usize, y: usize| -> [f32; 3] {
                 let p = base.add((y0 + y) * map.RowPitch as usize + (x0 + x) * 8) as *const u16;
@@ -220,12 +254,30 @@ mod dxgi {
                 }
             }
             ctx.Unmap(&staging, 0);
-            if w < 16 || h < 16 {
-                bail!("the window is off this monitor");
+            if frames.len() > 1 || black {
+                let pointer_only = frames.iter().filter(|f| !f.0).count();
+                let hidden = if frames.iter().any(|f| f.1) { ", protected content hidden" } else { "" };
+                let end = if black { "all black" } else { "the last one isn't black" };
+                log::warn!("screenshot: read {} frames, {end} ({pointer_only} without a new image{hidden})", frames.len());
             }
             log::info!("screenshot: {w}x{h}{}", if hdr { format!(", HDR tone-mapped: SDR white {white:.0} nits, frame peak {peak:.0} nits (display {display_peak:.0})") } else { String::new() });
             image::RgbaImage::from_raw(w as u32, h as u32, px).context("bad size")
         }
+    }
+
+    /// The window's part of the desktop image: x, y, width and height.
+    fn crop(td: &D3D11_TEXTURE2D_DESC, d: &RECT, tl: POINT, rc: RECT) -> Result<(usize, usize, usize, usize)> {
+        if td.Format != DXGI_FORMAT_B8G8R8A8_UNORM && td.Format != DXGI_FORMAT_R16G16B16A16_FLOAT {
+            bail!("unexpected desktop format {:?}", td.Format);
+        }
+        let x0 = (tl.x - d.left).clamp(0, td.Width as i32) as usize;
+        let y0 = (tl.y - d.top).clamp(0, td.Height as i32) as usize;
+        let w = ((rc.right - rc.left) as usize).min(td.Width as usize - x0);
+        let h = ((rc.bottom - rc.top) as usize).min(td.Height as usize - y0);
+        if w < 16 || h < 16 {
+            bail!("the window is off this monitor");
+        }
+        Ok((x0, y0, w, h))
     }
 
     /// Windows' "SDR content brightness" for the display, in scRGB units (1.0 = 80 nits); 2.5 if unknown.
@@ -276,6 +328,14 @@ mod dxgi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_black_frames() {
+        assert!(is_black([0.0, -0.02, 0.0005].into_iter()));
+        // The darkest 8-bit step, and a dark HDR pixel (0.2 nits).
+        assert!(!is_black([0.0, 1.0 / 255.0].into_iter()));
+        assert!(!is_black([0.0, 0.2 / 80.0].into_iter()));
+    }
 
     #[test]
     fn tonemaps_hdr_to_sdr() {
