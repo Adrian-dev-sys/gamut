@@ -1,6 +1,7 @@
 //! Parts of the game page that only need the game itself. Docs: docs/game-details.md.
 use super::split_list;
-use crate::theme::{self, GOOD, TEXT, TEXT_DIM};
+use crate::theme::{self, DANGER, GOOD, TEXT, TEXT_DIM};
+use crate::tint;
 use crate::util;
 use egui::{vec2, Align, CornerRadius, Layout, RichText, Ui};
 use gamut_core::{hltb::Times, Game, Source};
@@ -30,7 +31,10 @@ pub(super) fn tiles(ui: &mut Ui, g: &Game, running: bool, ach: Option<String>) {
         theme::tile(ui, "Added", &if g.added > 0 { util::date(g.added) } else { "Unknown".into() }, None);
         theme::tile(ui, "Status", status, Some(if running || g.installed { GOOD() } else { TEXT_DIM() }));
         let completion = g.completion.as_deref().map(str::trim).filter(|c| !c.is_empty()).unwrap_or("Not set");
-        theme::tile(ui, "Completion", completion, Some(theme::completion_color(completion)));
+        match theme::completion_color(completion) {
+            c if c == TEXT_DIM() => theme::tile(ui, "Completion", completion, Some(c)),
+            c => theme::tile_lit(ui, "Completion", completion, c),
+        };
         if g.source == Source::Steam || g.exe.is_some() {
             let (value, color, tip) = if g.auto_hdr {
                 ("Yes", GOOD(), "Gamut turns Windows HDR on when it starts this game, and back off afterwards if it was off.")
@@ -81,7 +85,7 @@ pub(super) fn side(ui: &mut Ui, g: &Game, hltb: Option<Times>) -> Option<String>
     let scores: Vec<(&str, i64)> =
         [("Critics", g.critic_score), ("Users", g.community_score), ("You", g.user_score)].into_iter().filter_map(|(k, v)| Some((k, v?))).collect();
     if !scores.is_empty() {
-        card(ui, "Scores", &mut |ui| scores.iter().for_each(|(k, v)| fact(ui, k, &v.to_string())));
+        card(ui, "Scores", &mut |ui| scores.iter().for_each(|(k, v)| score(ui, k, *v)));
     }
     if let Some(t) = hltb {
         let times = [("Main story", t.main), ("Main + extras", t.plus), ("Completionist", t.full)];
@@ -123,6 +127,27 @@ pub(super) fn side(ui: &mut Ui, g: &Game, hltb: Option<Times>) -> Option<String>
     pick
 }
 
+/// For scores out of 100: green from 75, yellow from 50, red below.
+fn score_color(score: i64) -> egui::Color32 {
+    match score {
+        75.. => GOOD(),
+        50.. => crate::achievements::GOLD,
+        _ => DANGER(),
+    }
+}
+
+/// Like `fact`, with the label centered next to a badge.
+fn score(ui: &mut Ui, k: &str, v: i64) {
+    ui.spacing_mut().interact_size.y = theme::body() * 1.8;
+    ui.horizontal(|ui| {
+        let left = ui.cursor().left();
+        ui.label(RichText::new(k).color(TEXT_DIM()));
+        let x = left + theme::body() * 7.0 + ui.spacing().item_spacing.x;
+        ui.add_space((x - ui.cursor().left()).max(0.0));
+        tint::badge(ui, &v.to_string(), score_color(v));
+    });
+}
+
 /// Dim label on the left, value (wrapping) on the right.
 fn fact(ui: &mut Ui, k: &str, v: &str) {
     let label_w = theme::body() * 7.0;
@@ -150,6 +175,13 @@ mod tests {
     }
 
     #[test]
+    fn score_colors() {
+        let got = [0, 49, 50, 74, 75, 100].map(score_color);
+        let yellow = crate::achievements::GOLD;
+        assert_eq!(got, [DANGER(), DANGER(), yellow, yellow, GOOD(), GOOD()]);
+    }
+
+    #[test]
     fn draws_at_every_width() {
         let ctx = egui::Context::default();
         let mut g = Game::new_custom("A game".into(), Some("C:\\Games\\A very long folder name\\game.exe".into()));
@@ -158,8 +190,12 @@ mod tests {
         for w in [160.0, 260.0, 400.0] {
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(w, 2000.0))), ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| {
-                tiles(ui, &g, false, Some("1 / 2".into()));
-                assert_eq!(side(ui, &g, Some(Times { id: 1, main: 3600, ..Default::default() })), None);
+                let mut draw = || {
+                    tiles(ui, &g, false, Some("1 / 2".into()));
+                    assert_eq!(side(ui, &g, Some(Times { id: 1, main: 3600, ..Default::default() })), None);
+                };
+                draw();
+                tint::scoped(egui::Color32::RED, 0.5, draw);
             });
             out.textures_delta.clear();
         }

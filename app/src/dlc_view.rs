@@ -67,7 +67,8 @@ fn card(ui: &mut Ui, d: &Dlc, size: egui::Vec2, images: &mut HashSet<String>) {
         return;
     }
     let lit = url.is_some() && resp.hovered();
-    let fill = if lit { CARD_HI().lerp_to_gamma(theme::TEXT_DIM(), 0.15) } else { CARD_HI() };
+    let fill = crate::tint::mix(CARD_HI(), crate::tint::ITEM);
+    let fill = if lit { fill.lerp_to_gamma(theme::TEXT_DIM(), 0.15) } else { fill };
     ui.painter().rect(rect, 8.0, fill, egui::Stroke::new(1.0, theme::edge()), egui::StrokeKind::Inside);
     let image = egui::Rect::from_min_size(rect.min + vec2(8.0, 8.0), IMAGE);
     ui.painter().rect_filled(image, 5.0, theme::well());

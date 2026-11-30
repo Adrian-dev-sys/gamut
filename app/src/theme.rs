@@ -1,4 +1,5 @@
 //! Colors, type scale and small styling helpers shared by every view.
+use crate::tint;
 use egui::{Color32, Context, CornerRadius, FontId, Margin, RichText, Shadow, Stroke, TextStyle};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -260,8 +261,9 @@ pub fn apply(ctx: &Context) {
 pub fn raised_widgets(ui: &mut egui::Ui) {
     let w = &mut ui.visuals_mut().widgets;
     let edge = edge();
-    (w.inactive.bg_fill, w.inactive.weak_bg_fill, w.inactive.bg_stroke) = (CARD_HI(), CARD_HI(), Stroke::new(1.0, edge));
-    let hot = CARD_HI().lerp_to_gamma(TEXT_DIM(), 0.15);
+    let fill = tint::mix(CARD_HI(), tint::ITEM);
+    (w.inactive.bg_fill, w.inactive.weak_bg_fill, w.inactive.bg_stroke) = (fill, fill, Stroke::new(1.0, edge));
+    let hot = fill.lerp_to_gamma(TEXT_DIM(), 0.15);
     (w.hovered.bg_fill, w.hovered.weak_bg_fill) = (hot, hot);
     w.open.bg_stroke = Stroke::new(1.0, edge);
 }
@@ -293,7 +295,7 @@ pub fn completion_color(status: &str) -> Color32 {
 
 /// Edge of raised boxes: clearer than BORDER, which nearly disappears on cards.
 pub fn edge() -> Color32 {
-    BORDER().lerp_to_gamma(TEXT_DIM(), 0.3)
+    tint::mix(BORDER().lerp_to_gamma(TEXT_DIM(), 0.3), tint::EDGE)
 }
 
 /// Sunken areas inside cards, such as bar tracks and empty heatmap cells.
@@ -307,7 +309,8 @@ pub fn card_shadow() -> Shadow {
 
 /// Tabs or filters in a bar of their own, wrapping when there's little room.
 pub fn toolbar<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let frame = egui::Frame::new().fill(PANEL()).stroke(Stroke::new(1.0, edge())).corner_radius(10).inner_margin(8).shadow(card_shadow());
+    let fill = tint::mix(PANEL(), tint::BAR);
+    let frame = egui::Frame::new().fill(fill).stroke(Stroke::new(1.0, edge())).corner_radius(10).inner_margin(8).shadow(card_shadow());
     let bar = frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
         // Accent on accent is hard to read.
@@ -319,14 +322,26 @@ pub fn toolbar<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R 
 
 /// One item in a list: raised, but without a shadow, as items sit close together.
 pub fn item() -> egui::Frame {
-    egui::Frame::new().fill(CARD()).stroke(Stroke::new(1.0, edge())).corner_radius(8)
+    egui::Frame::new().fill(tint::mix(CARD(), tint::ITEM)).stroke(Stroke::new(1.0, edge())).corner_radius(8)
 }
 
 /// A raised box with a label over its value, and maybe a colored dot. Painted at its exact size, so a row of them can wrap.
 pub fn tile(ui: &mut egui::Ui, label: &str, value: &str, dot: Option<Color32>) -> egui::Response {
+    paint_tile(ui, label, value, dot, tint::mix(CARD_HI(), tint::TILE))
+}
+
+/// A `tile` lit in its dot's color.
+pub fn tile_lit(ui: &mut egui::Ui, label: &str, value: &str, color: Color32) -> egui::Response {
+    paint_tile(ui, label, value, Some(color), CARD_HI().lerp_to_gamma(tint::deep(color), tint::TILE))
+}
+
+/// `lit` is the color at the top; it fades into `CARD_HI`.
+fn paint_tile(ui: &mut egui::Ui, label: &str, value: &str, dot: Option<Color32>, lit: Color32) -> egui::Response {
     const PAD: egui::Vec2 = egui::vec2(14.0, 9.0);
     let galley = |t: RichText| egui::WidgetText::from(t).into_galley(ui, Some(egui::TextWrapMode::Truncate), 260.0, TextStyle::Body);
-    let top = galley(RichText::new(label).size(body() - 1.0).color(TEXT_DIM()));
+    let legible = |c, ratio| if lit == CARD_HI() { c } else { tint::legible(c, lit, ratio) };
+    let dim = legible(TEXT_DIM(), 4.5);
+    let top = galley(RichText::new(label).size(body() - 1.0).color(dim));
     let text = galley(RichText::new(value).font(bold(body() + 2.0)).color(TEXT()));
     let indent = if dot.is_some() { 15.0 } else { 0.0 };
     let size = egui::vec2(top.size().x.max(text.size().x + indent), top.size().y + 3.0 + text.size().y) + PAD * 2.0;
@@ -334,13 +349,17 @@ pub fn tile(ui: &mut egui::Ui, label: &str, value: &str, dot: Option<Color32>) -
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{label}: {value}")));
     let p = ui.painter();
     p.add(card_shadow().as_shape(rect, 8));
-    p.rect(rect, 8.0, CARD_HI(), Stroke::new(1.0, edge()), egui::StrokeKind::Inside);
+    p.rect_filled(rect, 8.0, CARD_HI());
+    if lit != CARD_HI() {
+        p.add(tint::fade(ui.ctx(), rect, 8, lit, true));
+    }
+    p.rect_stroke(rect, 8.0, Stroke::new(1.0, edge()), egui::StrokeKind::Inside);
     let at = rect.min + PAD;
     let below = at + egui::vec2(indent, top.size().y + 3.0);
-    if let Some(c) = dot {
+    if let Some(c) = dot.map(|c| legible(c, 3.0)) {
         p.circle_filled(egui::pos2(at.x + 4.5, below.y + text.size().y / 2.0), 4.5, c);
     }
-    p.galley(at, top, TEXT_DIM());
+    p.galley(at, top, dim);
     p.galley(below, text, TEXT());
     resp
 }
@@ -349,13 +368,22 @@ pub fn tile(ui: &mut egui::Ui, label: &str, value: &str, dot: Option<Color32>) -
 pub fn card<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let frame = egui::Frame::new().fill(CARD()).stroke(Stroke::new(1.0, edge())).corner_radius(10).shadow(card_shadow());
     let pad = if ui.available_width() < 340.0 { 14 } else { 18 };
+    // The gradients go under the text once their sizes are known.
+    let mut under = None;
     let content = |ui: &mut egui::Ui| {
+        under = tint::active().then(|| [(); 2].map(|_| ui.painter().add(egui::Shape::Noop)));
         let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing, egui::Vec2::ZERO);
         let top = CornerRadius { nw: 9, ne: 9, sw: 0, se: 0 };
-        egui::Frame::new().fill(CARD_HI()).corner_radius(top).inner_margin(Margin::symmetric(pad, 10)).show(ui, |ui| {
+        let fill = if under.is_some() { Color32::TRANSPARENT } else { CARD_HI() };
+        let strip = egui::Frame::new().fill(fill).corner_radius(top).inner_margin(Margin::symmetric(pad, 10)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(RichText::new(title).font(bold(body() + 3.0)).color(TEXT()));
         });
+        if let Some([_, idx]) = under {
+            let (rect, from) = (strip.response.rect, tint::mix(CARD_HI(), tint::STRIP));
+            let base = egui::Shape::rect_filled(rect, top, tint::mix(CARD_HI(), tint::ITEM));
+            ui.painter().set(idx, egui::Shape::Vec(vec![base, tint::fade(ui.ctx(), rect, top, from, false)]));
+        }
         let inner = egui::Frame::new().inner_margin(Margin::symmetric(pad, 14)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing = spacing;
@@ -364,7 +392,12 @@ pub fn card<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -
         });
         inner.inner
     };
-    frame.show(ui, content).inner
+    let shown = frame.show(ui, content);
+    if let Some([idx, _]) = under {
+        let rect = shown.response.rect.shrink(1.0);
+        ui.painter().set(idx, tint::fade(ui.ctx(), rect, 9, tint::mix(CARD(), tint::CARD_TOP), true));
+    }
+    shown.inner
 }
 
 /// Longer explanations, such as in Settings: body size, with room between the lines.

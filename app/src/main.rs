@@ -27,6 +27,7 @@ mod startup;
 mod stats_tab;
 mod theme;
 mod thumbs;
+mod tint;
 mod tray;
 mod ui;
 mod util;

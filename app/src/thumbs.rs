@@ -134,6 +134,11 @@ impl ThumbCache {
         self.colors.get(&id).copied()
     }
 
+    /// The game's cover couldn't be loaded.
+    pub fn failed(&self, id: i64) -> bool {
+        self.missing.contains(&id)
+    }
+
     pub fn invalidate(&mut self, id: i64) {
         self.colors.remove(&id);
         self.tex.remove(&id);

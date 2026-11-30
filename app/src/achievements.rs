@@ -1,5 +1,6 @@
 //! Achievements section on the details page, drawn from the library's cache.
-use crate::theme::{self, ACCENT, CARD, GOOD, TEXT, TEXT_DIM};
+use crate::theme::{self, ACCENT, ACCENT_2, CARD, GOOD, TEXT, TEXT_DIM};
+use crate::tint;
 use egui::{vec2, Color32, RichText, Sense, Ui};
 use gamut_core::achievements::{Achievement, State, PRIVATE};
 use gamut_core::stores::{achievements::Access, Store};
@@ -35,7 +36,7 @@ impl GameAch {
 
 const SHOWN: usize = 10;
 const RARE: f32 = 10.0;
-const GOLD: Color32 = Color32::from_rgb(232, 186, 82);
+pub const GOLD: Color32 = Color32::from_rgb(232, 186, 82);
 
 /// "12 / 50" for the header tile; None when there's nothing to show.
 pub fn tile(a: &GameAch) -> Option<String> {
@@ -187,7 +188,12 @@ fn summary(ui: &mut Ui, a: &GameAch, src: Source, busy: bool) -> Option<Ask> {
     ui.painter().rect_filled(bar, 4.0, theme::well());
     let mut fill = bar;
     fill.set_width(bar.width() * pct);
-    ui.painter().rect_filled(fill, 4.0, if done == total { GOLD } else { ACCENT() });
+    if done == total {
+        ui.painter().rect_filled(fill, 4.0, GOLD);
+    } else {
+        ui.painter().rect_filled(fill, 4.0, ACCENT_2());
+        ui.painter().add(tint::fade(ui.ctx(), fill, 4, ACCENT(), false));
+    }
     ask
 }
 
@@ -236,8 +242,10 @@ fn card(ui: &mut Ui, a: &Achievement, w: f32) {
     let open = a.unlocked > 0;
     let veiled = a.hidden && !open;
     // Unlocked ones stand out more.
+    let bg = tint::mix(if open { theme::CARD_HI() } else { CARD() }, tint::ITEM);
+    let ink = |c| tint::ink(c, bg);
     let r = theme::item()
-        .fill(if open { theme::CARD_HI() } else { CARD() })
+        .fill(bg)
         .inner_margin(egui::Margin::same(9))
         .show(ui, |ui| {
             ui.set_width(w - 20.0);
@@ -260,28 +268,28 @@ fn card(ui: &mut Ui, a: &Achievement, w: f32) {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     let name = if veiled { "Hidden achievement" } else { &a.name };
-                    let color = if open { TEXT() } else { TEXT_DIM() };
+                    let color = if open { TEXT() } else { ink(TEXT_DIM()) };
                     ui.add(egui::Label::new(RichText::new(name).font(theme::bold(theme::body())).color(color)).truncate());
                     let desc = if veiled { "Hover to reveal" } else { &a.description };
                     if !desc.is_empty() {
-                        ui.add(egui::Label::new(RichText::new(desc).size(theme::body() - 1.0).color(TEXT_DIM())).wrap());
+                        ui.add(egui::Label::new(RichText::new(desc).size(theme::body() - 1.0).color(ink(TEXT_DIM()))).wrap());
                     }
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
                         ui.style_mut().override_font_id = Some(egui::FontId::proportional(theme::body() - 1.5));
                         if !a.trophy.is_empty() {
-                            ui.label(RichText::new(capital(&a.trophy)).color(trophy_color(&a.trophy)));
+                            ui.label(RichText::new(capital(&a.trophy)).color(ink(trophy_color(&a.trophy))));
                         }
                         if open {
-                            ui.label(RichText::new(unlock_date(a.unlocked)).color(GOOD()));
+                            ui.label(RichText::new(unlock_date(a.unlocked)).color(ink(GOOD())));
                         }
                         if a.points > 0 {
-                            ui.label(RichText::new(format!("{} pts", a.points)).color(TEXT_DIM()));
+                            ui.label(RichText::new(format!("{} pts", a.points)).color(ink(TEXT_DIM())));
                         }
                         if let Some(p) = a.percent {
                             let rare = p < RARE;
                             let t = format!("{}{p:.1}% of players", if rare { "Rare · " } else { "" });
-                            ui.label(RichText::new(t).color(if rare { GOLD } else { TEXT_DIM() }));
+                            ui.label(RichText::new(t).color(ink(if rare { GOLD } else { TEXT_DIM() })));
                         }
                     });
                 });

@@ -74,7 +74,7 @@ fn row(ui: &mut Ui, local: i64, mins: i64, steam: bool, striped: bool) {
     }
     if resp.hovered() || striped {
         let fill = if resp.hovered() { CARD_HI() } else { CARD().lerp_to_gamma(theme::well(), 0.45) };
-        ui.painter().rect_filled(rect, 6.0, fill);
+        ui.painter().rect_filled(rect, 6.0, crate::tint::mix(fill, crate::tint::ROW));
     }
     let p = ui.painter();
     let y = rect.center().y;

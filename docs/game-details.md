@@ -3,8 +3,13 @@
 Columns on `games` (added in `db.rs` `ADDED_COLS`): `sort_name`, `user_score`, `notes`, `links` (JSON `[Link]`), `actions` (JSON `[PlayAction]`), `script_before`, `script_after`, `install_size` (bytes), `save_dir`, `display` (JSON `display::DisplayMode`). Icons are files at `Paths::icon(id)` (`icons/<id>.img`), no column.
 
 ## Boxes under Play
-- `theme::tile` boxes (`details::tiles`) are painted at their exact size, so the row wraps. A dot colors Status, Completion (`theme::completion_color`; always shown, "Not set" without a status) and HDR.
+- `theme::tile` boxes (`details::tiles`) are painted at their exact size, so the row wraps. A dot colors Status, Completion (`theme::completion_color`; always shown, "Not set" without a status) and HDR. Completion's box is also tinted in its dot's color, unless that's gray.
 - "HDR on launch" is `auto_hdr`, shown for games that can be started here. "No" means Gamut leaves Windows HDR alone, not that the game has no HDR.
+
+## Colors
+- The page is tinted by the cover (`docs/themes.md`). The banner fades into the same color, which fades into `BG` over the next 800 px.
+- Play goes from accent to accent 2 and Running is green (`tint::main_button`, still an egui button), darkened for white text.
+- Scores are badges: green from 75, yellow from 50, red below. The achievement bar is a gradient, gold when complete.
 
 ## Layout
 - `ui/details.rs`: the boxes, the info cards (`side`) and the column widths (`columns`): info on the left, at least 260 px wide, and the tab's content next to it. With less than 360 px left for the content, the info goes below it.

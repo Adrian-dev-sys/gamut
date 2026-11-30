@@ -3,6 +3,7 @@ use crate::notify::Toasts;
 use crate::picker::{ArtKind, Outcome, Picker};
 use crate::theme::{self, ACCENT, CARD, CARD_HI, GOOD, TEXT_DIM};
 use crate::thumbs::{self, ThumbCache};
+use crate::tint;
 use crate::util::{self, opt};
 use crate::workers::{Event, Workers};
 use crossbeam_channel::{unbounded, Receiver, Sender};
@@ -1699,7 +1700,8 @@ impl GamutApp {
             area = area.vertical_scroll_offset((self.detail_off + d).max(0.0));
         }
         let focus_play = std::mem::take(&mut self.focus_play);
-        let out = area.show(ui, |ui| {
+        let (tint, fade) = tint::cover(ui.ctx(), id, self.thumbs.color(id), g.has_cover && !self.thumbs.failed(id));
+        let out = tint::scoped(tint, fade, || area.show(ui, |ui| {
             let w = ui.available_width();
             // The list's side panel is narrow: smaller cover and margins.
             let narrow = w < 760.0;
@@ -1724,7 +1726,11 @@ impl GamutApp {
             }
             // Fade the banner's lower part into the panel so the title stays readable.
             let fade = Rect::from_min_max(pos2(banner.left(), banner.bottom() - banner_h * 0.6), banner.right_bottom());
-            paint_vgradient(ui.painter(), fade, Color32::TRANSPARENT, theme::BG());
+            let page = tint::mix(theme::BG(), tint::PAGE);
+            paint_vgradient(ui.painter(), fade, Color32::TRANSPARENT, page);
+            // From there the cover's color fades into the normal background; it scrolls with the page.
+            let below = Rect::from_min_size(banner.left_bottom(), vec2(w, 800.0));
+            paint_vgradient(ui.painter(), below, page, theme::BG());
             close_button(ui, banner.right_top() + vec2(-24.0, 24.0), &mut self.selected);
             if let Some(c) = collections::game_chips(ui, banner.left_top() + vec2(pad, 18.0), w - pad - 80.0, &colls, &g) {
                 self.open_collection(c);
@@ -1776,19 +1782,14 @@ impl GamutApp {
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
                         if is_running {
-                            let b = egui::Button::new(RichText::new("Running").size(17.0).strong().color(Color32::WHITE))
-                                .fill(GOOD())
-                                .min_size(vec2(150.0, 38.0));
-                            if ui.add(b).on_hover_text("This game is running. Click to close it.").clicked() {
+                            let b = tint::main_button(ui, true, "Running", GOOD(), GOOD());
+                            if b.on_hover_text("This game is running. Click to close it.").clicked() {
                                 actions.push(Action::Stop(id));
                             }
                         } else {
                             let label = if g.needs_install() { "Install" } else { "Play" };
-                            let play = egui::Button::new(RichText::new(label).size(17.0).strong().color(Color32::WHITE))
-                                .fill(ACCENT())
-                                .min_size(vec2(150.0, 38.0));
                             let can_play = g.source == Source::Steam || g.exe.is_some();
-                            let r = ui.add_enabled(can_play, play).on_disabled_hover_text("No way to start this game on this PC");
+                            let r = tint::main_button(ui, can_play, label, ACCENT(), theme::ACCENT_2()).on_disabled_hover_text("No way to start this game on this PC");
                             if focus_play && can_play {
                                 r.request_focus();
                             }
@@ -1935,7 +1936,7 @@ impl GamutApp {
                 }),
             }
             ui.add_space(28.0);
-        });
+        }));
         self.detail_off = out.state.clamped_offset().y;
         if theme::to_top_button(ui, out.inner_rect, self.detail_off) {
             self.detail_scroll = Some(-self.detail_off);
