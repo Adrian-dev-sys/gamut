@@ -802,8 +802,9 @@ pub fn has_discs(g: &Game) -> bool {
     g.installed && g.source == Source::Custom && g.args.as_deref().is_some_and(|a| disc_of(Path::new(a.trim().trim_end_matches('"'))).is_some())
 }
 
-/// A game's discs as (number, path) when it has at least two, in order. Reads its folder.
-pub fn discs(g: &Game) -> Vec<(u32, String)> {
+/// A game's discs as (number, path) when it has at least two, in order, without those `others` start.
+/// Reads its folder.
+pub fn discs(g: &Game, others: &[Game]) -> Vec<(u32, String)> {
     let Some(rom) = g.rom() else { return Vec::new() };
     let rom = Path::new(&rom);
     let (Some((name, _)), Some(dir)) = (disc_of(rom), rom.parent()) else { return Vec::new() };
@@ -811,6 +812,8 @@ pub fn discs(g: &Game) -> Vec<(u32, String)> {
         .into_iter()
         .filter_map(|p| disc_of(&p).filter(|(n, _)| *n == name).map(|(_, i)| (i, p.display().to_string())))
         .collect();
+    let taken: HashSet<String> = others.iter().filter(|o| o.id != g.id).filter_map(Game::rom).map(|r| key(Path::new(&r))).collect();
+    v.retain(|(_, p)| key(Path::new(p)) == key(rom) || !taken.contains(&key(Path::new(p))));
     v.sort();
     v.dedup_by_key(|d| d.0);
     if v.len() > 1 { v } else { Vec::new() }
@@ -1004,12 +1007,14 @@ mod tests {
         for args in [format!("-batch \"{usa1}\""), format!("-- {usa1}")] {
             let g = game(1, "Saga", "P", "emu.exe", &args);
             assert!(has_discs(&g));
-            assert_eq!(discs(&g), [(1, usa1.clone()), (2, usa2.clone())]);
+            assert_eq!(discs(&g, &[g.clone()]), [(1, usa1.clone()), (2, usa2.clone())]);
+            // The second disc has its own entry.
+            assert!(discs(&g, &[game(2, "Saga 2", "P", "emu.exe", &format!("\"{usa2}\""))]).is_empty());
             let d = with_disc(&g, &usa2);
             assert_eq!((d.id, d.args.unwrap()), (1, args.replace(&usa1, &usa2)));
         }
         let one = game(1, "Saga", "P", "emu.exe", &format!("\"{}\"", t.path("Saga (Japan) (Disc 1).cue")));
-        assert!(has_discs(&one) && discs(&one).is_empty());
+        assert!(has_discs(&one) && discs(&one, &[]).is_empty());
         assert!(!has_discs(&game(1, "Tale", "P", "emu.exe", &format!("\"{}\"", t.path("Tale Disc 1 English.cue")))));
         // The lowest disc leads, whatever order they come in.
         let rom = |n: u32| Rom::new(PathBuf::from(format!("S (Disc {n}).iso")), "S".into(), "P");

@@ -424,6 +424,7 @@ mod tests {
             ("several", "Keep Epic"),
             ("question", "Cancel"),
             ("hooks", "Cancel"),
+            ("discs", "Disc 1"),
         ];
         let mut seen = 0;
         for (name, _, mut draw) in samples() {

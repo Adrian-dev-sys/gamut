@@ -180,6 +180,8 @@ enum Action {
     Play(i64),
     /// Play after the "another Steam game is running" warning.
     PlayAnyway(i64),
+    /// Play with the disc that was picked.
+    PlayDisc(Box<Game>),
     Edit(i64),
     /// One of the game's extra play actions (index into `Game::actions`).
     RunAction(i64, usize),
@@ -323,6 +325,11 @@ pub struct GamutApp {
     confirm_play: Option<(i64, i64)>,
     /// Vulkan game about to get both Special K and ReShade: asks which to use (once per game).
     confirm_hooks: Option<i64>,
+    /// Games whose discs are being looked for, and whether the choice brings the window to the front.
+    disc_wait: HashMap<i64, bool>,
+    /// The game about to start, and its discs to choose from.
+    disc_pick: Option<(Box<Game>, Vec<(u32, String)>)>,
+    disc_front: bool,
     /// Controller menu (Start) for this game.
     game_menu: Option<i64>,
     scans: Option<crate::scan_ui::ScanDialog>,
@@ -493,6 +500,9 @@ impl GamutApp {
             health: None,
             confirm_play: None,
             confirm_hooks: None,
+            disc_wait: HashMap::new(),
+            disc_pick: None,
+            disc_front: false,
             game_menu: None,
             scans: None,
             was_dialog: false,
@@ -679,6 +689,15 @@ impl GamutApp {
                         self.ach_store = None;
                     }
                 }
+                Event::Discs(g, discs) => {
+                    let front = self.disc_wait.remove(&g.id).unwrap_or(false);
+                    if !discs.is_empty() {
+                        self.disc_front = front;
+                        self.disc_pick = Some((g, discs));
+                    } else {
+                        self.apply(Action::PlayDisc(g));
+                    }
+                }
                 Event::PlaynitePreview(Ok(p)) => self.playnite = Some(p),
                 Event::PlaynitePreview(Err(e)) => self.toasts.error(e),
                 Event::PlayniteImported(r) => {
@@ -751,6 +770,19 @@ impl GamutApp {
         self.view_key = Some(key);
     }
 
+    /// Starts a game, asking which disc first when it has several.
+    fn start(&mut self, g: Game) -> anyhow::Result<()> {
+        use gamut_core::roms::has_discs;
+        if !has_discs(&g) {
+            return self.workers.play(g);
+        }
+        if let std::collections::hash_map::Entry::Vacant(e) = self.disc_wait.entry(g.id) {
+            e.insert(false);
+            self.workers.find_discs(g, self.games.iter().filter(|o| has_discs(o)).cloned().collect());
+        }
+        Ok(())
+    }
+
     fn apply(&mut self, a: Action) {
         let r: anyhow::Result<()> = (|| {
             match a {
@@ -782,11 +814,16 @@ impl GamutApp {
                         self.confirm_hooks = Some(id);
                         return Ok(());
                     }
-                    self.workers.play(g)?;
+                    self.start(g)?;
                 }
                 Action::PlayAnyway(id) => {
                     if let Some(g) = self.game(id).cloned() {
-                        self.workers.play(g)?;
+                        self.start(g)?;
+                    }
+                }
+                Action::PlayDisc(g) => {
+                    if !self.running().contains(&g.id) {
+                        self.workers.play(*g)?;
                     }
                 }
                 Action::Edit(id) => {
@@ -1100,6 +1137,7 @@ impl GamutApp {
             || self.filter_pop.is_some()
             || self.confirm_play.is_some()
             || self.confirm_hooks.is_some()
+            || self.disc_pick.is_some()
             || self.game_menu.is_some()
             || self.scans.is_some()
             || self.health.is_some()
@@ -3220,6 +3258,15 @@ impl eframe::App for GamutApp {
         }
         self.play_window(&ctx, &mut actions);
         self.hooks_window(&ctx, &mut actions);
+        if let Some((g, discs)) = &self.disc_pick {
+            let a = disc_popup(&ctx, self.selected.is_some(), &g.name, discs);
+            if let Some(i) = a.clicked {
+                actions.push(Action::PlayDisc(Box::new(gamut_core::roms::with_disc(g, &discs[i].1))));
+            }
+            if a.clicked.is_some() || a.closed {
+                self.disc_pick = None;
+            }
+        }
         if self.any_dialog() != self.was_dialog {
             ctx.request_repaint();
         }
@@ -3259,6 +3306,12 @@ impl eframe::App for GamutApp {
             // Controller presses made in a game mustn't replay when the window comes back.
             self.pad.try_iter().for_each(drop);
             self.pad_later.clear();
+        } else if !self.disc_wait.is_empty() {
+            // A minimized window isn't drawn, and a game may be about to start.
+            self.handle_events();
+        }
+        if self.disc_pick.is_some() && (self.hidden || std::mem::take(&mut self.disc_front)) {
+            self.show_window(ctx);
         }
         let cmds: Vec<Cmd> = self.tray.as_ref().map(|t| t.rx.try_iter().collect()).unwrap_or_default();
         for c in cmds {
@@ -3275,6 +3328,9 @@ impl eframe::App for GamutApp {
                     // "Another game is running" needs the window.
                     if self.confirm_play.is_some() || self.confirm_hooks.is_some() {
                         self.show_window(ctx);
+                    }
+                    if let Some(front) = self.disc_wait.get_mut(&id) {
+                        *front = true;
                     }
                 }
                 Cmd::Quit => {
@@ -3430,6 +3486,31 @@ fn is_heading(l: &str) -> bool {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn disc_popup_returns_the_picked_disc() {
+        use super::{dialog::testing::Run, disc_popup, theme, vec2};
+        let _colors = theme::COLORS.read();
+        let discs: Vec<_> = (1..4).map(|i| (i, format!("D:\\Game (Disc {i}).iso"))).collect();
+        let click = |text: Option<&str>| {
+            let (mut run, mut out) = (Run::new(vec2(1000.0, 700.0)), Vec::new());
+            let mut draw = |ctx: &egui::Context| {
+                let a = disc_popup(ctx, false, "Game", &discs);
+                if a.clicked.is_some() || a.closed {
+                    out.push((a.clicked, a.closed));
+                }
+            };
+            run.frames(&mut draw);
+            match text {
+                Some(t) => run.click(t, &mut draw),
+                None => run.key(egui::Key::Escape, &mut draw),
+            }
+            out
+        };
+        assert_eq!(click(Some("Disc 2")), [(Some(1), false)]);
+        assert_eq!(click(Some("Cancel")), [(None, true)]);
+        assert_eq!(click(None), [(None, true)]);
+    }
+
+    #[test]
     fn played_games_are_never_not_played() {
         use super::{completion_facets, completion_of, matches, Filter, Game};
         let game = |status: &str, min, last, starts| Game {
@@ -3521,6 +3602,27 @@ mod tests {
     }
 }
 
+/// Which disc to start. `clicked` is an index into `discs`.
+fn disc_popup(ctx: &egui::Context, stacked: bool, name: &str, discs: &[(u32, String)]) -> dialog::Answer {
+    let (mut open, mut clicked, mut cancel) = (true, None, false);
+    dialog::show(ctx, "discs", "Choose a disc", dialog::Size::Text(400.0), stacked, &mut open, |ui| {
+        dialog::body(ui, "discs", false, true, |ui| {
+            ui.label(RichText::new(name).color(theme::TEXT()));
+            ui.with_layout(Layout::top_down_justified(Align::Min), |ui| {
+                ui.spacing_mut().button_padding = vec2(14.0, 9.0);
+                for (i, (n, path)) in discs.iter().enumerate() {
+                    let file = path.rsplit('\\').next().unwrap_or_default();
+                    if ui.button(format!("Disc {n}")).on_hover_text(file).clicked() {
+                        clicked = Some(i);
+                    }
+                }
+            });
+        });
+        dialog::footer(ui, "", |ui| cancel = dialog::button(ui, true, "Cancel").clicked());
+    });
+    dialog::Answer { clicked, closed: !open || cancel }
+}
+
 #[cfg(test)]
 pub(crate) fn popup_samples() -> dialog::testing::Samples {
     use dialog::testing::LONG;
@@ -3546,11 +3648,16 @@ pub(crate) fn popup_samples() -> dialog::testing::Samples {
         let buttons = ["Cancel", "Special K only", "ReShade only", "Keep both"].map(|t| (t, Look::Plain, ""));
         dialog::ask(ctx, "hooks", "Special K and ReShade", true, LONG, LONG, |_| {}, &buttons);
     };
+    let discs = |ctx: &egui::Context| {
+        let discs: Vec<_> = (1..12).map(|i| (i, format!("D:\\{LONG} (Disc {i}).iso"))).collect();
+        disc_popup(ctx, false, LONG, &discs);
+    };
     let mut all: dialog::testing::Samples = vec![
         ("playnite", "Import from Playnite".into(), playnite(false)),
         ("playnite sure", "Import from Playnite".into(), playnite(true)),
         ("question", "question".into(), Box::new(question)),
         ("hooks", "hooks".into(), Box::new(hooks)),
+        ("discs", "discs".into(), Box::new(discs)),
     ];
     all.extend(collections::samples());
     all.extend(stores::samples());

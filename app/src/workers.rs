@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 pub enum Event {
     LibraryChanged,
     GameUpdated(i64),
+    /// A game about to start, and its discs when it has several.
+    Discs(Box<Game>, Vec<(u32, String)>),
     Error(String),
     Info(String),
     /// Playnite folder + dry-run report, or why it couldn't be read.
@@ -960,6 +962,16 @@ impl Workers {
             t.ctx.request_repaint();
         });
         Ok(())
+    }
+
+    /// Looks for a game's other discs before it starts. `others`: games whose own disc isn't offered.
+    pub fn find_discs(&self, g: Game, others: Vec<Game>) {
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let discs = gamut_core::roms::discs(&g, &others);
+            let _ = tx.send(Event::Discs(Box::new(g), discs));
+            ctx.request_repaint();
+        });
     }
 
     /// Looks up the save folder on PCGamingWiki, keeps it and opens it.
