@@ -1,10 +1,13 @@
 //! Controller input turned into UI actions on a background thread.
 //! PlayStation pads are read over HID (like games do; Windows.Gaming.Input doesn't see DSX's virtual
 //! DualSense); everything else (Xbox/XInput, …) through gilrs.
+use crate::glyphs::Look;
 use crate::ui::Nav;
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use gilrs::{Axis, Button, EventType, Gilrs};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::CString;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,12 +43,23 @@ const RATE: Duration = Duration::from_millis(95);
 const SCROLL_RATE: Duration = Duration::from_millis(45);
 /// After input from one device, others are ignored this long (a remapper's mirrored copy).
 const LEAD: Duration = Duration::from_millis(400);
+/// The same press from two devices this close together: one is the other's copy.
+const TWIN: Duration = Duration::from_millis(100);
 const STICK: f32 = 0.55;
 const SONY: u16 = 0x054c;
+const NINTENDO: u16 = 0x057e;
+const MICROSOFT: u16 = 0x045e;
 /// DualSense, DualSense Edge.
 const DUALSENSE: [u16; 2] = [0x0ce6, 0x0df2];
 /// DualShock 4 (v1, v2), its USB wireless adapter.
 const DUALSHOCK4: [u16; 3] = [0x05c4, 0x09cc, 0x0ba0];
+
+/// The `Look` of the controller in use.
+static LOOK: AtomicU8 = AtomicU8::new(0);
+
+pub fn look() -> Look {
+    [Look::Xbox, Look::PlayStation, Look::Nintendo][LOOK.load(Ordering::Relaxed) as usize % 3]
+}
 
 pub fn start(ctx: egui::Context) -> Receiver<Pad> {
     let (tx, rx) = unbounded();
@@ -155,6 +169,62 @@ impl Lead {
     }
 }
 
+/// Most other controllers have Xbox's buttons.
+fn look_of(vendor: Option<u16>, name: &str) -> Look {
+    let name = name.to_lowercase();
+    let named = |words: &[&str]| words.iter().any(|w| name.contains(w));
+    match vendor {
+        Some(SONY) => Look::PlayStation,
+        Some(NINTENDO) => Look::Nintendo,
+        Some(MICROSOFT) => Look::Xbox,
+        _ if named(&["playstation", "dualsense", "dualshock", "ps3", "ps4", "ps5"]) => Look::PlayStation,
+        _ if named(&["nintendo", "switch", "joy-con"]) => Look::Nintendo,
+        _ => Look::Xbox,
+    }
+}
+
+/// Finds out which buttons to show: those of the controller used last, or else of the first one connected.
+#[derive(Default)]
+struct Looks {
+    used: Option<u64>,
+    last: Option<(u64, Pad, Instant)>,
+    /// Remappers' Xbox copies of a PlayStation pad: they show its buttons.
+    copies: HashSet<u64>,
+    known: HashMap<u64, Look>,
+}
+
+impl Looks {
+    /// The connected devices, HID ones first.
+    fn connected(&mut self, list: &[(u64, Look)]) {
+        self.known = list.iter().copied().collect();
+        let sony = list.iter().any(|(_, l)| *l == Look::PlayStation);
+        self.copies.retain(|id| sony && self.known.contains_key(id));
+        self.used = self.used.filter(|id| self.known.contains_key(id)).or(list.first().map(|l| l.0));
+    }
+
+    /// Every press, also the ones `Lead` ignores.
+    fn press(&mut self, src: u64, p: Pad, now: Instant, accepted: bool) {
+        if let Some((other, _, _)) = self.last.filter(|(id, q, t)| *id != src && *q == p && now - *t < TWIN) {
+            let sony = |id: u64| self.known.get(&id) == Some(&Look::PlayStation);
+            match (sony(src), sony(other)) {
+                (true, false) => _ = self.copies.insert(other),
+                (false, true) => _ = self.copies.insert(src),
+                _ => {}
+            }
+        }
+        self.last = Some((src, p, now));
+        if accepted {
+            self.used = Some(src);
+        }
+    }
+
+    /// None while no controller is connected: what was shown stays.
+    fn look(&self) -> Option<Look> {
+        let id = self.used?;
+        if self.copies.contains(&id) { Some(Look::PlayStation) } else { self.known.get(&id).copied() }
+    }
+}
+
 struct HidPad {
     dev: hidapi::HidDevice,
     path: CString,
@@ -170,7 +240,9 @@ fn run(tx: Sender<Pad>, ctx: egui::Context) {
     let mut hid = hidapi::HidApi::new().map_err(|e| log::warn!("HID unavailable: {e}")).ok();
     let mut pads: Vec<HidPad> = Vec::new();
     let mut next_id = 1u64 << 32;
-    let mut gil_src: std::collections::HashMap<usize, Src> = Default::default();
+    let mut gil_src: HashMap<usize, Src> = Default::default();
+    let mut gil_looks: BTreeMap<usize, Look> = Default::default();
+    let mut looks = Looks::default();
     let mut scanned = Instant::now() - Duration::from_secs(60);
     let mut lead = Lead::default();
     let mut out: Vec<(u64, Pad)> = Vec::new();
@@ -179,6 +251,9 @@ fn run(tx: Sender<Pad>, ctx: egui::Context) {
         // gilrs: button presses as events (no missed quick taps), direction from state.
         if let Some(g) = gil.as_mut() {
             while let Some(ev) = g.next_event() {
+                if matches!(ev.event, EventType::Connected | EventType::Disconnected) {
+                    gil_looks.remove(&ev.id.into());
+                }
                 if let EventType::ButtonPressed(b, _) = ev.event {
                     if let Some(p) = gilrs_action(b) {
                         out.push((usize::from(ev.id) as u64, p));
@@ -190,7 +265,13 @@ fn run(tx: Sender<Pad>, ctx: egui::Context) {
                     }
                 }
             }
+            gil_looks.retain(|i, _| g.gamepads().any(|(id, _)| usize::from(id) == *i));
             for (id, p) in g.gamepads() {
+                gil_looks.entry(id.into()).or_insert_with(|| {
+                    let look = look_of(p.vendor_id(), p.os_name());
+                    log::info!("controller: {} ({:04x}), {look:?} buttons", p.os_name(), p.vendor_id().unwrap_or(0));
+                    look
+                });
                 let s = gil_src.entry(id.into()).or_default();
                 let mut v = Vec::new();
                 let ry = p.value(Axis::RightStickY);
@@ -243,8 +324,13 @@ fn run(tx: Sender<Pad>, ctx: egui::Context) {
             });
         }
 
+        let mut list: Vec<(u64, Look)> = pads.iter().map(|p| (p.id, Look::PlayStation)).collect();
+        list.extend(gil_looks.iter().map(|(id, l)| (*id as u64, *l)));
+        looks.connected(&list);
         for (src, p) in out.drain(..) {
-            if lead.accept(src, now) {
+            let accepted = lead.accept(src, now);
+            looks.press(src, p, now, accepted);
+            if accepted {
                 if p == Pad::Screenshot {
                     crate::shots::trigger();
                     continue;
@@ -252,6 +338,10 @@ fn run(tx: Sender<Pad>, ctx: egui::Context) {
                 let _ = tx.send(p);
                 ctx.request_repaint();
             }
+        }
+        if let Some(l) = looks.look().filter(|l| *l != look()) {
+            LOOK.store(l as u8, Ordering::Relaxed);
+            ctx.request_repaint();
         }
         let idle = pads.is_empty() && gil.as_ref().is_none_or(|g| g.gamepads().next().is_none());
         std::thread::sleep(Duration::from_millis(if idle { 250 } else { 8 }));
@@ -382,6 +472,61 @@ mod tests {
         let s = parse(&r, true).unwrap();
         assert_eq!(s.dir, Some(Nav::Up));
         assert!(s.buttons[0] && s.buttons[4] && !s.buttons[1]);
+    }
+
+    #[test]
+    fn makers_and_names_give_the_buttons() {
+        for (vendor, name, look) in [
+            (Some(SONY), "Wireless Controller", Look::PlayStation),
+            (Some(NINTENDO), "Pro Controller", Look::Nintendo),
+            (Some(MICROSOFT), "Controller for a PS5", Look::Xbox),
+            (Some(0x1234), "DualShock-like", Look::PlayStation),
+            (None, "Wired Pad for Nintendo Switch", Look::Nintendo),
+            (None, "unknown", Look::Xbox),
+        ] {
+            assert_eq!(look_of(vendor, name), look, "{name}");
+        }
+        for l in [Look::Xbox, Look::PlayStation, Look::Nintendo] {
+            assert_eq!([Look::Xbox, Look::PlayStation, Look::Nintendo][l as usize], l, "as look() reads it");
+        }
+    }
+
+    #[test]
+    fn buttons_follow_the_controller_in_use() {
+        const HID: u64 = 1 << 32;
+        let (t, ms) = (Instant::now(), Duration::from_millis);
+        let (sony, xbox, switch) = ((HID, Look::PlayStation), (0, Look::Xbox), (1, Look::Nintendo));
+        let mut l = Looks::default();
+        l.connected(&[]);
+        assert_eq!(l.look(), None);
+        l.connected(&[xbox]);
+        assert_eq!(l.look(), Some(Look::Xbox), "connected, not used yet");
+        l.connected(&[sony, xbox, switch]);
+        assert_eq!(l.look(), Some(Look::Xbox), "another one connecting changes nothing");
+        l.press(1, Pad::Confirm, t, true);
+        assert_eq!(l.look(), Some(Look::Nintendo));
+        l.press(HID, Pad::Confirm, t + ms(50), false);
+        assert_eq!(l.look(), Some(Look::PlayStation), "a copy of the same press");
+        l.press(0, Pad::Back, t + ms(1000), true);
+        l.press(HID, Pad::Confirm, t + ms(1050), false);
+        assert_eq!(l.look(), Some(Look::Xbox), "another button isn't a copy");
+        l.press(0, Pad::Back, t + ms(2000), true);
+        l.press(HID, Pad::Back, t + ms(2200), false);
+        assert_eq!(l.look(), Some(Look::Xbox), "too late for a copy");
+        l.press(HID, Pad::Back, t + ms(3000), true);
+        assert_eq!(l.look(), Some(Look::PlayStation));
+        l.press(0, Pad::Back, t + ms(3005), false);
+        l.press(0, Pad::Back, t + ms(4000), true);
+        assert_eq!(l.look(), Some(Look::PlayStation), "the copy came second");
+        // Without the PlayStation pad, it's an ordinary Xbox one.
+        l.connected(&[xbox, switch]);
+        assert_eq!(l.look(), Some(Look::Xbox));
+        l.connected(&[switch]);
+        assert_eq!(l.look(), Some(Look::Nintendo), "the one in use is gone");
+        l.connected(&[sony, xbox]);
+        l.press(0, Pad::Back, t + ms(5000), true);
+        l.press(0, Pad::Back, t + ms(5050), true);
+        assert_eq!(l.look(), Some(Look::Xbox));
     }
 
     #[test]

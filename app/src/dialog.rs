@@ -1,4 +1,5 @@
 //! The frame around popups: a title strip, what scrolls, and a bar of buttons that's always visible.
+use crate::glyphs::{self, Btn};
 use crate::theme::{self, ACCENT, ACCENT_2, TEXT};
 use crate::tint;
 use egui::{pos2, vec2, Align, Color32, Context, CornerRadius, Id, Key, Layout, Margin, ModalResponse, Rect, Response, RichText, ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2};
@@ -70,6 +71,12 @@ pub fn header(ui: &mut Ui, rect: Rect, title: &str, hint: &str, open: &mut bool)
     if r.on_hover_text(hint).clicked() || esc(ui) {
         *open = false;
     }
+}
+
+/// Text on the right of the title strip. Call it right after `show` opens, with a short title.
+pub fn header_note(ui: &Ui, text: &str) {
+    let at = pos2(ui.min_rect().right() - PAD - 42.0, ui.min_rect().top() + HEADER / 2.0);
+    ui.painter().text(at, egui::Align2::RIGHT_CENTER, text, egui::FontId::proportional(theme::body()), theme::TEXT_DIM());
 }
 
 /// Esc was pressed, for this popup: it's on top, and no dropdown is open (that closes first).
@@ -165,6 +172,16 @@ pub fn paint_footer(ui: &Ui, rect: Rect) {
 /// The bar of buttons, with an optional note on its left. They keep the order they're added in
 /// (a popup opened with a controller starts on its first widget).
 pub fn footer<R>(ui: &mut Ui, note: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let left = |ui: &mut Ui| _ = ui.add(egui::Label::new(theme::note(note)).wrap());
+    footer_with(ui, |ui| if !note.is_empty() { left(ui) }, add)
+}
+
+/// The bar of buttons, with the controller's buttons on its left, as many as fit.
+pub fn footer_keys<R>(ui: &mut Ui, keys: &[(Btn, &str)], add: impl FnOnce(&mut Ui) -> R) -> R {
+    footer_with(ui, |ui| glyphs::hints(ui, keys), add)
+}
+
+fn footer_with<R>(ui: &mut Ui, left: impl FnOnce(&mut Ui), add: impl FnOnce(&mut Ui) -> R) -> R {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), FOOTER), Sense::hover());
     paint_footer(ui, rect);
     let inner = rect.shrink2(vec2(PAD, 0.0));
@@ -182,12 +199,8 @@ pub fn footer<R>(ui: &mut Ui, note: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
         ui.data_mut(|d| d.insert_temp(id, w));
         ui.ctx().request_discard("footer width");
     }
-    if !note.is_empty() {
-        let left = inner.with_max_x(inner.right() - w - 14.0);
-        ui.scope_builder(UiBuilder::new().max_rect(left).layout(Layout::left_to_right(Align::Center)), |ui| {
-            ui.add(egui::Label::new(theme::note(note)).wrap());
-        });
-    }
+    let rest = inner.with_max_x(inner.right() - w - 14.0);
+    left(&mut ui.new_child(UiBuilder::new().max_rect(rest).layout(Layout::left_to_right(Align::Center))));
     buttons.inner
 }
 
@@ -381,6 +394,7 @@ mod tests {
         all.extend(crate::health_ui::samples());
         all.extend(crate::picker::samples());
         all.extend(crate::achievements::samples());
+        all.extend(crate::search_pop::samples());
         all
     }
 
@@ -398,7 +412,7 @@ mod tests {
                 assert!(top > first.top() + HEADER + 10.0, "{name} in {screen:?}: {top} is too close to the title");
                 let at = format!("{name} in {screen:?}");
                 assert!(first.width() <= screen.x - 77.0 && first.height() <= screen.y - 57.0, "{at}: {first:?}");
-                let no_footer = ["health", "covers", "banners", "icons", "ra", "several"].iter().any(|n| name.starts_with(n));
+                let no_footer = ["health", "covers", "banners", "icons", "ra", "several", "search"].iter().any(|n| name.starts_with(n));
                 for _ in 0..25 {
                     run.scroll(first.center(), -120.0, draw);
                     let rect = rect(&run);
@@ -451,6 +465,26 @@ mod tests {
             seen += 1;
         }
         assert_eq!(seen, want.len());
+    }
+
+    #[test]
+    fn controller_hints_fit() {
+        let _colors = theme::COLORS.read();
+        for (width, all) in [(700.0, true), (400.0, false)] {
+            let mut run = Run::new(vec2(1280.0, 720.0));
+            run.frames(&mut |ctx| {
+                show(ctx, "hints", "Title", Size::Cards(width), false, &mut true, |ui| {
+                    header_note(ui, "12 games");
+                    footer_keys(ui, &[(Btn::South, "Pick"), (Btn::East, "Close"), (Btn::Shoulders, "Another section")], |ui| _ = button(ui, true, "Done"));
+                });
+            });
+            let at = |t: &str| run.texts().into_iter().find(|x| x.0 == t).map(|x| x.1);
+            let (title, note, done) = (at("Title").unwrap(), at("12 games").unwrap(), at("Done").unwrap());
+            assert!((title.center().y - note.center().y).abs() < 8.0 && note.left() > title.right(), "{title:?} {note:?}");
+            assert_eq!(at("Another section").is_some(), all);
+            assert_eq!(at("LB").is_some(), all, "never half of one");
+            assert!((at("A").unwrap().center().y - done.center().y).abs() < 3.0);
+        }
     }
 
     #[test]

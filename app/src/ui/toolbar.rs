@@ -1,5 +1,6 @@
 //! The top bar: tabs, the library's search, Filters panel, sort and view, and the app buttons, in one row.
 use super::*;
+use crate::glyphs::{self, Btn};
 use crate::editor;
 use crate::stats_tab::num;
 use crate::theme::TEXT;
@@ -24,7 +25,7 @@ const APP: [(&str, &str); 8] = [
     ("Refresh", "Rescan Steam (and its collections) and sync the stores in Settings → Stores"),
     ("Random game", "Open a random game from the ones shown (Ctrl+R)"),
     ("Settings", ""),
-    ("Big screen", "Full screen, controller-friendly (F11, or View on a controller)"),
+    ("Big screen", "Full screen, controller-friendly (F11, or the View, PS or - button on a controller)"),
 ];
 const TOOLS: std::ops::RangeInclusive<usize> = 1..=4;
 const REFRESH: usize = 4;
@@ -574,8 +575,8 @@ impl GamutApp {
             ui.add_space((ui.available_height() / 2.0 - 40.0).max(0.0));
             ui.label(theme::note(text));
             // In big screen, A does it too (see handle_pad).
-            let label = button.map(|b| if self.big.is_some() { format!("{b}  (A)") } else { b.into() });
-            if label.is_some_and(|b| ui.button(b).clicked()) {
+            let click = |ui: &mut Ui, b| if self.big.is_some() { glyphs::button(ui, b, Btn::South, None, 0.0) } else { ui.button(b) };
+            if button.is_some_and(|b| click(ui, b).clicked()) {
                 self.show_all();
             }
         });

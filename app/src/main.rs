@@ -9,6 +9,7 @@ mod dlc_view;
 mod editor;
 mod gray;
 mod gamepad;
+mod glyphs;
 mod health_ui;
 mod keycheck;
 mod sessions_view;

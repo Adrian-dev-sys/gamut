@@ -39,6 +39,12 @@
   Start/Options/Create = game menu (`game_menu_window`, the right-click menu as a dialog), LB/RB = top tabs
   (quick filters and then the pages in big screen), LT/RT = page, R3 = big screen's filters, View/PS = big
   screen. L3 does nothing: it's easy to press while moving.
+- Button glyphs (`glyphs.rs`): drawn, not images, for Xbox, PlayStation and Nintendo. `Btn` is a place on the controller, as
+  Gamut's actions are: the bottom button is A, Cross or Nintendo's B. `Looks` (`gamepad.rs`) picks the set: the controller
+  used last, or the first one connected; by maker (USB vendor id), else by name, else Xbox. If an Xbox pad and a PlayStation pad
+  send the same press within `TWIN`, the Xbox one is a remapper's copy (DSX) and shows PlayStation buttons until
+  that pad is gone. If the real pad is hidden (HidHide), only the copy is seen. The app passes the set on each frame with `set_look`
+  (kept per egui context, so tests don't share it).
 - Dialogs with controller: `raw_input_hook` sends Tab/Shift+Tab for the D-pad (text fields keep arrows),
   Enter for A, Escape for B (closes the dialog on top, or its open dropdown first). A dialog opened from the controller
   gets a Tab so its first widget is focused; ✕ buttons aren't focusable. One focus move per frame; extra
@@ -50,6 +56,7 @@
   Save as collection. Leaving restores zoom and windowed mode; `track_window` pauses meanwhile so the saved
   placement isn't overwritten.
 - Filters and sort popup (`FilterPop`, R3 or the bar's buttons): Store, Platform, Tag, Status and Sort by.
+  Both popups use `dialog::show` with the controller's buttons in the footer (`footer_keys`) and the game count in the title (`header_note`).
   Left/right or LB/RB changes section, A picks (again to turn off), X clears the filters, B/R3 closes. It edits
   the same filters as the Filters panel. `handle_pad` gives it the controller first, like `search_pop`.
 - Achievements, Statistics and Screenshots with controller (`ui/pages.rs`, in and out of big screen): the D-pad
@@ -67,7 +74,8 @@
   search box) opens it at the bottom. It's painted, not focusable, and types by injecting `Event::Text` /
   Backspace / Ctrl+A into the focused field. A types, X deletes, Y space, LB/RB shift, B closes.
 - Search: Y/Triangle focuses the search box; in big screen it opens `search_pop.rs`, a centered on-screen
-  keyboard (A types, X deletes, B/Y close) that filters the grid live.
+  keyboard (A types, X deletes, B/Y close) that filters the grid live. Its keys give the focus back to the field, with the
+  cursor at the end, so a real keyboard can go on typing.
 - The grid keeps `GRID_MARGIN` above the first row and below the last so the cursor outline/glow isn't clipped.
 
 ## Animations

@@ -1,6 +1,7 @@
 //! On-screen keyboard for the controller: types into whichever text field has focus (see `raw_input_hook`).
 use crate::gamepad::Pad;
-use crate::theme::{ACCENT, CARD, CARD_HI, PANEL, TEXT, TEXT_DIM};
+use crate::glyphs::{self, Btn};
+use crate::theme::{ACCENT, CARD, CARD_HI, PANEL, TEXT};
 use crate::ui::Nav;
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontId, Rect, Stroke, StrokeKind};
 
@@ -104,13 +105,8 @@ impl Osk {
                             let on = self.row == ROWS.len() && (from..to).contains(&self.col);
                             key(at(ROWS.len(), from, to), label, on, label == "Shift" && self.shift);
                         }
-                        p.text(
-                            pos2(rect.center().x, rect.bottom() - 9.0),
-                            Align2::CENTER_CENTER,
-                            "A type · X delete · Y space · LB/RB shift · B done",
-                            FontId::proportional(13.5),
-                            TEXT_DIM(),
-                        );
+                        let hints = [(Btn::South, "Type"), (Btn::West, "Delete"), (Btn::North, "Space"), (Btn::Shoulders, "Shift"), (Btn::East, "Done")];
+                        glyphs::paint_hints(p, pos2(rect.center().x, rect.bottom() - 9.0), 22.0, 13.5, &hints);
                     });
             });
     }

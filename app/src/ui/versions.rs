@@ -890,6 +890,41 @@ mod tests {
         assert_eq!(run.color("Make main"), None);
     }
 
+    /// The D-pad and A are arrows and Enter on the game page (`raw_input_hook`).
+    #[test]
+    fn controller_reaches_the_versions_from_play() {
+        let _colors = theme::COLORS.read();
+        let (v, _) = sample_versions();
+        let (mut picked, mut start) = (Vec::new(), true);
+        let mut run = Run::new(vec2(800.0, 600.0));
+        let mut draw = |ctx: &egui::Context| {
+            egui::Area::new(egui::Id::unique("test")).show(ctx, |ui| {
+                picked.extend(buttons(ui, &v.all(1), 1, true, &HashSet::new(), false));
+                ui.add_space(4.0);
+                let play = ui.add(egui::Button::new("Play PC recomp").min_size(vec2(220.0, 44.0)));
+                if std::mem::take(&mut start) {
+                    play.request_focus();
+                }
+            });
+        };
+        run.frames(&mut draw);
+        assert_eq!(run.focused().as_deref(), Some("Play PC recomp"));
+        let mut go = |key| {
+            run.key(key, &mut draw);
+            run.frames(&mut draw);
+            run.focused().unwrap_or_default()
+        };
+        assert!(["Switch 2", "PC recomp"].contains(&go(Key::ArrowUp).as_str()));
+        (0..2).for_each(|_| _ = go(Key::ArrowRight));
+        assert_eq!(go(Key::ArrowRight), "Make main");
+        go(Key::Enter);
+        (0..2).for_each(|_| _ = go(Key::ArrowLeft));
+        assert_eq!(go(Key::ArrowLeft), "Switch 2");
+        go(Key::Enter);
+        assert_eq!(go(Key::ArrowDown), "Play PC recomp");
+        assert_eq!(picked, [Pick::MakeMain, Pick::Show(2)]);
+    }
+
     #[test]
     fn only_another_version_can_be_made_main() {
         let (v, mut games) = sample_versions();

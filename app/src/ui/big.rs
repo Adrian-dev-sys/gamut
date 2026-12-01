@@ -2,6 +2,7 @@
 use super::toolbar::{count_text, lit_ui, x_rect, Facet};
 use super::*;
 use crate::gamepad::Pad;
+use crate::glyphs::{self, Btn};
 use crate::stats_tab::{fit, num};
 use crate::theme::TEXT;
 use egui::Align2;
@@ -80,22 +81,22 @@ fn bar(ui: &mut Ui, b: &Bar) -> Vec<Ask> {
             ui.add_space(8.0);
         }
         if b.search.is_empty() {
-            if button(ui, "Search  (Y)") {
+            if glyphs::button(ui, RichText::new("Search").size(15.0), Btn::North, None, 0.0).clicked() {
                 asks.push(Ask::Search);
             }
         } else {
             let text = short(ui, &format!("Search: {}", b.search), long);
-            if clearable(ui, text, "Clear search", Ask::ClearSearch, &mut asks) {
+            if clearable(ui, text, Btn::North, "Clear search", Ask::ClearSearch, &mut asks) {
                 asks.push(Ask::Search);
             }
         }
         if b.active.is_empty() {
-            if button(ui, "Filters  (R3)") {
+            if glyphs::button(ui, RichText::new("Filters").size(15.0), Btn::Stick, None, 0.0).clicked() {
                 asks.push(Ask::Filters(0));
             }
         } else {
-            let text = short(ui, &format!("Filters: {}  (R3)", b.active.len()), 240.0);
-            if clearable(ui, text, "Clear filters", Ask::ClearFilters, &mut asks) {
+            let text = short(ui, &format!("Filters: {}", b.active.len()), 240.0);
+            if clearable(ui, text, Btn::Stick, "Clear filters", Ask::ClearFilters, &mut asks) {
                 asks.push(Ask::Filters(0));
             }
         }
@@ -123,9 +124,9 @@ fn bar(ui: &mut Ui, b: &Bar) -> Vec<Ask> {
 }
 
 /// A lit button with an ✕ that asks for `clear`; true when the rest of it is clicked.
-fn clearable(ui: &mut Ui, text: std::sync::Arc<egui::Galley>, tip: &str, clear: Ask, asks: &mut Vec<Ask>) -> bool {
-    let size = vec2(text.size().x + 2.0 * ui.spacing().button_padding.x + 24.0, 0.0);
-    let r = lit_ui(ui, |ui| ui.add(egui::Button::new((text, egui::Atom::grow())).min_size(size)));
+fn clearable(ui: &mut Ui, text: std::sync::Arc<egui::Galley>, btn: Btn, tip: &str, clear: Ask, asks: &mut Vec<Ask>) -> bool {
+    let width = text.size().x + 2.0 * ui.spacing().button_padding.x + 24.0;
+    let r = lit_ui(ui, |ui| glyphs::button(ui, text, btn, Some(egui::Atom::grow()), width));
     if theme::x_at(ui, x_rect(r.rect), r.id.with("x")).on_hover_text(tip).clicked() {
         asks.push(clear);
         return false;
@@ -137,25 +138,23 @@ fn clearable(ui: &mut Ui, text: std::sync::Arc<egui::Galley>, tip: &str, clear: 
 pub(super) fn hints(ui: &mut Ui) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        let keys = [("A", "Open / Play"), ("B", "Back"), ("X", "Favorite"), ("Y", "Search"), ("R3", "Filters"), ("Start", "Menu"), ("LB/RB", "Tab"), ("LT/RT", "Page"), ("View / PS", "Exit big screen")];
-        for (k, v) in keys {
-            key_hint(ui, k, v);
-        }
+        let keys = [
+            (Btn::South, "Open / Play"),
+            (Btn::East, "Back"),
+            (Btn::West, "Favorite"),
+            (Btn::North, "Search"),
+            (Btn::Stick, "Filters"),
+            (Btn::Menu, "Menu"),
+            (Btn::Shoulders, "Tab"),
+            (Btn::Triggers, "Page"),
+            (Btn::View, "Exit big screen"),
+        ];
+        glyphs::hints(ui, &keys);
         let keyboard = fit(ui, "Keyboard: arrows, Enter, Esc, F11", FontId::proportional(13.0), TEXT_DIM(), f32::INFINITY);
         if keyboard.size().x < ui.available_width() {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(keyboard));
         }
     });
-}
-
-fn key_hint(ui: &mut Ui, key: &str, what: &str) {
-    egui::Frame::new()
-        .fill(CARD_HI())
-        .corner_radius(CornerRadius::same(4))
-        .inner_margin(egui::Margin::symmetric(7, 2))
-        .show(ui, |ui| ui.label(RichText::new(key).strong().size(14.0)));
-    ui.label(RichText::new(what).color(TEXT_DIM()).size(14.0));
-    ui.add_space(10.0);
 }
 
 /// What the popup changes.
@@ -279,7 +278,7 @@ impl FilterPop {
         false
     }
 
-    /// Draws the popup; true when it should close (B, Done, Esc or a click outside).
+    /// Draws the popup; true when it should close (✕, Done, Esc or a click outside).
     pub(super) fn show(&mut self, ctx: &egui::Context, c: &mut Choices, count: &str) -> bool {
         let keys = [
             (Key::ArrowLeft, Pad::Nav(Nav::Left)),
@@ -298,40 +297,26 @@ impl FilterPop {
             self.pad(p, c);
         }
         self.row = self.row.min(c.len(self.section).saturating_sub(1));
-        let mut close = false;
-        let screen = ctx.content_rect();
-        let width = (screen.width() - 80.0).min(860.0);
-        let frame = egui::Frame::new().fill(theme::PANEL()).stroke(Stroke::new(1.0, theme::edge())).corner_radius(CornerRadius::same(12)).inner_margin(egui::Margin::same(20));
-        let resp = theme::popup(ctx, egui::Id::unique("filter_pop"), frame, Color32::TRANSPARENT, |ui| {
-            ui.set_width(width);
-            theme::raised_widgets(ui);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Filters and sort").font(theme::bold(22.0)));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new(count).color(TEXT_DIM()).size(15.0)));
+        let (mut open, mut done) = (true, false);
+        // Always as tall, so it doesn't jump around between sections.
+        let size = dialog::Size::Full(vec2(900.0, 650.0));
+        dialog::show(ctx, "filter_pop", "Filters and sort", size, false, &mut open, |ui| {
+            dialog::header_note(ui, count);
+            dialog::bar(ui, |ui| self.sections(ui, c));
+            let margin = egui::Margin { left: dialog::PAD as i8, right: dialog::PAD as i8, top: 12, bottom: 14 };
+            egui::Frame::new().inner_margin(margin).show(ui, |ui| {
+                let height = ui.available_height() - dialog::FOOTER;
+                self.list(ui, c, height);
             });
-            ui.add_space(8.0);
-            self.sections(ui, c);
-            ui.add_space(8.0);
-            let height = (screen.height() - 330.0).clamp(ROW_H * 3.0, ROW_H * 11.0);
-            self.list(ui, c, height);
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui.add_enabled(c.filtered(), egui::Button::new(RichText::new("Clear filters").size(15.0)).sense(Sense::CLICK)).clicked() {
+            let keys = [(Btn::South, "Pick"), (Btn::East, "Close"), (Btn::West, "Clear"), (Btn::Shoulders, "Section"), (Btn::Triggers, "Page")];
+            dialog::footer_keys(ui, &keys, |ui| {
+                if dialog::button(ui, c.filtered(), "Clear filters").clicked() {
                     c.clear();
                 }
-                if ui.add(egui::Button::new(RichText::new("Done").size(15.0)).sense(Sense::CLICK)).clicked() {
-                    close = true;
-                }
-            });
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                for (k, v) in [("A", "Pick"), ("LB/RB", "Section"), ("LT/RT", "Page"), ("X", "Clear filters"), ("B", "Close")] {
-                    key_hint(ui, k, v);
-                }
+                done = dialog::main_button(ui, true, "Done").clicked();
             });
         });
-        close || resp.should_close()
+        done || !open
     }
 
     /// One box per section with what's picked in it.
@@ -367,15 +352,17 @@ impl FilterPop {
     fn list(&mut self, ui: &mut Ui, c: &mut Choices, height: f32) {
         let mut click = None;
         let picked = c.picked(self.section);
-        let frame = egui::Frame::new().fill(theme::well()).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::same(4));
+        let frame = egui::Frame::new().fill(theme::well()).stroke(Stroke::new(1.0, theme::edge())).corner_radius(8).inner_margin(4);
         frame.show(ui, |ui| {
-            // Every section is as tall, so the popup doesn't jump around.
+            let height = height - 10.0;
             ui.set_height(height);
             ui.spacing_mut().item_spacing.y = 0.0;
             let mut area = egui::ScrollArea::vertical().id_salt(("filter_pop", self.section)).auto_shrink([false, false]).max_height(height);
             if std::mem::take(&mut self.follow) {
-                let top = self.row as f32 * ROW_H;
-                let y = if self.seen.1 == 0.0 || top < self.seen.0 { top } else { self.seen.0.max(top + ROW_H - self.seen.1) };
+                // With a row to spare, as the scroll area fades its ends.
+                let top = (self.row as f32 - 1.0).max(0.0) * ROW_H;
+                let bottom = (self.row + 2) as f32 * ROW_H;
+                let y = if self.seen.1 == 0.0 || top < self.seen.0 { top } else { self.seen.0.max(bottom - self.seen.1) };
                 area = area.vertical_scroll_offset(y);
             }
             let out = area.show_rows(ui, ROW_H, c.len(self.section), |ui, rows| {
@@ -494,32 +481,46 @@ impl GamutApp {
 }
 
 #[cfg(test)]
+struct Lib {
+    picked: [String; 4],
+    query: [String; 4],
+    items: [Vec<(String, usize)>; 4],
+    sort: Sort,
+}
+
+#[cfg(test)]
+impl Lib {
+    fn new() -> Self {
+        let list = |n: usize, name: &str| (0..n).map(|i| (format!("{name} {i}"), i + 1)).collect();
+        Lib { picked: Default::default(), query: Default::default(), items: [list(2, "Store"), list(30, "A platform with a long name"), list(300, "Tag"), Vec::new()], sort: Sort::Name }
+    }
+
+    fn choices(&mut self) -> Choices<'_> {
+        let names = [("Store", "All stores"), ("Platform", "All platforms"), ("Tag", "All tags"), ("Status", "Any status")];
+        let mut rows = names.into_iter().zip(&mut self.picked).zip(&mut self.query).zip(&self.items);
+        let facets = std::array::from_fn(|_| {
+            let ((((label, all), picked), query), items) = rows.next().unwrap();
+            Facet { label, all, picked, query, items }
+        });
+        Choices { facets, sort: &mut self.sort }
+    }
+}
+
+#[cfg(test)]
+pub(super) fn samples() -> dialog::testing::Samples {
+    let pop = |section| {
+        let mut lib = Lib::new();
+        lib.picked[1] = "A platform with a long name 4".into();
+        let mut pop = FilterPop::new(section, &lib.choices());
+        Box::new(move |ctx: &egui::Context| _ = pop.show(ctx, &mut lib.choices(), "1,128 of 12,950 games")) as Box<dyn FnMut(&egui::Context)>
+    };
+    [("big filters", 1), ("big status", 3), ("big sort", SORT)].map(|(n, s)| (n, "filter_pop".into(), pop(s))).into()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-
-    struct Lib {
-        picked: [String; 4],
-        query: [String; 4],
-        items: [Vec<(String, usize)>; 4],
-        sort: Sort,
-    }
-
-    impl Lib {
-        fn new() -> Self {
-            let list = |n: usize, name: &str| (0..n).map(|i| (format!("{name} {i}"), i + 1)).collect();
-            Lib { picked: Default::default(), query: Default::default(), items: [list(2, "Store"), list(30, "A platform with a long name"), list(300, "Tag"), Vec::new()], sort: Sort::Name }
-        }
-
-        fn choices(&mut self) -> Choices<'_> {
-            let names = [("Store", "All stores"), ("Platform", "All platforms"), ("Tag", "All tags"), ("Status", "Any status")];
-            let mut rows = names.into_iter().zip(&mut self.picked).zip(&mut self.query).zip(&self.items);
-            let facets = std::array::from_fn(|_| {
-                let ((((label, all), picked), query), items) = rows.next().unwrap();
-                Facet { label, all, picked, query, items }
-            });
-            Choices { facets, sort: &mut self.sort }
-        }
-    }
+    use crate::glyphs::Look;
 
     #[test]
     fn controller_picks_filters_and_sort() {
@@ -595,12 +596,15 @@ mod tests {
                     count: "1,128 of 12,950 games".into(),
                     any_shown: true,
                 };
+                let look = if long { Look::Xbox } else { Look::PlayStation };
                 let found = draw(size, |ui| {
+                    glyphs::set_look(ui.ctx(), look);
                     egui::Frame::new().inner_margin(egui::Margin::symmetric(18, 10)).show(ui, |ui| {
                         bar(ui, &b);
                         hints(ui);
                     });
                 });
+                assert!(found.iter().filter(|(t, _)| t == "Exit big screen").count() == 2 && found.iter().filter(|(t, _)| t == "Search" || t == "Filters").count() >= 2);
                 assert!(found.iter().any(|(t, _)| t == "Screenshots") && found.iter().any(|(t, _)| t.starts_with("Sort: ")));
                 for (i, (a, r)) in found.iter().enumerate() {
                     assert!(r.right() <= size.x - 10.0, "{size:?}: {a:?} {r:?}");
@@ -620,6 +624,7 @@ mod tests {
             lib.picked[2] = "Tag 250".into();
             let mut pop = FilterPop::new(2, &lib.choices());
             let mut frame = 0;
+            let mut seen = Vec::new();
             let found = draw(size, |ui| {
                 // Opens on the picked tag, then up past the top of the list.
                 if frame == 3 {
@@ -627,7 +632,19 @@ mod tests {
                 }
                 frame += 1;
                 assert!(!pop.show(ui.ctx(), &mut lib.choices(), "12 of 2,950 games"));
+                let above = pop.row as f32 * ROW_H - pop.seen.0;
+                seen.push((above, pop.seen.1 - above));
             });
+            for (above, below) in [seen[2], *seen.last().unwrap()] {
+                assert!(above >= ROW_H - 1.0 && below >= 2.0 * ROW_H - 1.0, "{size:?}: {above} {below}");
+            }
+            // Down past the end of the list.
+            let (top, height) = pop.seen;
+            let rows = ((top + height) / ROW_H) as usize - pop.row;
+            (0..rows).for_each(|_| _ = pop.pad(Pad::Nav(Nav::Down), &mut lib.choices()));
+            draw(size, |ui| _ = pop.show(ui.ctx(), &mut lib.choices(), ""));
+            let below = pop.seen.0 + pop.seen.1 - pop.row as f32 * ROW_H;
+            assert!(below >= 2.0 * ROW_H - 1.0 && pop.seen.0 > top, "{size:?}: {below}");
             let at = |t: &str| found.iter().find(|(x, _)| x == t).unwrap_or_else(|| panic!("{size:?}: no {t}")).1;
             let screen = Rect::from_min_size(pos2(0.0, 0.0), size).shrink(8.0);
             for t in ["Filters and sort", "Sort by", "Tag 242", "Clear filters", "Done", "Close"] {

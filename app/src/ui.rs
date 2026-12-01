@@ -972,7 +972,7 @@ impl GamutApp {
         self.shots.was_full = None;
         match self.big.take() {
             Some(zoom) => {
-                self.filter_pop = None;
+                (self.filter_pop, self.search_pop) = (None, None);
                 ctx.set_zoom_factor(zoom);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
             }
@@ -3124,6 +3124,7 @@ impl eframe::App for GamutApp {
                 self.focus_search = true;
             }
         });
+        crate::glyphs::set_look(&ctx, crate::gamepad::look());
         let mut actions = Vec::new();
         let grid_shown = self.ach_tab.is_none() && self.stats_tab.is_none() && !self.shots_tab && !self.coll_tab;
         if !grid_shown || self.popup() || self.any_dialog() || self.big.is_some() {
@@ -3321,9 +3322,9 @@ impl eframe::App for GamutApp {
                 }
             }
         }
-        if let Some(sp) = self.search_pop.as_mut() {
-            let n = self.view.len();
-            if sp.show(&ctx, &mut self.search, n) {
+        if self.search_pop.is_some() {
+            let count = self.shown_count();
+            if self.search_pop.as_mut().is_some_and(|sp| sp.show(&ctx, &mut self.search, &count)) {
                 self.close_search();
             }
         }
@@ -3754,6 +3755,7 @@ pub(crate) fn popup_samples() -> dialog::testing::Samples {
     all.extend(collections::samples());
     all.extend(versions::samples());
     all.extend(stores::samples());
+    all.extend(big::samples());
     all
 }
 
