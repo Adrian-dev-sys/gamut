@@ -45,7 +45,8 @@ enum Read {
     Files(&'static [&'static str], &'static str),
     Dolphin,
     RetroArch,
-    Switch(&'static [&'static str], &'static str),
+    Switch,
+    Switch2,
     Ps3,
     Ps4,
     Vita,
@@ -65,7 +66,7 @@ struct Kind {
 }
 
 const ROMS: &[&str] = &["roms", "games"];
-const SWITCH: Read = Read::Switch(&["nsp", "xci"], "Nintendo Switch");
+const SWITCH: Read = Read::Switch;
 
 const KINDS: &[Kind] = &[
     Kind { id: "azahar", name: "Azahar", exes: &["azahar"], games: ROMS, read: Read::Files(&["3ds", "cci", "cxi", "3dsx"], "Nintendo 3DS"), args: "\"{rom}\"" },
@@ -75,7 +76,7 @@ const KINDS: &[Kind] = &[
     Kind { id: "dolphin", name: "Dolphin", exes: &["dolphin"], games: ROMS, read: Read::Dolphin, args: "--exec=\"{rom}\" --batch" },
     Kind { id: "duckstation", name: "DuckStation", exes: &["duckstation*"], games: ROMS, read: Read::Files(&["cue", "chd", "pbp", "iso"], "Sony PlayStation"), args: "-batch -fullscreen \"{rom}\"" },
     Kind { id: "eden", name: "Eden", exes: &["eden"], games: ROMS, read: SWITCH, args: "-f -g \"{rom}\"" },
-    Kind { id: "lichii", name: "Lichii / Eglantine", exes: &["lichii", "eglantine"], games: &["switch 2 roms", "roms"], read: Read::Switch(&["nup"], "Nintendo Switch 2"), args: "-f -g \"{rom}\"" },
+    Kind { id: "lichii", name: "Lichii / Eglantine", exes: &["lichii", "eglantine"], games: &["switch 2 roms", "roms"], read: Read::Switch2, args: "-f -g \"{rom}\"" },
     Kind { id: "fceux", name: "FCEUX", exes: &["fceux*"], games: ROMS, read: Read::Files(&["nes", "fds"], "Nintendo Entertainment System"), args: "\"{rom}\"" },
     Kind { id: "pcsx2", name: "PCSX2", exes: &["pcsx2*"], games: ROMS, read: Read::Files(&["iso", "chd", "cso"], "Sony PlayStation 2"), args: "-fullscreen -- \"{rom}\"" },
     Kind { id: "ppsspp", name: "PPSSPP", exes: &["ppssppwindows64", "ppssppwindows"], games: ROMS, read: Read::Files(&["iso", "cso", "chd", "pbp"], "Sony PlayStation Portable"), args: "\"{rom}\" --fullscreen" },
@@ -514,7 +515,8 @@ fn read(how: Read, dir: &Path) -> Vec<Rom> {
             .iter()
             .flat_map(|(exts, platform, _)| files(dir, exts).into_iter().map(|p| Rom::new(p.clone(), rom_name(&p), platform)))
             .collect(),
-        Read::Switch(exts, platform) => switch(files(dir, exts), platform),
+        Read::Switch => switch(files(dir, &["nsp", "xci"])),
+        Read::Switch2 => switch2(dir),
         Read::Ps3 => ps3(dir),
         Read::Ps4 => entries(dir).into_iter().filter_map(|d| sony(&d, "sce_sys\\param.sfo", "eboot.bin", &["gd"], "Sony PlayStation 4")).collect(),
         Read::Vita => entries(dir).into_iter().filter_map(|d| sony(&d, "sce_sys\\param.sfo", "eboot.bin", &["gd", "gp"], "Sony PlayStation Vita")).collect(),
@@ -542,17 +544,22 @@ fn has_ext(p: &Path, exts: &[&str]) -> bool {
 }
 
 fn files(dir: &Path, exts: &[&str]) -> Vec<PathBuf> {
-    fn walk(dir: &Path, exts: &[&str], depth: u32, out: &mut Vec<PathBuf>) {
+    files_except(dir, exts, &mut |_| false)
+}
+
+/// Doesn't look inside the folders `skip` picks.
+fn files_except(dir: &Path, exts: &[&str], skip: &mut dyn FnMut(&Path) -> bool) -> Vec<PathBuf> {
+    fn walk(dir: &Path, exts: &[&str], skip: &mut dyn FnMut(&Path) -> bool, depth: u32, out: &mut Vec<PathBuf>) {
         for p in entries(dir) {
             if has_ext(&p, exts) && p.is_file() {
                 out.push(p);
-            } else if depth > 0 && p.is_dir() {
-                walk(&p, exts, depth - 1, out);
+            } else if depth > 0 && p.is_dir() && !skip(&p) {
+                walk(&p, exts, skip, depth - 1, out);
             }
         }
     }
     let mut out = Vec::new();
-    walk(dir, exts, DEPTH, &mut out);
+    walk(dir, exts, skip, DEPTH, &mut out);
     out
 }
 
@@ -611,21 +618,18 @@ fn switch_id(path: &str) -> Option<(String, Part)> {
     Some((format!("{:016X}", id & !0x1FFF), part))
 }
 
-fn switch(files: Vec<PathBuf>, platform: &str) -> Vec<Rom> {
+fn switch(files: Vec<PathBuf>) -> Vec<Rom> {
     static EXTRA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(update|dlcs?)\b").unwrap());
     let mut out: Vec<Rom> = Vec::new();
     for p in files {
         let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
-        let mut rom = Rom::new(p.clone(), rom_name(&p), platform);
-        // A .nup holds the game with its updates and DLC, so its name says nothing.
-        if !has_ext(&p, &["nup"]) {
-            match switch_id(&name) {
-                Some((id, Part::Game)) => rom.id = id,
-                Some(_) => continue,
-                // "Game + Update" holds the game too.
-                None if EXTRA.is_match(&name) && !name.contains('+') => continue,
-                None => {}
-            }
+        let mut rom = Rom::new(p.clone(), rom_name(&p), "Nintendo Switch");
+        match switch_id(&name) {
+            Some((id, Part::Game)) => rom.id = id,
+            Some(_) => continue,
+            // "Game + Update" holds the game too.
+            None if EXTRA.is_match(&name) && !name.contains('+') => continue,
+            None => {}
         }
         match out.iter_mut().find(|r| !rom.id.is_empty() && r.id == rom.id) {
             Some(r) => r.same.push(p),
@@ -633,6 +637,57 @@ fn switch(files: Vec<PathBuf>, platform: &str) -> Vec<Rom> {
         }
     }
     out
+}
+
+/// .nup files (a game with its updates and DLC) and unpacked games.
+fn switch2(dir: &Path) -> Vec<Rom> {
+    const P: &str = "Nintendo Switch 2";
+    let mut out = Vec::new();
+    let nups = files_except(dir, &["nup"], &mut |d| {
+        let Some(mains) = unpacked(d) else { return false };
+        let name = title(&d.file_name().unwrap_or_default().to_string_lossy());
+        let mut mains = mains.into_iter();
+        match mains.next() {
+            Some(main) => out.push(Rom { same: mains.collect(), ..Rom::new(main, name, P) }),
+            None => log::warn!("emulator scan: nothing in {} has all the game's files", d.display()),
+        }
+        true
+    });
+    out.extend(nups.into_iter().map(|p| Rom::new(p.clone(), rom_name(&p), P)));
+    out
+}
+
+/// None: not an unpacked Switch game. Else each `exefs\main` that has all it needs to start, best first:
+/// the game's own, then the newest update's. An update on top of a whole game may hold only the changed files;
+/// one without it holds everything.
+fn unpacked(dir: &Path) -> Option<Vec<PathBuf>> {
+    let updates = entries(&dir.join("updates")).into_iter();
+    let mut updates: Vec<(u64, PathBuf)> = updates.filter_map(|p| Some((p.file_name()?.to_str()?.parse().ok()?, p))).collect();
+    updates.sort_by_key(|u| std::cmp::Reverse(u.0));
+    let parts = [dir.to_path_buf(), dir.join("base")].into_iter().chain(updates.into_iter().map(|u| u.1));
+    let parts: Vec<PathBuf> = parts.filter(|p| p.join("exefs").is_dir()).collect();
+    let whole = |p: &PathBuf| {
+        let exefs = p.join("exefs");
+        let data = p.join("romfs").is_dir() || entries(&exefs).iter().any(|f| has_ext(f, &["romfs"]));
+        data && exefs.join("main").is_file() && exefs.join("main.npdm").is_file()
+    };
+    (!parts.is_empty()).then(|| parts.iter().filter(|p| whole(p)).map(|p| p.join("exefs\\main")).collect())
+}
+
+/// The unpacked game's folder that an `exefs\main` is in: itself, its base or one of its updates.
+pub fn unpacked_folder(main: &Path) -> Option<&Path> {
+    let named = |p: &Path, n: &str| p.file_name().is_some_and(|f| f.eq_ignore_ascii_case(n));
+    let exefs = main.parent().filter(|p| named(main, "main") && named(p, "exefs"))?;
+    let dir = exefs.parent()?;
+    let up = dir.parent()?;
+    let version = dir.file_name()?.to_str()?.bytes().all(|b| b.is_ascii_digit());
+    Some(if named(dir, "base") {
+        up
+    } else if version && named(up, "updates") {
+        up.parent()?
+    } else {
+        dir
+    })
 }
 
 /// The text values of a PARAM.SFO.
@@ -747,18 +802,21 @@ fn tidy(s: &str) -> String {
 
 /// "Last Story, The (USA) (En,Fr).rvz" -> "The Last Story".
 fn rom_name(p: &Path) -> String {
+    title(&p.file_stem().unwrap_or_default().to_string_lossy())
+}
+
+fn title(stem: &str) -> String {
     static GROUPS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\([^)]*\)|\[[^\]]*\]").unwrap());
     static PARTS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\s*\+\s*(update|dlc)\b.*$").unwrap());
     static END: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)([ _]v\d+(\.\d+)+[a-z]?|[ -]sw2)$").unwrap());
     static THE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^([^,]+), (The|A|An)\b(.*)$").unwrap());
-    let stem = p.file_stem().unwrap_or_default().to_string_lossy().to_string();
-    let s = GROUPS.replace_all(&stem, " ");
+    let s = GROUPS.replace_all(stem, " ");
     let s = PARTS.replace(s.trim(), "");
     let s = tidy(&END.replace(s.trim(), ""));
     let s = THE.replace(&s, "$2 $1$3").to_string();
     // Scene-style names have no spaces.
     let s = if s.contains(' ') { s } else { clean_name(&s) };
-    if s.is_empty() { stem } else { s }
+    if s.is_empty() { stem.to_string() } else { s }
 }
 
 // ---- Discs ----
@@ -930,9 +988,54 @@ mod tests {
             "A [01000000000B8000][v0].nsp", "A [01000000000B8800][v1].nsp", "A [01000000000B9001].nsp", "A copy [01000000000B8000].xci",
             "B.nsp", "B Update v1.nsp", "B [DLC Pack].nsp", "C + Update.nsp",
         ];
-        let found = switch(files.map(PathBuf::from).to_vec(), "Nintendo Switch");
+        let found = switch(files.map(PathBuf::from).to_vec());
         assert_eq!(names(&found), ["A", "B", "C"]);
         assert_eq!(found[0].same, [PathBuf::from("A copy [01000000000B8000].xci")]);
+    }
+
+    #[test]
+    fn unpacked_switch_2_games_start_what_has_all_their_files() {
+        let t = Tmp::new("sw2");
+        let part = |dir: &str, files: &[&str]| files.iter().for_each(|f| _ = t.file(&format!("{dir}/{f}"), b""));
+        const ALL: &[&str] = &["exefs/main", "exefs/main.npdm", "romfs/data.bin"];
+        // Everything is in the updates: the newest whole one.
+        part("Only Updates_v2.0.1a/base", &["exefs/.listing"]);
+        part("Only Updates_v2.0.1a/updates/65536", ALL);
+        part("Only Updates_v2.0.1a/updates/655360", ALL);
+        part("Only Updates_v2.0.1a/updates/917504", &["exefs/main", "exefs/main.npdm"]);
+        part("Only Updates_v2.0.1a/updates/999999_old", ALL);
+        // A whole game comes before its updates.
+        part("Both/base", ALL);
+        part("Both/updates/65536", ALL);
+        part("deeper/Dr. Plain", &["exefs/main", "exefs/main.npdm", "exefs/data.romfs"]);
+        // Nothing can start, and nothing inside an unpacked game is a game.
+        part("Broken", &["exefs/main", "romfs/Extra.nup", "romfs/Inner/exefs/main", "romfs/Inner/exefs/main.npdm", "romfs/Inner/romfs/a"]);
+        part("updates", &["notes.txt"]);
+        part(".", &["Packed Update.nup"]);
+        let found = read(Read::Switch2, &t.0);
+        let got: Vec<_> = found.iter().map(|r| (r.name.as_str(), r.path.strip_prefix(&t.0).unwrap().display().to_string())).collect();
+        let want = [
+            ("Both", r"Both\base\exefs\main"),
+            ("Only Updates", r"Only Updates_v2.0.1a\updates\655360\exefs\main"),
+            ("Packed Update", "Packed Update.nup"),
+            ("Dr. Plain", r"deeper\Dr. Plain\exefs\main"),
+        ];
+        assert_eq!(got, want.map(|(n, p)| (n, p.to_string())));
+        assert!(found.iter().all(|r| r.platform == "Nintendo Switch 2"));
+        // Its size is the whole game's, updates included.
+        for (main, folder) in [
+            (r"D:\r\G\updates\655360\exefs\main", Some(r"D:\r\G")),
+            (r"D:\r\G\Base\ExeFS\main", Some(r"D:\r\G")),
+            (r"D:\r\G\exefs\main", Some(r"D:\r\G")),
+            (r"D:\r\base\G.iso", None),
+            (r"D:\r\G\main", None),
+        ] {
+            assert_eq!(unpacked_folder(Path::new(main)), folder.map(Path::new), "{main}");
+        }
+        // An entry set to start another of its updates is the same game.
+        let other = t.path(r"Both\updates\65536\exefs\main");
+        let g = game(1, "Renamed", "Nintendo Switch 2", "e.exe", &format!("-f -g \"{other}\""));
+        assert_eq!(Index::new(&[g]).state(&found[0]), State::Known);
     }
 
     #[test]

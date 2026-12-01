@@ -183,6 +183,9 @@ pub fn game_size(g: &Game, shared: &std::collections::HashSet<std::path::PathBuf
             let files = std::fs::read_dir(dir).ok()?.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file()) && same(e));
             return Some(files.map(|e| e.metadata().map(|m| m.len()).unwrap_or(0)).sum::<u64>() as i64);
         }
+        if let Some(whole) = roms::unpacked_folder(rom) {
+            return Some(dir_size(whole) as i64);
+        }
         // PS3 "Game\PS3_GAME\USRDIR\EBOOT.BIN", Wii U "title\code\x.rpx": size the whole game.
         while let Some(p) = dir.parent().filter(|_| {
             let n = dir.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
