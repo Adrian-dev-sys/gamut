@@ -339,8 +339,10 @@ fn unlaunchable(g: &Game) -> bool {
 
 /// Has nothing of the user's that removing it would lose (`Library::move_launch` moves the rest).
 fn removable(g: &Game) -> bool {
-    let own = [&g.notes, &g.tags, &g.actions, &g.script_before, &g.script_after, &g.save_dir];
-    g.source == Source::Custom && g.user_score.is_none() && health::store(g).is_empty() && own.iter().all(|v| v.as_deref().is_none_or(|s| s.trim().is_empty()))
+    let own = [&g.notes, &g.tags, &g.actions, &g.script_before, &g.script_after, &g.save_dir, &g.display];
+    let status = g.completion.as_deref().is_none_or(|c| c.trim().is_empty() || c == "Not Played");
+    let set = !status || g.user_score.is_some() || g.specialk.is_some() || g.reshade.is_some() || g.auto_hdr;
+    g.source == Source::Custom && !set && health::store(g).is_empty() && own.iter().all(|v| v.as_deref().is_none_or(|s| s.trim().is_empty()))
 }
 
 /// What `apply` did.
@@ -761,9 +763,10 @@ fn rom_name(p: &Path) -> String {
 
 // ---- Discs ----
 
+static DISC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\((?:disc|disk|cd) ?(\d{1,2})(?: of \d{1,2})?\)").unwrap());
+
 /// What comes before "(Disc 2)" in a file name, and the 2.
 fn disc_of(p: &Path) -> Option<(String, u32)> {
-    static DISC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\((?:disc|disk|cd) ?(\d{1,2})(?: of \d{1,2})?\)").unwrap());
     let name = p.file_name()?.to_string_lossy().to_string();
     let c = DISC.captures(&name)?;
     let ext = p.extension().unwrap_or_default().to_string_lossy().to_lowercase();
@@ -799,7 +802,7 @@ fn group_discs(roms: Vec<Rom>) -> Vec<Rom> {
 
 /// May have several discs: cheap, without touching the disk.
 pub fn has_discs(g: &Game) -> bool {
-    g.installed && g.source == Source::Custom && g.args.as_deref().is_some_and(|a| disc_of(Path::new(a.trim().trim_end_matches('"'))).is_some())
+    g.installed && g.source == Source::Custom && g.args.as_deref().is_some_and(|a| DISC.is_match(a))
 }
 
 /// A game's discs as (number, path) when it has at least two, in order, without those `others` start.
@@ -1004,7 +1007,7 @@ mod tests {
 
         let usa1 = t.path("Saga (USA) (Disc 1).cue");
         let usa2 = t.path("Saga (USA) (Disc 2).cue");
-        for args in [format!("-batch \"{usa1}\""), format!("-- {usa1}")] {
+        for args in [format!("-batch \"{usa1}\""), format!("-- {usa1}"), format!("\"{usa1}\" -cfg \"a\\b\"")] {
             let g = game(1, "Saga", "P", "emu.exe", &args);
             assert!(has_discs(&g));
             assert_eq!(discs(&g, &[g.clone()]), [(1, usa1.clone()), (2, usa2.clone())]);
@@ -1148,6 +1151,12 @@ mod tests {
         games[2].notes = Some("mine".into());
         let State::Fix(f) = &scan(&s, &games).0.into_iter().find(|f| f.name == "Park - Adventure").unwrap().state else { panic!() };
         assert!(f.keep.is_none() && f.platform.is_some());
+        (games[2].notes, games[2].completion) = (None, Some("Beaten".into()));
+        assert!(!removable(&games[2]));
+        games[2].completion = Some("Not Played".into());
+        assert!(removable(&games[2]));
+        games[2].auto_hdr = true;
+        assert!(!removable(&games[2]));
         // Hidden entries aren't linked.
         games[5].hidden = true;
         assert!(scan(&s, &games).0.iter().any(|f| f.name == "Ben - Force" && f.state == State::New && f.twin));

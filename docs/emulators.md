@@ -33,7 +33,7 @@ top bar → Scan folders → Emulator games). Settings are `roms` in config.toml
   - GameCube/Wii isn't what the disc says: the platform changes. If the right platform has exactly one entry with that name,
     and it has nothing to start, that one gets the launch instead and the wrong copy is removed. Playtime, sessions,
     favorite and collections move (`Library::move_launch`). Not offered when the wrong copy has notes, tags, a score,
-    actions, scripts or a save folder.
+    a status (other than Not Played), actions, scripts, a save folder or its own HDR, display, Special K or ReShade setting.
 - **Link**: exactly one entry has the name (`health::name_key`) and platform, and it's visible, not installed, has no exe
   and no store. Anything else with that name: new, marked "Same name in library" and unticked.
 - `roms::apply` checks every entry again and skips what changed since the scan.

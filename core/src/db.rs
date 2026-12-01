@@ -545,7 +545,7 @@ impl Library {
             tx.execute(
                 "INSERT INTO games (source, source_id, name, installed, exe, args, work_dir, added, platform)
                  VALUES ('custom', '', ?1, 1, ?2, ?3, ?4, ?5, ?6)",
-                params![name, l.exe, l.args, l.work_dir, crate::now(), platform],
+                params![name, l.exe, l.args, l.work_dir, crate::now(), (!platform.is_empty()).then_some(platform)],
             )?;
         }
         tx.commit()?;
@@ -561,13 +561,14 @@ impl Library {
         Ok(())
     }
 
-    /// Before removing a duplicate: `keep` gets its launch, playtime, favorite, sessions and collections.
+    /// Before removing a duplicate: `keep` gets its launch, playtime, favorite, sessions, collections and (if it has none) links.
     pub fn move_launch(&mut self, keep: i64, gone: i64) -> Result<()> {
         let tx = self.conn.transaction()?;
         tx.execute(
             "UPDATE games SET installed = o.installed, install_dir = NULL, install_size = o.install_size, exe = o.exe, args = o.args,
              work_dir = o.work_dir, playtime_min = games.playtime_min + o.playtime_min, play_count = games.play_count + o.play_count,
-             last_played = MAX(games.last_played, o.last_played), favorite = MAX(games.favorite, o.favorite)
+             last_played = MAX(games.last_played, o.last_played), favorite = MAX(games.favorite, o.favorite),
+             links = COALESCE(games.links, o.links)
              FROM games AS o WHERE games.id = ?1 AND o.id = ?2",
             [keep, gone],
         )?;
