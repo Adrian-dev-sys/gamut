@@ -36,6 +36,7 @@ Build only in the repo's `target`: never set `CARGO_TARGET_DIR` or make other bu
 - `docs/scanners.md` – folder scanners: finding game folders/collections, main exe guess, name cleanup, review and import.
 - `docs/emulators.md` – emulator scanner: finding emulators, reading games per system, matching, fixes and links, multi-disc games.
 - `docs/game-details.md` – sorting name, user score, notes, links, Edit game popup, extra actions, before/after scripts, install size, icon, save folder (PCGamingWiki), HowLongToBeat, Playnite extras, uninstall.
+- `docs/versions.md` – versions of a game on one tile: groups, main version, folding rules, badges, switching, suggestions.
 - `docs/health.md` – Library health: missing exe/ROM/folder/drive, no launcher, same-platform duplicates, skip/ignore settings.
 - `docs/screenshots.md` – F12 capture for non-Steam games (HDR tone-mapping), Steam screenshot import, Screenshots tabs and viewer.
 - `docs/igdb.md` – IGDB metadata/art for non-Steam games: Twitch credentials, strict matching, pipeline, manual fill (Steam, GOG, IGDB, VNDB).

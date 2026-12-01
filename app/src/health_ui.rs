@@ -49,7 +49,8 @@ impl HealthDialog {
         (self.rx, self.stale) = (Some(rx), false);
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, games: &[Game], platforms: &[(String, usize)]) -> Option<HealthOut> {
+    /// `same`: whether the user grouped two games as versions of one, which aren't duplicates.
+    pub fn show(&mut self, ctx: &egui::Context, games: &[Game], platforms: &[(String, usize)], same: &dyn Fn(i64, i64) -> bool) -> Option<HealthOut> {
         if let Some(r) = self.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             (self.issues, self.rx) = (r, None);
         }
@@ -59,7 +60,8 @@ impl HealthDialog {
         let (mut out, mut open) = (None, true);
         let size = dialog::Size::Full(egui::vec2(860.0, 760.0));
         dialog::show(ctx, "library_health", "Library health", size, false, &mut open, |ui| {
-            let issues = self.issues.clone();
+            let mut issues = self.issues.clone();
+            issues.retain(|i| i.problem != Problem::Duplicate || !i.ids.iter().all(|&id| same(id, i.ids[0])));
             let (dups, rest): (Vec<&Issue>, Vec<&Issue>) = issues.iter().partition(|i| i.problem == Problem::Duplicate);
             let (absent, broken): (Vec<&Issue>, Vec<&Issue>) = rest.into_iter().partition(|i| i.problem == Problem::NotInstalled);
             dialog::bar(ui, |ui| theme::toolbar(ui, |ui| {
@@ -291,7 +293,7 @@ fn sample() -> (HealthDialog, Vec<Game>) {
 #[cfg(test)]
 pub fn samples() -> crate::dialog::testing::Samples {
     let (mut d, games) = sample();
-    vec![("health", "library_health".into(), Box::new(move |ctx| _ = d.show(ctx, &games, &[])))]
+    vec![("health", "library_health".into(), Box::new(move |ctx| _ = d.show(ctx, &games, &[], &|_, _| false)))]
 }
 
 #[cfg(test)]
@@ -307,7 +309,7 @@ mod tests {
         let mut run = Run::new(egui::vec2(1280.0, 900.0));
         let duplicate = ["Remove the", "Not a", "Keep"].iter().any(|t| text.starts_with(t));
         d.issues = if duplicate { vec![d.issues.remove(3)] } else { vec![d.issues.remove(0)] };
-        let mut draw = |ctx: &egui::Context| out.extend(d.show(ctx, &games, &[]));
+        let mut draw = |ctx: &egui::Context| out.extend(d.show(ctx, &games, &[], &|_, _| false));
         run.frames(&mut draw);
         if duplicate {
             let at = egui::pos2(640.0, 450.0);
@@ -317,6 +319,22 @@ mod tests {
         run.click(text, &mut draw);
         assert!(out.len() <= 1);
         (out.pop().unwrap_or(HealthOut::Close), d)
+    }
+
+    #[test]
+    fn grouped_versions_arent_duplicates() {
+        let _colors = theme::COLORS.read();
+        for grouped in [false, true] {
+            let (mut d, games) = sample();
+            d.issues = vec![d.issues.remove(3)];
+            let mut run = Run::new(egui::vec2(1280.0, 900.0));
+            let mut draw = |ctx: &egui::Context| _ = d.show(ctx, &games, &[], &|_, _| grouped);
+            run.frames(&mut draw);
+            (0..5).for_each(|_| run.scroll(egui::pos2(640.0, 450.0), -200.0, &mut draw));
+            run.frames(&mut draw);
+            let shown = run.texts().iter().any(|t| t.0 == "Not a duplicate");
+            assert_eq!(shown, !grouped);
+        }
     }
 
     #[test]

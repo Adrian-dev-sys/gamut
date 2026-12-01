@@ -36,6 +36,7 @@ pub mod steam_collections;
 pub mod status;
 pub mod sync;
 pub mod vdf;
+pub mod versions;
 pub mod vndb;
 
 pub use config::Config;

@@ -4,6 +4,7 @@ use crate::editor::{self, field_ui, gap, row};
 use crate::theme::TEXT;
 use egui::Align2;
 use gamut_core::model::{Collection, Rule};
+use gamut_core::versions::Folds;
 use std::collections::HashMap;
 
 /// Tiles are at least this wide, and wider to fill the row.
@@ -18,12 +19,12 @@ pub(super) const FAVORITES: i64 = -1;
 pub(super) type Stats = HashMap<i64, (usize, Vec<i64>)>;
 
 /// Counts each collection's games and picks its covers; the same `seed` picks the same ones.
-fn pick_covers(colls: &[Collection], games: &[Game], seed: u64) -> Stats {
+fn pick_covers(colls: &[Collection], games: &[Game], folds: &Folds, seed: u64) -> Stats {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let one = |c: &Collection| {
         let mut n = 0;
         let mut covers = Vec::new();
-        for g in games.iter().filter(|g| !g.hidden && contains(c, g)) {
+        for g in tiles_in(c, games, folds).into_iter().map(|i| &games[i]) {
             n += 1;
             if g.has_cover {
                 let mut h = DefaultHasher::new();
@@ -71,6 +72,17 @@ pub(super) fn contains(c: &Collection, g: &Game) -> bool {
                 && (tags.is_empty() || if r.all_tags { tags.iter().all(has) } else { tags.iter().any(has) })
         }
     }
+}
+
+/// Whether a dynamic collection is for unplayed games.
+pub(super) fn unplayed_only(c: &Collection) -> bool {
+    c.rule.as_ref().is_some_and(|r| unplayed(&r.completion))
+}
+
+/// The tiles an opened collection shows (indexes into `games`), without hidden games.
+fn tiles_in(c: &Collection, games: &[Game], folds: &Folds) -> Vec<usize> {
+    let v = (0..games.len()).filter(|&i| !games[i].hidden && contains(c, &games[i])).collect();
+    folds.fold(games, v, unplayed_only(c))
 }
 
 /// The active collection when it's hand-filled.
@@ -163,7 +175,7 @@ impl GamutApp {
 
     fn stats(&mut self) {
         if self.coll_stats.is_none() {
-            self.coll_stats = Some(pick_covers(&self.collections, &self.games, self.coll_seed));
+            self.coll_stats = Some(pick_covers(&self.collections, &self.games, &self.vers.folds, self.coll_seed));
         }
     }
 
@@ -317,7 +329,7 @@ impl GamutApp {
         let Some(mut d) = self.coll_dialog.take() else { return };
         let (mut close, mut open) = (false, true);
         let probe = Collection { id: 0, name: String::new(), rule: Some(d.rule.clone()), games: Default::default(), steam: None, sort: None };
-        let matching = self.games.iter().filter(|g| !g.hidden && contains(&probe, g)).count();
+        let matching = tiles_in(&probe, &self.games, &self.vers.folds).len();
         let lists = [&self.stores, &self.platforms, &self.tags, &self.completions];
         let mut save = false;
         coll_popup(ctx, &mut d, matching, lists, &mut save, &mut close, &mut open);
@@ -710,13 +722,33 @@ mod tests {
     }
 
     #[test]
+    fn versions_count_once() {
+        use gamut_core::versions::Group;
+        let mut games: Vec<Game> = (1..=4).map(|id| Game { id, has_cover: true, ..Game::new_custom(format!("Game {id}"), Some("D:\\g.exe".into())) }).collect();
+        games[1].platform = Some("Nintendo Switch 2".into());
+        let groups = [(1, Group { main: Some(1), games: vec![1, 2, 3] })].into();
+        let coll = |rule| Collection { id: 1, name: String::new(), rule, games: [2, 3, 4].into(), steam: None, sort: None };
+        let hand = coll(None);
+        let switch = coll(Some(Rule { platform: "Nintendo Switch 2".into(), ..Default::default() }));
+        let to_play = coll(Some(Rule { completion: "Not Played".into(), ..Default::default() }));
+        let shown = |c: &Collection, games: &[Game]| tiles_in(c, games, &Folds::new(&groups, games)).into_iter().map(|i| games[i].id).collect::<Vec<_>>();
+        assert_eq!((shown(&hand, &games), shown(&switch, &games), shown(&to_play, &games)), (vec![3, 4], vec![2], vec![1, 4]));
+        assert_eq!(pick_covers(&[hand], &games, &Folds::new(&groups, &games), 1)[&1].0, 2, "the tile says what opens");
+        games[2].playtime_min = 10;
+        assert_eq!(shown(&to_play, &games), [4], "another version was played");
+        games[2].hidden = true;
+        assert_eq!(shown(&to_play, &games), [1, 4]);
+    }
+
+    #[test]
     fn covers_are_picked_at_random() {
         let games: Vec<Game> = (0..40)
             .map(|i| Game { id: i, has_cover: i % 2 == 0, hidden: i == 0, ..Game::new_custom(format!("Game {i}"), None) })
             .collect();
         let coll = |id, games: std::ops::Range<i64>| Collection { id, name: String::new(), rule: None, games: games.collect(), steam: None, sort: None };
         let colls = [coll(1, 0..30), coll(2, 0..30), coll(3, 0..5)];
-        let a = pick_covers(&colls, &games, 7);
+        let folds = Folds::default();
+        let a = pick_covers(&colls, &games, &folds, 7);
         assert_eq!((a[&1].0, a[&1].1.len()), (29, 9));
         let mut few = a[&3].1.clone();
         few.sort();
@@ -725,8 +757,8 @@ mod tests {
         // The same until the seed changes, whatever happens to the games.
         let mut played = games.clone();
         played[20].last_played = 5;
-        assert_eq!(a, pick_covers(&colls, &played, 7));
-        assert_ne!(a[&1], pick_covers(&colls, &games, 8)[&1]);
+        assert_eq!(a, pick_covers(&colls, &played, &folds, 7));
+        assert_ne!(a[&1], pick_covers(&colls, &games, &folds, 8)[&1]);
         assert_ne!(a[&1].1, a[&2].1);
     }
 

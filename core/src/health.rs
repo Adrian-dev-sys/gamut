@@ -243,7 +243,7 @@ pub fn loose_key(name: &str) -> String {
     if k.is_empty() { name_key(&name) } else { k }
 }
 
-fn words(name: &str) -> Vec<String> {
+pub(crate) fn words(name: &str) -> Vec<String> {
     name.replace(['™', '®'], " ")
         .replace(['\'', '’'], "")
         .split(|c: char| !c.is_alphanumeric())

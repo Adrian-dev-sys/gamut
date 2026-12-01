@@ -51,14 +51,18 @@ impl Col {
             Col::Score => Some(Sort::CriticScore),
         }
     }
-    fn text(self, g: &Game, mixed: &HashSet<String>) -> String {
+    fn text(self, g: &Game, mixed: &HashSet<String>, vers: &versions::Versions) -> String {
+        let t = vers.folds.total(g);
         match self {
             Col::Name => g.name.clone(),
-            Col::Platform => platform_tag(g, mixed),
+            Col::Platform => match vers.badges(g.id) {
+                b if b.is_empty() => platform_tag(g, mixed),
+                b => b.join(", "),
+            },
             Col::Completion => g.status().unwrap_or_default().to_string(),
-            Col::Playtime => if g.playtime_min > 0 { util::playtime(g.playtime_min) } else { String::new() },
-            Col::LastPlayed => if g.last_played > 0 { util::date(g.last_played) } else { String::new() },
-            Col::Added => if g.added > 0 { util::date(g.added) } else { String::new() },
+            Col::Playtime => if t.playtime_min > 0 { util::playtime(t.playtime_min) } else { String::new() },
+            Col::LastPlayed => if t.last_played > 0 { util::date(t.last_played) } else { String::new() },
+            Col::Added => if t.added > 0 { util::date(t.added) } else { String::new() },
             Col::Score => g.critic_score.map(|s| s.to_string()).unwrap_or_default(),
         }
     }
@@ -131,12 +135,12 @@ impl GamutApp {
         let key = egui::Id::unique("list_in_side");
         let was = ui.ctx().data_mut(|d| std::mem::replace(d.get_temp_mut_or(key, !side), side));
         if was != side {
-            if let Some(i) = self.selected.or(self.cursor).and_then(|id| self.view.iter().position(|&gi| self.games[gi].id == id)) {
+            if let Some(i) = self.selected.or(self.cursor).and_then(|id| self.view_pos(id)) {
                 self.scroll_to = Some((i as f32 * ROW_H - ui.available_height() / 3.0).max(0.0));
             }
         }
         let running = self.running();
-        let (games, view, thumbs, multi) = (&self.games, &self.view, &mut self.thumbs, &self.multi);
+        let (games, view, thumbs, multi, vers) = (&self.games, &self.view, &mut self.thumbs, &self.multi, &self.vers);
         let (colls, active) = (&self.collections, collections::active(&self.collections, self.collection));
         let cursor = self.cursor.filter(|_| self.kb_focus);
         let mut clicks: Vec<(i64, egui::Modifiers, bool)> = Vec::new();
@@ -184,19 +188,19 @@ impl GamutApp {
                             paint_star(p, pos2(left + 6.0, row.center().y), 6.5, true);
                             left += 18.0;
                         }
-                        if running.contains(&g.id) {
+                        if running.contains(&g.id) || vers.all(g.id).iter().any(|(id, _)| running.contains(id)) {
                             badge(p, pos2(left, row.center().y - 9.0), "RUNNING", GOOD());
                             left += 70.0;
                         }
                     }
                     let (size, color) = if c == Col::Name { (14.0, if in_multi || is_cursor { Color32::WHITE } else { TEXT() }) } else { (12.5, TEXT_DIM()) };
-                    let mut job = egui::text::LayoutJob::simple_singleline(c.text(g, &self.mixed), FontId::proportional(size), color);
+                    let mut job = egui::text::LayoutJob::simple_singleline(c.text(g, &self.mixed, vers), FontId::proportional(size), color);
                     job.wrap = egui::text::TextWrapping::truncate_at_width((right - left).max(10.0));
                     let galley = p.layout_job(job);
                     let y = row.center().y - if compact { 8.0 } else { 0.0 };
                     p.galley(pos2(left, y - galley.size().y / 2.0), galley, color);
                     if compact {
-                        let sub = [Col::LastPlayed, Col::Playtime].map(|c| c.text(g, &self.mixed)).into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("  ·  ");
+                        let sub = [Col::LastPlayed, Col::Playtime].map(|c| c.text(g, &self.mixed, vers)).into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("  ·  ");
                         let mut job = egui::text::LayoutJob::simple_singleline(sub, FontId::proportional(11.5), TEXT_DIM());
                         job.wrap = egui::text::TextWrapping::truncate_at_width((right - x - 8.0).max(10.0));
                         let galley = p.layout_job(job);
@@ -215,7 +219,7 @@ impl GamutApp {
                 if in_multi && multi.len() > 1 {
                     resp.context_menu(|ui| bulk_menu(ui, multi.len(), colls, active, actions));
                 } else {
-                    resp.context_menu(|ui| context_menu(ui, g, colls, actions));
+                    resp.context_menu(|ui| context_menu(ui, g, vers, games, colls, false, actions));
                 }
             }
         });

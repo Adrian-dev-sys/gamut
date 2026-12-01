@@ -2,7 +2,7 @@
 
 ## Top bar (`app/src/ui/toolbar.rs`)
 - One row: tabs, search, the open collection (if any), Filters, sort, cover size, Grid/List, game count, then the app buttons
-  (Scan folders, Health and Refresh are under Tools). `fit` folds it step by step from measured widths: shorter search, no count,
+  (Scan folders, Versions, Health and Refresh are under Tools). `fit` folds it step by step from measured widths: shorter search, no count,
   app buttons in Menu, size and Grid/List in View, and last the controls in a row of their own. Search always stays visible.
 - Status is `Game::status()` everywhere it's shown or filtered: a game with playtime or a last-played date and no status, or still Not Played, counts as Played. Saved statuses don't change. Launches don't count, as starting an install adds one.
 - Changing the search, a filter, the sort or the collection jumps to the top and clears the cursor (`Shown` in `ui.rs`); game updates don't.
@@ -15,7 +15,7 @@
 
 ## Sorting, cursor and selection
 - Sort: names use `util::nat_key` (digit runs compare as numbers, case-insensitive) for the Name sort and
-  every name tie-break.
+  every name tie-break. Versions of a game share one tile (`versions.md`).
 - Cursor (`GamutApp::cursor`, drawn white only while `kb_focus`): arrows, Home/End, PageUp/PageDown move it
   (`nav`, also the entry point for controller input), Enter opens the details popup, Space toggles it in the
   selection. Keys are ignored while typing, in another tab, or with any popup open. `nav` scrolls the cursor's
@@ -94,6 +94,6 @@ Kept cheap: they only repaint while running.
   otherwise they get a second row that wraps. When the tabs and buttons don't fit, the buttons fold into a "Menu" button.
 
 ## Store filter
-On consoles with both emulator and store copies (`mixed_platforms`), the card and list platform adds which one it is: "X360 · Xenia", "X360 · Xbox" (`platform_tag`; entries with neither stay "X360"). Other consoles keep the short label, as long tags squeeze titles. Details → Emulator shows it for every emulated game.
+On consoles with both emulator and store copies (`mixed_platforms`), the card and list platform adds which one it is: "X360 · Xenia", "X360 · Xbox" (`platform_tag`; entries with neither stay "X360"). Other consoles keep the short label, to keep them short. On cards it's a badge below the title. Details → Emulator shows it for every emulated game.
 
 "All stores" next to the platform picker (`store_of`: Steam, the row's `store`, or "No store"). Saved in config (`store`) and available to dynamic collections (`Rule.store`).

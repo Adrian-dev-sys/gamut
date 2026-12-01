@@ -236,9 +236,10 @@ pub fn apply(lib: &mut Library, store: Store, plan: &[Planned], decide: impl Fn(
 }
 
 /// Before removing a duplicate: the kept row takes over its store link, installed state and launch when it's a
-/// PC game (or one of the same console) without a store. (Links left on the removed row are skipped by `Library::delete`.)
+/// PC game (or one of the same console) without a store, and its place among its versions. (Links left on the removed row are skipped by `Library::delete`.)
 pub fn take_over(lib: &Library, keep: i64, gone: i64) -> Result<()> {
     let (Some(k), Some(g)) = (lib.get(keep)?, lib.get(gone)?) else { return Ok(()) };
+    lib.move_version(keep, gone)?;
     let pc = k.platform.as_deref().is_none_or(|p| p.trim().is_empty() || p.contains("PC"));
     if k.source != Source::Custom || !health::store(&k).is_empty() {
         return Ok(());
@@ -604,7 +605,10 @@ mod tests {
         assert_eq!(row(forza).exe.as_deref(), Some(xenia));
         // A console link never moves to a PC row.
         let pc = lib.add_custom(&Game::new_custom("Minecraft".into(), None)).unwrap();
+        lib.set_versions(None, Some(links["CONSOLE_4"]), &[links["CONSOLE_4"], forza]).unwrap();
         take_over(&lib, pc, links["CONSOLE_4"]).unwrap();
+        let g = lib.versions().unwrap().into_values().next().unwrap();
+        assert_eq!((g.main, g.games.contains(&pc), g.games.contains(&links["CONSOLE_4"])), (Some(pc), true, false), "takes its place among the versions");
         assert_eq!(lib.store_links("Xbox").unwrap()["CONSOLE_4"], links["CONSOLE_4"]);
         let _ = std::fs::remove_dir_all(dir);
     }

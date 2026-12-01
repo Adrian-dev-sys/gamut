@@ -109,6 +109,21 @@ fn kind(id: &str) -> Option<&'static Kind> {
     KINDS.iter().find(|k| k.id == id)
 }
 
+/// `Game::emulator`, or a known emulator's exe with arguments whatever the platform says.
+pub fn emulator(g: &Game) -> Option<String> {
+    g.emulator().or_else(|| {
+        g.args.as_deref().filter(|a| g.source == Source::Custom && !a.trim().is_empty())?;
+        let file = g.exe.as_deref()?.trim().rsplit(['\\', '/']).next()?.to_lowercase();
+        let stem = file.strip_suffix(".exe")?;
+        KINDS.iter().find(|k| k.exes.iter().any(|pat| wildcard(pat, stem))).map(|k| k.name.to_string())
+    })
+}
+
+/// Whether a lowercase text is an emulator's name.
+pub(crate) fn is_emulator(name: &str) -> bool {
+    KINDS.iter().any(|k| k.name.to_lowercase() == name || k.exes.contains(&name))
+}
+
 impl Emulator {
     pub fn name(&self) -> &str {
         kind(&self.kind).map_or(&self.kind, |k| k.name)

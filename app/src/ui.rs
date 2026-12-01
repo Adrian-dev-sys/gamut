@@ -29,6 +29,7 @@ mod storage;
 mod stores;
 mod toolbar;
 mod uninstall;
+mod versions;
 
 use gamut_core::model::Collection;
 
@@ -144,6 +145,53 @@ fn matches(g: &Game, filter: Filter, store: &str, platform: &str, tag: &str, com
         && (completion.is_empty() || completion_of(g) == completion)
 }
 
+/// The library's tiles in order (indexes into `gs`): filtered, then one per group of versions, then sorted.
+fn tiles_for(gs: &[Game], folds: &gamut_core::versions::Folds, s: &Shown, coll: Option<&Collection>) -> Vec<usize> {
+    let q = s.search.to_lowercase();
+    let [store, platform, tag, completion] = &s.picked;
+    let found = (0..gs.len())
+        .filter(|&i| {
+            let g = &gs[i];
+            matches(g, s.filter, store, platform, tag, completion)
+                && coll.is_none_or(|c| collections::contains(c, g))
+                && (q.is_empty() || g.name.to_lowercase().contains(&q))
+        })
+        .collect();
+    let mut v = folds.fold(gs, found, unplayed(completion) || coll.is_some_and(collections::unplayed_only));
+    let total = |i: usize| folds.total(&gs[i]);
+    match s.sort {
+        Sort::Name => v.sort_by_cached_key(|&i| util::nat_key(sort_name(&gs[i]))),
+        Sort::LastPlayed => v.sort_by_key(|&i| std::cmp::Reverse(total(i).last_played)),
+        Sort::Playtime => v.sort_by_key(|&i| std::cmp::Reverse(total(i).playtime_min)),
+        Sort::Added => v.sort_by_key(|&i| std::cmp::Reverse((total(i).added, gs[i].id))),
+        // Highest first; games without a value go last, then by name.
+        Sort::Released => v.sort_by_cached_key(|&i| {
+            let d = gs[i].release_date.as_deref().map(sortable_date).unwrap_or_default();
+            (d.is_empty(), std::cmp::Reverse(d), util::nat_key(sort_name(&gs[i])))
+        }),
+        Sort::CriticScore => v.sort_by_cached_key(|&i| (std::cmp::Reverse(gs[i].critic_score), util::nat_key(sort_name(&gs[i])))),
+        Sort::CommunityScore => v.sort_by_cached_key(|&i| (std::cmp::Reverse(gs[i].community_score), util::nat_key(sort_name(&gs[i])))),
+        Sort::PlayCount => v.sort_by_cached_key(|&i| (std::cmp::Reverse(total(i).play_count), std::cmp::Reverse(total(i).playtime_min))),
+        Sort::Completion => v.sort_by_cached_key(|&i| {
+            let c = completion_of(&gs[i]);
+            let rank = COMPLETION_ORDER.iter().position(|s| *s == c).unwrap_or(COMPLETION_ORDER.len());
+            (rank, c.to_string(), util::nat_key(sort_name(&gs[i])))
+        }),
+    }
+    v
+}
+
+/// Where a game is in the view: its tile, even if that shows another version.
+fn tile_of(gs: &[Game], folds: &gamut_core::versions::Folds, view: &[usize], id: i64) -> Option<usize> {
+    let find = |same: &dyn Fn(i64) -> bool| view.iter().position(|&i| same(gs[i].id));
+    find(&|x| x == id).or_else(|| find(&|x| folds.same(x, id)))
+}
+
+/// Games in the library: hidden ones don't count, and versions of one game count once.
+fn count_games(gs: &[Game], folds: &gamut_core::versions::Folds) -> usize {
+    gs.iter().filter(|g| !g.hidden).count() - folds.extra()
+}
+
 /// The store a game is from, for the store filter.
 fn store_of(g: &Game) -> &str {
     match gamut_core::health::store(g) {
@@ -166,6 +214,11 @@ fn store_facets(games: &[Game]) -> Vec<(String, usize)> {
 /// A game's completion status; games without one count as "Not Played".
 fn completion_of(g: &Game) -> &str {
     g.status().unwrap_or("Not Played")
+}
+
+/// Whether a status filter is for unplayed games.
+fn unplayed(completion: &str) -> bool {
+    completion.eq_ignore_ascii_case("not played")
 }
 
 fn key_of<T: PartialEq + Copy>(table: &[(T, &'static str)], v: T) -> &'static str {
@@ -201,6 +254,8 @@ enum Action {
     Collect(i64, Option<i64>, bool),
     /// Opens the new collection dialog for a game (None: the selection).
     NewCollection(Option<i64>),
+    /// Opens the group editor for a game (None: the selection).
+    Versions(Option<i64>),
 }
 
 #[derive(Clone, Copy)]
@@ -388,6 +443,11 @@ pub struct GamutApp {
     coll_cols: usize,
     coll_scroll_until: f64,
     coll_stats: Option<collections::Stats>,
+    vers: versions::Versions,
+    versions_page: Option<versions::VersionsPage>,
+    group_editor: Option<versions::GroupEditor>,
+    /// Focus the shown version's button (it was switched with a controller or the keyboard).
+    focus_version: bool,
     /// Picks the covers on the tiles; new each time the tab opens, 0 while it's closed.
     coll_seed: u64,
     /// The top bar's Filters panel is open.
@@ -549,6 +609,10 @@ impl GamutApp {
             coll_cols: 1,
             coll_scroll_until: 0.0,
             coll_stats: None,
+            vers: Default::default(),
+            versions_page: None,
+            group_editor: None,
+            focus_version: false,
             coll_seed: 0,
             filters_open: false,
             coll_seen: None,
@@ -557,6 +621,7 @@ impl GamutApp {
             confirm_coll_delete: None,
         };
         app.load_collections();
+        app.load_versions();
         Ok(app)
     }
 
@@ -607,6 +672,7 @@ impl GamutApp {
         self.completions = completion_facets(&self.games);
         self.ach_store = None;
         self.load_collections();
+        self.load_versions();
         if let Some(h) = self.health.as_mut() {
             h.stale = true;
         }
@@ -733,41 +799,22 @@ impl GamutApp {
         if self.view_key.as_ref() == Some(&key) {
             return;
         }
-        let q = self.search.to_lowercase();
+        self.vers.update(&self.games);
         let coll = self.collection.and_then(|id| self.collections.iter().find(|c| c.id == id));
-        let mut v: Vec<usize> = (0..self.games.len())
-            .filter(|&i| {
-                let g = &self.games[i];
-                matches(g, self.filter, &self.store, &self.platform, &self.tag, &self.completion)
-                    && coll.is_none_or(|c| collections::contains(c, g))
-                    && (q.is_empty() || g.name.to_lowercase().contains(&q))
-            })
-            .collect();
+        let v = tiles_for(&self.games, &self.vers.folds, &key.0, coll);
         let gs = &self.games;
-        match self.sort {
-            Sort::Name => v.sort_by_cached_key(|&i| util::nat_key(sort_name(&gs[i]))),
-            Sort::LastPlayed => v.sort_by_key(|&i| std::cmp::Reverse(gs[i].last_played)),
-            Sort::Playtime => v.sort_by_key(|&i| std::cmp::Reverse(gs[i].playtime_min)),
-            Sort::Added => v.sort_by_key(|&i| std::cmp::Reverse((gs[i].added, gs[i].id))),
-            // Highest first; games without a value go last, then by name.
-            Sort::Released => v.sort_by_cached_key(|&i| {
-                let d = gs[i].release_date.as_deref().map(sortable_date).unwrap_or_default();
-                (d.is_empty(), std::cmp::Reverse(d), util::nat_key(sort_name(&gs[i])))
-            }),
-            Sort::CriticScore => v.sort_by_cached_key(|&i| (std::cmp::Reverse(gs[i].critic_score), util::nat_key(sort_name(&gs[i])))),
-            Sort::CommunityScore => v.sort_by_cached_key(|&i| (std::cmp::Reverse(gs[i].community_score), util::nat_key(sort_name(&gs[i])))),
-            Sort::PlayCount => v.sort_by_cached_key(|&i| (std::cmp::Reverse(gs[i].play_count), std::cmp::Reverse(gs[i].playtime_min))),
-            Sort::Completion => v.sort_by_cached_key(|&i| {
-                let c = completion_of(&gs[i]);
-                let rank = COMPLETION_ORDER.iter().position(|s| *s == c).unwrap_or(COMPLETION_ORDER.len());
-                (rank, c.to_string(), util::nat_key(sort_name(&gs[i])))
-            }),
-        }
         // Selected games that left the view (filtered, hidden) drop out of the selection.
         let ids: HashSet<i64> = v.iter().map(|&i| gs[i].id).collect();
         self.multi.retain(|id| ids.contains(id));
         self.view = v;
         self.view_key = Some(key);
+        // The cursor stays on a tile that now shows another version.
+        for at in [self.cursor, self.anchor].into_iter().enumerate() {
+            if let Some(i) = at.1.and_then(|id| self.view_pos(id)) {
+                let id = Some(self.games[self.view[i]].id);
+                if at.0 == 0 { self.cursor = id } else { self.anchor = id }
+            }
+        }
     }
 
     /// Starts a game, asking which disc first when it has several.
@@ -899,6 +946,7 @@ impl GamutApp {
                     let ids = self.ids_for(game);
                     self.coll_dialog = Some(collections::CollDialog::new(ids, None));
                 }
+                Action::Versions(game) => self.group_editor = Some(versions::GroupEditor::new(&self.vers.groups, &self.ids_for(game))),
                 Action::PickArt(id, kind) => {
                     if let Some(g) = self.game(id) {
                         let cfg = self.cfg.read().unwrap().clone();
@@ -1144,12 +1192,19 @@ impl GamutApp {
             || self.shots.viewer.is_some()
             || self.coll_dialog.is_some()
             || self.confirm_coll_delete.is_some()
+            || self.versions_page.is_some()
+            || self.group_editor.is_some()
+    }
+
+    fn game_count(&self) -> usize {
+        count_games(&self.games, &self.vers.folds)
     }
 
     fn status_bar(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            let visible = self.games.iter().filter(|g| !g.hidden).count();
-            let installed = self.games.iter().filter(|g| !g.hidden && g.installed).count();
+            let visible = self.game_count();
+            let installed = (0..self.games.len()).filter(|&i| !self.games[i].hidden && self.games[i].installed).collect();
+            let installed = self.vers.folds.fold(&self.games, installed, false).len();
             ui.label(RichText::new(format!("{visible} games · {installed} installed")).color(TEXT_DIM()));
             if self.workers.scanning.load(Ordering::Relaxed) {
                 ui.spinner();
@@ -1189,7 +1244,7 @@ impl GamutApp {
     }
 
     fn view_pos(&self, id: i64) -> Option<usize> {
-        self.view.iter().position(|&i| self.games[i].id == id)
+        tile_of(&self.games, &self.vers.folds, &self.view, id)
     }
 
     /// Adds the games between the anchor and `id` (view order) to the selection.
@@ -1212,7 +1267,7 @@ impl GamutApp {
         }
         let r = random() as usize;
         let mut i = r % n;
-        if n > 1 && Some(self.games[self.view[i]].id) == self.selected {
+        if n > 1 && self.selected.is_some_and(|s| self.view_pos(s) == Some(i)) {
             i = (i + 1 + r / n % (n - 1)) % n;
         }
         let id = self.games[self.view[i]].id;
@@ -1324,7 +1379,8 @@ impl GamutApp {
         self.bulk_bar(ui, actions);
         let card_w = self.cfg.read().unwrap().card_width;
         let card_h = (card_w * 1.5).round();
-        let title_h = 24.0;
+        // The title, and its badges below.
+        let title_h = 46.0;
         let gap = 16.0;
         let row_h = card_h + title_h;
         let avail = ui.available_width() - 8.0;
@@ -1344,6 +1400,7 @@ impl GamutApp {
         let running = self.running();
         let (colls, active) = (&self.collections, collections::active(&self.collections, self.collection));
         let games = &self.games;
+        let vers = &self.vers;
         let view = &self.view;
         let thumbs = &mut self.thumbs;
         let shine = &self.shine;
@@ -1424,7 +1481,7 @@ impl GamutApp {
                         painter.circle_filled(c, 13.0, Color32::from_black_alpha(140));
                         paint_star(painter, c, 9.0, true);
                     }
-                    if running.contains(&g.id) {
+                    if running.contains(&g.id) || vers.all(g.id).iter().any(|(id, _)| running.contains(id)) {
                         badge(painter, cover.left_top() + vec2(8.0, 8.0), "RUNNING", GOOD());
                     }
                     if in_multi {
@@ -1437,23 +1494,19 @@ impl GamutApp {
                     } else if hot > 0.01 {
                         painter.rect_stroke(cover, r, Stroke::new(1.5, tint.gamma_multiply(0.9 * hot)), StrokeKind::Outside);
                     }
-                    // Platform pill right of the title (Steam, PS5, Switch…).
-                    let title_w = {
-                        let tag = painter.layout_no_wrap(platform_tag(g, &self.mixed), FontId::proportional(11.5), TEXT_DIM());
-                        let pill = Rect::from_min_size(
-                            pos2(x + card_w - tag.size().x - 10.0, cover.bottom() + 6.0),
-                            tag.size() + vec2(10.0, 4.0),
-                        );
-                        painter.rect_filled(pill, CornerRadius::same(4), CARD());
-                        painter.galley(pill.min + vec2(5.0, 2.0), tag, TEXT_DIM());
-                        pill.left() - x - 6.0
-                    };
+                    // Below the title: the platform (Steam, PS5, Switch…), or every version's.
+                    {
+                        let tag = platform_tag(g, &self.mixed);
+                        let list = vers.badges(g.id);
+                        let list = if list.is_empty() { vec![tag.as_str()] } else { list };
+                        versions::Badges::new(painter, &list, card_w).paint(painter, pos2(x, cover.bottom() + 28.0));
+                    }
                     let mut job = egui::text::LayoutJob::simple_singleline(
                         g.name.clone(),
                         FontId::proportional(13.5),
                         if is_sel { Color32::WHITE } else { Color32::from_gray(200) },
                     );
-                    job.wrap = egui::text::TextWrapping::truncate_at_width(title_w.max(20.0));
+                    job.wrap = egui::text::TextWrapping::truncate_at_width(card_w);
                     let galley = painter.layout_job(job);
                     painter.galley(pos2(x, cover.bottom() + 6.0), galley, Color32::WHITE);
 
@@ -1466,7 +1519,7 @@ impl GamutApp {
                     if in_multi && multi.len() > 1 {
                         resp.context_menu(|ui| bulk_menu(ui, multi.len(), colls, active, actions));
                     } else {
-                        resp.context_menu(|ui| context_menu(ui, g, colls, actions));
+                        resp.context_menu(|ui| context_menu(ui, g, vers, games, colls, false, actions));
                     }
                 }
             }
@@ -1505,8 +1558,11 @@ impl GamutApp {
     fn details(&mut self, ui: &mut Ui, id: i64, actions: &mut Vec<Action>) {
         let Some(g) = self.game(id).cloned() else { return };
         let colls = self.collections.clone();
-        let is_running = self.running().contains(&id);
+        let running = self.running();
+        let is_running = running.contains(&id);
         let mut pick_tag: Option<String> = None;
+        let mut pick_version = None;
+        let fold = self.vers.folds.get(id).cloned();
 
         // Load banner off-thread on selection change.
         if self.hero.as_ref().map(|(h, _)| *h) != Some(id) {
@@ -1563,7 +1619,9 @@ impl GamutApp {
             w.active.bg_stroke = Stroke::new(3.0, Color32::WHITE);
             w.active.weak_bg_fill = ACCENT().gamma_multiply(0.45);
         }
-        let mut area = ScrollArea::vertical().id_salt(("details", id)).auto_shrink([false, false]);
+        // One scroll position for all versions of a game.
+        let salt = fold.as_ref().map_or((false, id), |f| (true, f.id));
+        let mut area = ScrollArea::vertical().id_salt(("details", salt)).auto_shrink([false, false]);
         // Freshly opened: start at the top, not where it was last closed.
         if std::mem::take(&mut self.detail_fresh) {
             (self.detail_scroll, self.detail_off) = (None, 0.0);
@@ -1573,6 +1631,7 @@ impl GamutApp {
             area = area.vertical_scroll_offset((self.detail_off + d).max(0.0));
         }
         let focus_play = std::mem::take(&mut self.focus_play);
+        let focus_version = std::mem::take(&mut self.focus_version);
         let (tint, fade) = tint::cover(ui.ctx(), id, self.thumbs.page_color(id), g.has_cover && !self.thumbs.failed(id));
         let out = tint::scoped(tint, fade, || area.show(ui, |ui| {
             let w = ui.available_width();
@@ -1649,6 +1708,10 @@ impl GamutApp {
                 ui.vertical(|ui| {
                     theme::raised_widgets(ui);
                     ui.add_space(12.0);
+                    if fold.is_some() {
+                        pick_version = versions::buttons(ui, &self.vers.all(id), id, &running, focus_version);
+                        ui.add_space(4.0);
+                    }
                     ui.horizontal(|ui| {
                         if is_running {
                             let b = tint::main_button(ui, true, "Running", GOOD(), GOOD());
@@ -1656,9 +1719,9 @@ impl GamutApp {
                                 actions.push(Action::Stop(id));
                             }
                         } else {
-                            let label = if g.needs_install() { "Install" } else { "Play" };
-                            let can_play = g.source == Source::Steam || g.exe.is_some();
-                            let r = tint::main_button(ui, can_play, label, ACCENT(), theme::ACCENT_2()).on_disabled_hover_text("No way to start this game on this PC");
+                            let label = versions::play_text(&g, self.vers.name(id));
+                            let can_play = versions::can_play(&g);
+                            let r = tint::main_button(ui, can_play, &label, ACCENT(), theme::ACCENT_2()).on_disabled_hover_text(versions::NO_PLAY);
                             if focus_play && can_play {
                                 r.request_focus();
                             }
@@ -1677,12 +1740,12 @@ impl GamutApp {
                             actions.push(Action::Edit(id));
                         }
                         let more = egui::Button::new("More").min_size(vec2(0.0, 38.0));
-                        let (r, _) = egui::containers::menu::MenuButton::from_button(more).ui(ui, |ui| context_menu(ui, &g, &colls, actions));
+                        let (r, _) = egui::containers::menu::MenuButton::from_button(more).ui(ui, |ui| context_menu(ui, &g, &self.vers, &self.games, &colls, false, actions));
                         r.on_hover_cursor(egui::CursorIcon::PointingHand);
                     });
                     ui.add_space(14.0);
                     let ach = self.ach.as_ref().filter(|a| steam_ach && a.id == id).and_then(crate::achievements::tile);
-                    details::tiles(ui, &g, is_running, ach);
+                    details::tiles(ui, &g, is_running, ach, fold.as_ref().map(|f| f.total));
                     ui.add_space(12.0);
                     ui.horizontal_wrapped(|ui| {
                         let own = g.links().into_iter().map(|l| (l.name, l.url));
@@ -1807,6 +1870,9 @@ impl GamutApp {
             ui.add_space(28.0);
         }));
         self.detail_off = out.state.clamped_offset().y;
+        if let Some(id) = pick_version {
+            self.switch_version(id);
+        }
         if theme::to_top_button(ui, out.inner_rect, self.detail_off) {
             self.detail_scroll = Some(-self.detail_off);
         }
@@ -1896,8 +1962,9 @@ impl GamutApp {
         let Some(id) = self.confirm_remove else { return };
         let name = self.game(id).map(|g| g.name.clone()).unwrap_or_default();
         let text = format!("Remove \"{name}\" from the library?");
+        let note = format!("The game's files aren't touched.{}", self.version_note(id));
         // Health can be behind it.
-        let a = dialog::ask(ctx, "Remove game", "Remove game", self.health.is_some(), &text, "The game's files aren't touched.", |_| {}, &[("Remove", Look::Danger, ""), ("Cancel", Look::Plain, "")]);
+        let a = dialog::ask(ctx, "Remove game", "Remove game", self.health.is_some(), &text, &note, |_| {}, &[("Remove", Look::Danger, ""), ("Cancel", Look::Plain, "")]);
         if a.clicked == Some(0) {
             match self.remove_games(&[id]) {
                 Ok(()) => self.toasts.success(format!("Removed {name}.")),
@@ -1954,7 +2021,7 @@ impl GamutApp {
         if d.stale && self.editor.is_none() && self.confirm_remove.is_none() {
             d.run(&self.games);
         }
-        match d.show(ctx, &self.games, &self.platforms) {
+        match d.show(ctx, &self.games, &self.platforms, &|a, b| self.vers.folds.same(a, b)) {
             Some(HealthOut::Edit(id)) => actions.push(Action::Edit(id)),
             Some(HealthOut::Remove(id)) => actions.push(Action::Remove(id)),
             Some(HealthOut::KeepOnly { keep, remove, move_playtime }) => {
@@ -1963,6 +2030,7 @@ impl GamutApp {
                 let (hide, remove): (Vec<i64>, Vec<i64>) = remove.into_iter().partition(steam);
                 let r = (|| {
                     for &id in &hide {
+                        self.lib.move_version(keep, id)?;
                         self.lib.set_hidden(id, true)?;
                     }
                     for &id in &remove {
@@ -2139,7 +2207,7 @@ impl GamutApp {
                     if bulk {
                         bulk_menu(ui, self.multi.len(), &self.collections, collections::active(&self.collections, self.collection), actions);
                     } else {
-                        context_menu(ui, &g, &self.collections, actions);
+                        context_menu(ui, &g, &self.vers, &self.games, &self.collections, true, actions);
                     }
                 });
             });
@@ -2415,21 +2483,29 @@ impl GamutApp {
     }
 }
 
-fn context_menu(ui: &mut Ui, g: &Game, colls: &[Collection], actions: &mut Vec<Action>) {
+/// `flat`: for a controller, without submenus for versions.
+fn context_menu(ui: &mut Ui, g: &Game, vers: &versions::Versions, games: &[Game], colls: &[Collection], flat: bool, actions: &mut Vec<Action>) {
     let id = g.id;
+    let name = vers.name(id);
     let item = |ui: &mut Ui, actions: &mut Vec<Action>, label: &str, a: Action| {
         if ui.button(label).clicked() {
             actions.push(a);
             ui.close();
         }
     };
-    item(ui, actions, if g.needs_install() { "Install" } else { "Play" }, Action::Play(id));
+    item(ui, actions, &versions::play_text(g, name), Action::Play(id));
+    if name.is_some() && flat {
+        versions::play_items(ui, vers, games, id, actions);
+    } else if name.is_some() {
+        ui.menu_button("Play another version", |ui| versions::play_items(ui, vers, games, id, actions));
+    }
     for (i, a) in g.actions().iter().enumerate() {
         item(ui, actions, &a.name, Action::RunAction(id, i));
     }
     item(ui, actions, "Edit…", Action::Edit(id));
     item(ui, actions, if g.favorite { "Unfavorite" } else { "Favorite" }, Action::ToggleFav(id));
-    item(ui, actions, if g.hidden { "Unhide" } else { "Hide" }, Action::ToggleHidden(id));
+    item(ui, actions, match (g.hidden, name) { (true, _) => "Unhide", (_, None) => "Hide", _ => "Hide this version" }, Action::ToggleHidden(id));
+    item(ui, actions, if name.is_some() { "Edit versions…" } else { "Group versions…" }, Action::Versions(Some(id)));
     collections::collect_menu(ui, colls, Some(g), actions);
     item(ui, actions, "Change cover…", Action::PickArt(id, ArtKind::Cover));
     item(ui, actions, "Change banner…", Action::PickArt(id, ArtKind::Banner));
@@ -2447,7 +2523,7 @@ fn context_menu(ui: &mut Ui, g: &Game, colls: &[Collection], actions: &mut Vec<A
         item(ui, actions, "Uninstall…", Action::Uninstall(id));
     }
     if rm {
-        item(ui, actions, "Remove…", Action::Remove(id));
+        item(ui, actions, if name.is_some() { "Remove this version…" } else { "Remove…" }, Action::Remove(id));
     }
 }
 
@@ -2466,6 +2542,10 @@ fn bulk_menu(ui: &mut Ui, n: usize, colls: &[Collection], active: Option<&Collec
             actions.push(Action::Bulk(op));
             ui.close();
         }
+    }
+    if ui.button("Group as versions…").on_hover_text("Show them as one tile").clicked() {
+        actions.push(Action::Versions(None));
+        ui.close();
     }
     collections::collect_menu(ui, colls, None, actions);
     if let Some(c) = active {
@@ -2698,6 +2778,8 @@ fn short_platform(g: &Game) -> String {
         "Game Boy Advance" => "GBA".into(),
         "Game Boy Color" => "GBC".into(),
         "Game Boy" => "GB".into(),
+        "64" => "N64".into(),
+        "Entertainment System" => "NES".into(),
         "Xbox 360" => "X360".into(),
         "Xbox One" => "XOne".into(),
         "Xbox Series" => "Series X|S".into(),
@@ -3249,6 +3331,8 @@ impl eframe::App for GamutApp {
         self.scan_window(&ctx);
         self.coll_window(&ctx);
         self.coll_delete_window(&ctx);
+        self.versions_window(&ctx);
+        self.group_window(&ctx);
         self.restore_window(&ctx);
         self.review_window(&ctx);
         self.several_window(&ctx);
@@ -3660,6 +3744,7 @@ pub(crate) fn popup_samples() -> dialog::testing::Samples {
         ("discs", "discs".into(), Box::new(discs)),
     ];
     all.extend(collections::samples());
+    all.extend(versions::samples());
     all.extend(stores::samples());
     all
 }

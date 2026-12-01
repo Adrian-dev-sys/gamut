@@ -23,6 +23,7 @@
 ## Library & UI
 - [x] Keyboard navigation in the grid (arrow keys, Home/End, PageUp/PageDown)
 - [x] Natural sort order ("#56" before "#556")
+- [x] **Versions** – PC, emulated and console versions of a game on one tile: suggestions, groups by hand, switching, Play another version
 - [x] List view with a details side panel, alongside the grid
 - [x] Tags/categories and user collections (hand-filled and dynamic, Steam-style tiles)
 - [x] Multi-select + bulk edit (hide, favorite, refresh metadata)

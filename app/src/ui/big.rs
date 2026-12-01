@@ -453,7 +453,7 @@ impl GamutApp {
 
     /// "128 of 2,950 games" for the listed games.
     pub(super) fn shown_count(&self) -> String {
-        let all = self.games.iter().filter(|g| !g.hidden).count();
+        let all = self.game_count();
         count_text(self.view.len(), all, self.filter != Filter::Hidden && self.collection.is_none())
     }
 

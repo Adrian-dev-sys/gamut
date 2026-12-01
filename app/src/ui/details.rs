@@ -4,7 +4,7 @@ use crate::theme::{self, DANGER, GOOD, TEXT, TEXT_DIM};
 use crate::tint;
 use crate::util;
 use egui::{vec2, Align, CornerRadius, Layout, RichText, Ui};
-use gamut_core::{hltb::Times, Game, Source};
+use gamut_core::{hltb::Times, versions::Total, Game, Source};
 
 /// Space between the two columns.
 pub(super) const GAP: f32 = 24.0;
@@ -18,7 +18,8 @@ pub(super) fn columns(w: f32, pad: f32, cover_w: f32) -> Option<(f32, f32)> {
 }
 
 /// The boxes under Play. `ach` is the unlocked count, such as "3 / 20".
-pub(super) fn tiles(ui: &mut Ui, g: &Game, running: bool, ach: Option<String>) {
+/// `total`: of all its versions, when it has others.
+pub(super) fn tiles(ui: &mut Ui, g: &Game, running: bool, ach: Option<String>, total: Option<Total>) {
     ui.horizontal_wrapped(|ui| {
         let status = match (g.source, g.installed) {
             _ if running => "Running",
@@ -27,7 +28,13 @@ pub(super) fn tiles(ui: &mut Ui, g: &Game, running: bool, ach: Option<String>) {
             (Source::Custom, true) => "Ready",
         };
         theme::tile(ui, "Last played", &util::date(g.last_played), None);
-        theme::tile(ui, "Time played", &util::playtime(g.playtime_min), None);
+        match total {
+            Some(t) => {
+                theme::tile(ui, "This version", &util::playtime(g.playtime_min), None);
+                theme::tile(ui, "All versions", &util::playtime(t.playtime_min), None);
+            }
+            None => _ = theme::tile(ui, "Time played", &util::playtime(g.playtime_min), None),
+        }
         theme::tile(ui, "Added", &if g.added > 0 { util::date(g.added) } else { "Unknown".into() }, None);
         theme::tile(ui, "Status", status, Some(if running || g.installed { GOOD() } else { TEXT_DIM() }));
         let completion = g.status().unwrap_or("Not set");
@@ -191,7 +198,7 @@ mod tests {
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(w, 2000.0))), ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| {
                 let mut draw = || {
-                    tiles(ui, &g, false, Some("1 / 2".into()));
+                    tiles(ui, &g, false, Some("1 / 2".into()), Some(Total::default()));
                     assert_eq!(side(ui, &g, Some(Times { id: 1, main: 3600, ..Default::default() })), None);
                 };
                 draw();

@@ -16,18 +16,19 @@ const FILTER_LABELS: [(Filter, &str); 6] = [
 ];
 const TABS: [&str; 5] = ["Library", "Collections", "Achievements", "Statistics", "Screenshots"];
 /// Label, tooltip. `TOOLS` are in the Tools menu while the others are buttons.
-const APP: [(&str, &str); 7] = [
+const APP: [(&str, &str); 8] = [
     ("Add game", ""),
     ("Scan folders", "Find games in a folder and add them"),
+    ("Versions", "Show the PC, emulated and console versions of a game as one tile"),
     ("Health", "Find games that can't start and likely duplicates"),
     ("Refresh", "Rescan Steam (and its collections) and sync the stores in Settings → Stores"),
     ("Random game", "Open a random game from the ones shown (Ctrl+R)"),
     ("Settings", ""),
     ("Big screen", "Full screen, controller-friendly (F11, or View on a controller)"),
 ];
-const TOOLS: std::ops::RangeInclusive<usize> = 1..=3;
-const REFRESH: usize = 3;
-const RANDOM: usize = 4;
+const TOOLS: std::ops::RangeInclusive<usize> = 1..=4;
+const REFRESH: usize = 4;
+const RANDOM: usize = 5;
 const PANEL_W: f32 = 490.0;
 
 /// One searchable dropdown in the Filters panel.
@@ -481,7 +482,7 @@ impl GamutApp {
         let (mut card_w, mut list) = cfg;
         let scanning = self.workers.scanning.load(Ordering::Relaxed);
         let shown = self.view.len();
-        let all = self.games.iter().filter(|g| !g.hidden).count();
+        let all = self.game_count();
         let narrowed = self.filter != Filter::Hidden && self.collection.is_none();
         let collection = self.collection.and_then(|id| self.collections.iter().find(|c| c.id == id)).map(|c| c.name.clone());
         let controls = library.then_some(Controls {
@@ -547,10 +548,11 @@ impl GamutApp {
                 let c = self.cfg.read().unwrap();
                 self.scans = Some(crate::scan_ui::ScanDialog::new(c.scanners.clone(), c.roms.clone()));
             }
-            2 => self.health = Some(crate::health_ui::HealthDialog::new(self.cfg.read().unwrap().health.clone(), &self.games)),
+            2 => self.open_versions(),
+            3 => self.health = Some(crate::health_ui::HealthDialog::new(self.cfg.read().unwrap().health.clone(), &self.games)),
             REFRESH => self.workers.rescan(),
             RANDOM => self.random_game(ctx),
-            5 => {
+            6 => {
                 self.settings = Some(self.cfg.read().unwrap().clone());
                 self.storage.reset();
             }
@@ -864,7 +866,7 @@ mod tests {
         assert!(run.find("Health").is_none());
         run.click("Settings");
         run.click("Statistics");
-        assert_eq!(run.asks, [Ask::App(2), Ask::App(5), Ask::Tab(3)]);
+        assert_eq!(run.asks, [Ask::App(3), Ask::App(6), Ask::Tab(3)]);
         let mut run = Run::new(900.0);
         run.click("Menu");
         run.click("Scan folders");

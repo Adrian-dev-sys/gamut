@@ -1,5 +1,6 @@
 use crate::achievements::{Achievement, Fetched, Progress, State as AchState, RARITY, TROPHIES};
 use crate::model::{state, Collection, Game, Metadata, Rule, Source};
+use crate::versions::Groups;
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use std::collections::{HashMap, HashSet};
@@ -9,6 +10,9 @@ use std::path::Path;
 pub struct Library {
     conn: Connection,
 }
+
+/// Drops groups with fewer than two games.
+const PRUNE_VERSIONS: &str = "DELETE FROM versions WHERE grp IN (SELECT grp FROM versions GROUP BY grp HAVING COUNT(*) < 2)";
 
 const COLS: &str = "id, source, source_id, name, installed, install_dir, exe, args, work_dir, \
     playtime_min, last_played, description, developer, publisher, release_date, genres, \
@@ -157,6 +161,9 @@ impl Library {
              -- Store games (GOG, Epic, ...) and the library rows they are; skipped ones aren't imported.
              CREATE TABLE IF NOT EXISTS store_links (store TEXT NOT NULL, store_id TEXT NOT NULL, game_id INTEGER NOT NULL, PRIMARY KEY (store, store_id));
              CREATE TABLE IF NOT EXISTS store_skipped (store TEXT NOT NULL, store_id TEXT NOT NULL, PRIMARY KEY (store, store_id));
+             -- Versions of one game shown as one tile (`versions.rs`); skipped ones aren't suggested under that name.
+             CREATE TABLE IF NOT EXISTS versions (game_id INTEGER PRIMARY KEY, grp INTEGER NOT NULL, main INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE IF NOT EXISTS versions_skip (game_id INTEGER NOT NULL, key TEXT NOT NULL, PRIMARY KEY (game_id, key));
              CREATE TABLE IF NOT EXISTS collection_games (
                 collection_id INTEGER NOT NULL, game_id INTEGER NOT NULL, PRIMARY KEY (collection_id, game_id)
              );",
@@ -319,6 +326,11 @@ impl Library {
             let _ = new.conn.execute_batch("INSERT OR IGNORE INTO steam_beaten SELECT game_id FROM old.steam_beaten");
             let _ = new.conn.execute_batch("INSERT OR IGNORE INTO store_links SELECT store, store_id, game_id FROM old.store_links");
             let _ = new.conn.execute_batch("INSERT OR IGNORE INTO store_skipped SELECT store, store_id FROM old.store_skipped");
+            // Only of recovered games: ids get reused.
+            for (table, cols) in [("versions", "game_id, grp, main"), ("versions_skip", "game_id, key")] {
+                let _ = new.conn.execute_batch(&format!("INSERT OR IGNORE INTO {table} ({cols}) SELECT {cols} FROM old.{table} WHERE game_id IN (SELECT id FROM games)"));
+            }
+            let _ = new.conn.execute(PRUNE_VERSIONS, []);
             let _ = new.conn.execute_batch("DETACH DATABASE old");
         }
         let backup = format!(".damaged-{}", crate::now());
@@ -578,6 +590,74 @@ impl Library {
         tx.execute("UPDATE games SET playtime_min = 0, play_count = 0 WHERE id = ?1", [gone])?;
         tx.execute("DELETE FROM collection_games WHERE game_id = ?1", [gone])?;
         tx.commit()?;
+        self.move_version(keep, gone)
+    }
+
+    /// Before a copy is removed or hidden: the kept one takes its place among its versions, unless it's in a group.
+    pub fn move_version(&self, keep: i64, gone: i64) -> Result<()> {
+        // Same group: only the main mark moves.
+        self.conn.execute(
+            "UPDATE versions SET main = 1 WHERE game_id = ?1 AND grp = (SELECT grp FROM versions WHERE game_id = ?2 AND main = 1)",
+            [keep, gone],
+        )?;
+        self.conn.execute("UPDATE versions SET main = 0 WHERE game_id = ?2 AND grp = (SELECT grp FROM versions WHERE game_id = ?1)", [keep, gone])?;
+        self.conn.execute("UPDATE OR IGNORE versions SET game_id = ?1 WHERE game_id = ?2", [keep, gone])?;
+        Ok(())
+    }
+
+    /// Groups of versions with at least two games.
+    pub fn versions(&self) -> Result<Groups> {
+        let mut st = self.conn.prepare("SELECT grp, game_id, main FROM versions ORDER BY grp, game_id")?;
+        let mut out = Groups::new();
+        for row in st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, bool>(2)?)))? {
+            let (grp, game, main) = row?;
+            let g = out.entry(grp).or_default();
+            g.games.push(game);
+            if main && g.main.is_none() {
+                g.main = Some(game);
+            }
+        }
+        out.retain(|_, g| g.games.len() > 1);
+        Ok(out)
+    }
+
+    /// Saves a group (`grp` None = a new one). Its games leave other groups; fewer than two unfolds it.
+    pub fn set_versions(&mut self, grp: Option<i64>, main: Option<i64>, games: &[i64]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        if let Some(grp) = grp {
+            tx.execute("DELETE FROM versions WHERE grp = ?1", [grp])?;
+        }
+        let id: i64 = match grp {
+            Some(id) => id,
+            None => tx.query_row("SELECT COALESCE(MAX(grp), 0) + 1 FROM versions", [], |r| r.get(0))?,
+        };
+        for &g in games {
+            tx.execute("INSERT OR REPLACE INTO versions (game_id, grp, main) SELECT id, ?2, ?3 FROM games WHERE id = ?1", params![g, id, main == Some(g)])?;
+        }
+        tx.execute(PRUNE_VERSIONS, [])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Games that aren't versions of others with that name (`versions::key`).
+    pub fn version_skips(&self) -> Result<HashSet<(i64, String)>> {
+        let mut st = self.conn.prepare("SELECT game_id, key FROM versions_skip")?;
+        let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    pub fn skip_versions(&mut self, skips: &[(i64, String)]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for (id, key) in skips {
+            tx.execute("INSERT OR IGNORE INTO versions_skip (game_id, key) VALUES (?1, ?2)", params![id, key])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Suggests skipped versions again.
+    pub fn clear_version_skips(&self) -> Result<()> {
+        self.conn.execute("DELETE FROM versions_skip", [])?;
         Ok(())
     }
 
@@ -655,6 +735,9 @@ impl Library {
         self.conn.execute("DELETE FROM hltb WHERE game_id = ?1", [id])?;
         self.conn.execute("DELETE FROM collection_games WHERE game_id = ?1", [id])?;
         self.conn.execute("DELETE FROM steam_beaten WHERE game_id = ?1", [id])?;
+        self.conn.execute("DELETE FROM versions WHERE game_id = ?1", [id])?;
+        self.conn.execute("DELETE FROM versions_skip WHERE game_id = ?1", [id])?;
+        self.conn.execute(PRUNE_VERSIONS, [])?;
         // Else the next store sync would import it again.
         self.conn.execute("INSERT OR IGNORE INTO store_skipped (store, store_id) SELECT store, store_id FROM store_links WHERE game_id = ?1", [id])?;
         self.conn.execute("DELETE FROM store_links WHERE game_id = ?1", [id])?;
@@ -1437,6 +1520,30 @@ mod tests {
     }
 
     #[test]
+    fn rebuild_keeps_versions() {
+        let dir = std::env::temp_dir().join(format!("gamut-versions-rebuild-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.db");
+        let mut lib = Library::open(&path).unwrap();
+        let id: Vec<i64> = (0..5).map(|i| lib.add_custom(&Game::new_custom(format!("Star {i}"), None)).unwrap()).collect();
+        lib.set_versions(None, Some(id[1]), &id[..3]).unwrap();
+        lib.set_versions(None, None, &id[3..]).unwrap();
+        lib.skip_versions(&[(id[0], "star".into()), (id[4], "star".into())]).unwrap();
+        // Games that can't be recovered.
+        lib.conn.execute("DELETE FROM games WHERE id IN (?1, ?2)", [id[2], id[4]]).unwrap();
+        drop(lib);
+        Library::salvage(&path).unwrap();
+        let lib = Library::open(&path).unwrap();
+        let g: Vec<_> = lib.versions().unwrap().into_values().collect();
+        assert_eq!((g.len(), g[0].main, &g[0].games[..]), (1, Some(id[1]), &id[..2]));
+        let rows: i64 = lib.conn.query_row("SELECT COUNT(*) FROM versions", [], |r| r.get(0)).unwrap();
+        assert_eq!((rows, lib.version_skips().unwrap()), (2, [(id[0], "star".to_string())].into()));
+        drop(lib);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn adds_scanned_games_with_platform_and_tags() {
         let dir = std::env::temp_dir().join(format!("gamut-scanadd-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1853,6 +1960,66 @@ world"));
         assert_eq!(lib.get(id).unwrap().unwrap().ra_id, Some(77), "other edits keep the match");
         lib.update_user_fields(&Game { id, platform: Some("Nintendo 64".into()), ..g }).unwrap();
         assert_eq!(lib.get(id).unwrap().unwrap().ra_id, None);
+        drop(lib);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn versions_survive_edits_and_deletes() {
+        use crate::versions::Group;
+        let dir = std::env::temp_dir().join(format!("gamut-versions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut lib = Library::open(&dir.join("t.db")).unwrap();
+        let id: Vec<i64> = (0..6).map(|i| lib.add_custom(&Game::new_custom(format!("Star {i}"), None)).unwrap()).collect();
+        let group = |main: Option<i64>, games: &[i64]| Group { main, games: games.to_vec() };
+        let all = |lib: &Library| lib.versions().unwrap().into_values().collect::<Vec<_>>();
+
+        lib.set_versions(None, Some(id[1]), &[id[0], id[1], id[2], 999]).unwrap();
+        assert_eq!(all(&lib), [group(Some(id[1]), &id[..3])], "games that don't exist are left out");
+        lib.set_versions(None, None, &[id[3], id[4]]).unwrap();
+        assert_eq!(all(&lib), [group(Some(id[1]), &id[..3]), group(None, &id[3..5])]);
+        let first = *lib.versions().unwrap().keys().next().unwrap();
+        lib.set_versions(Some(first), Some(id[0]), &[id[0], id[1]]).unwrap();
+        assert_eq!(all(&lib)[0], group(Some(id[0]), &id[..2]), "replaced, not added to");
+        lib.set_versions(Some(first), Some(id[0]), &[id[0], id[1], id[3]]).unwrap();
+        assert_eq!(all(&lib), [group(Some(id[0]), &[id[0], id[1], id[3]])], "taken from the other group, which had one left");
+        lib.set_versions(None, None, &[id[4], id[5]]).unwrap();
+        lib.set_versions(None, None, &[id[2]]).unwrap();
+        assert_eq!(all(&lib).len(), 2, "one game isn't a group");
+
+        // Keeping another copy: same group, another group, no group.
+        lib.move_version(id[1], id[0]).unwrap();
+        assert_eq!(all(&lib)[0], group(Some(id[1]), &[id[0], id[1], id[3]]));
+        lib.move_version(id[3], id[0]).unwrap();
+        lib.move_version(id[0], id[3]).unwrap();
+        assert_eq!(all(&lib)[0].main, Some(id[1]), "wasn't the main one");
+        lib.move_version(id[4], id[1]).unwrap();
+        assert_eq!(all(&lib), [group(Some(id[1]), &[id[0], id[1], id[3]]), group(None, &id[4..6])], "stays in its own");
+        lib.move_version(id[2], id[1]).unwrap();
+        assert_eq!(all(&lib)[0], group(Some(id[2]), &[id[0], id[2], id[3]]));
+        lib.move_launch(id[1], id[2]).unwrap();
+        assert_eq!(all(&lib)[0], group(Some(id[1]), &[id[0], id[1], id[3]]));
+        lib.move_version(id[2], 999).unwrap();
+        assert_eq!(all(&lib).len(), 2);
+
+        lib.skip_versions(&[(id[0], "star".into()), (id[0], "star".into()), (id[5], "star".into())]).unwrap();
+        assert_eq!(lib.version_skips().unwrap().len(), 2);
+        lib.delete(id[5]).unwrap();
+        let rows: i64 = lib.conn.query_row("SELECT COUNT(*) FROM versions", [], |r| r.get(0)).unwrap();
+        assert_eq!((all(&lib).len(), rows), (1, 3), "one game left isn't a group");
+        let new = lib.add_custom(&Game::new_custom("New".into(), None)).unwrap();
+        assert_eq!(new, id[5], "its id is used again");
+        lib.set_versions(None, None, &[id[2], new]).unwrap();
+        assert_eq!(all(&lib)[1], group(None, &[id[2], new]), "the deleted game's group wasn't kept");
+        assert_eq!(lib.version_skips().unwrap(), [(id[0], "star".to_string())].into());
+        lib.clear_version_skips().unwrap();
+        assert!(lib.version_skips().unwrap().is_empty());
+
+        lib.conn.execute("UPDATE versions SET main = 1", []).unwrap();
+        assert_eq!(all(&lib)[0].main, Some(id[0]), "two mains: the first");
+        lib.set_versions(Some(first), None, &[]).unwrap();
+        assert_eq!(all(&lib).len(), 1);
+        assert_eq!(lib.all().unwrap().len(), 6, "unfolding removes no games");
         drop(lib);
         let _ = std::fs::remove_dir_all(&dir);
     }
