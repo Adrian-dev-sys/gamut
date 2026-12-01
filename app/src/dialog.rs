@@ -78,6 +78,11 @@ pub fn esc(ui: &Ui) -> bool {
     top && !egui::Popup::is_any_open(ui.ctx()) && ui.input(|i| i.key_pressed(Key::Escape))
 }
 
+/// Holding Esc counts once, or it would close what's under the top popup too. Call it first each frame.
+pub fn esc_once(ctx: &Context) {
+    ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: Key::Escape, repeat: true, .. })));
+}
+
 /// A click outside this popup, which closes it. Not one that closes a dropdown, brings Gamut to the
 /// front, or ends the double-click that opened the popup. Call it every frame.
 pub fn outside<R>(r: &ModalResponse<R>) -> bool {
@@ -299,7 +304,10 @@ pub mod testing {
         pub fn frame(&mut self, events: Vec<Event>, draw: &mut dyn FnMut(&Context)) {
             self.time += self.step;
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, self.screen)), time: Some(self.time), events, focused: true, ..Default::default() };
-            let mut out = self.ctx.run_ui(input, |ui| draw(ui.ctx()));
+            let mut out = self.ctx.run_ui(input, |ui| {
+                esc_once(ui.ctx());
+                draw(ui.ctx())
+            });
             out.textures_delta.clear();
             self.shapes = out.shapes;
         }
@@ -467,7 +475,7 @@ mod tests {
     #[test]
     fn closes_only_the_top_popup() {
         let _colors = theme::COLORS.read();
-        for (first, click) in [(true, true), (true, false), (false, true), (false, false)] {
+        for (first, click, held) in [(true, true, false), (true, false, false), (false, true, false), (false, false, false), (true, false, true), (false, false, true)] {
             let (mut under, mut over) = (true, false);
             let mut run = Run::new(vec2(1280.0, 720.0));
             let frames = |run: &mut Run, under: &mut bool, over: &mut bool, close: bool| {
@@ -490,6 +498,11 @@ mod tests {
                 };
                 if close && click {
                     run.click_at(OUT, &mut draw);
+                } else if close && held {
+                    let esc = |pressed| egui::Event::Key { key: Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+                    // egui marks the later ones as repeats.
+                    (0..8).for_each(|_| run.frame(vec![esc(true)], &mut draw));
+                    run.frame(vec![esc(false)], &mut draw);
                 } else if close {
                     run.key(Key::Escape, &mut draw);
                 }
@@ -499,7 +512,7 @@ mod tests {
             over = true;
             frames(&mut run, &mut under, &mut over, false);
             frames(&mut run, &mut under, &mut over, true);
-            assert_eq!((under, over), (true, false), "{first} {click}");
+            assert_eq!((under, over), (true, false), "{first} {click} {held}");
             frames(&mut run, &mut under, &mut over, true);
             assert_eq!((under, over), (false, false), "{first} {click}");
         }

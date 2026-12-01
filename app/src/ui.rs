@@ -2910,6 +2910,7 @@ impl eframe::App for GamutApp {
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        dialog::esc_once(&ctx);
         self.handle_events();
         self.dlc_view.free(&ctx);
         match self.theme_watch.poll(&ctx) {
