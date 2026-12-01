@@ -773,6 +773,11 @@ impl Library {
         Ok(())
     }
 
+    /// A later last played date from a store.
+    pub fn raise_last_played(&self, id: i64, at: i64) -> Result<bool> {
+        Ok(self.conn.execute("UPDATE games SET last_played = ?2 WHERE id = ?1 AND last_played < ?2", params![id, at])? > 0)
+    }
+
     /// Playtime from a store that counted more than Gamut has.
     pub fn raise_playtime(&self, id: i64, minutes: i64) -> Result<bool> {
         Ok(self.conn.execute("UPDATE games SET playtime_min = ?2 WHERE id = ?1 AND playtime_min < ?2", params![id, minutes])? > 0)

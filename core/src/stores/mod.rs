@@ -26,10 +26,19 @@ pub struct StoreGame {
     pub open: Option<String>,
     /// Playtime the store counted, in minutes.
     pub playtime_min: Option<i64>,
+    /// When the store last saw it played (unix time).
+    pub last_played: Option<i64>,
     /// The console of a console-only game (None = PC); those can't be started or installed here.
     pub platform: Option<String>,
     /// Only there with a subscription (PlayStation Plus, EA Play), not bought.
     pub subscription: bool,
+}
+
+/// A store's last played date as unix time, without the placeholders stores send (years like 1 or 1753) or future dates.
+fn played_at(date: &serde_json::Value) -> Option<i64> {
+    const Y2000: i64 = 946_684_800;
+    // A day's slack for clocks that are off.
+    date.as_str().and_then(crate::retro::unix).filter(|t| (Y2000..=crate::now() + 86_400).contains(t))
 }
 
 /// A store's signed-in account.

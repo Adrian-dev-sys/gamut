@@ -34,7 +34,7 @@
 
 ## Tray and autostart
 - `app/src/tray.rs`: tray icon (tray-icon crate, created on the UI thread). Left click opens Gamut; the menu
-  has Open Gamut, Big screen, the 10 most recently played (non-hidden) games, Exit.
+  has Open Gamut, Big screen, the 10 most recently played games (not hidden ones or console games Gamut can't start), Exit.
 - Closing the window hides it (`App::logic`, which eframe keeps calling while hidden: CancelClose +
   Visible(false)) unless Settings → General "keeps Gamut in the tray" is off (`quit_on_close`). Exit sets
   `quitting` and closes for real. While hidden, worker events are still handled and controller input is dropped.

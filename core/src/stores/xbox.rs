@@ -21,6 +21,7 @@ fn merge(titles: &[Title], installed: Vec<StoreGame>) -> Vec<StoreGame> {
             ..Default::default()
         });
         g.playtime_min = g.playtime_min.max(t.minutes);
+        g.last_played = g.last_played.max(t.last_played);
     }
     let mut v: Vec<StoreGame> = games.into_values().collect();
     v.sort_by_key(|g| g.name.to_lowercase());
@@ -204,10 +205,11 @@ mod tests {
         assert_eq!(parse(&id, "", manifest, Some("Account name")).unwrap().name, "Account name");
 
         // The installed copy wins, whatever the account's spelling of its id.
-        let title = |id: &str, name: &str, minutes| Title { id: id.into(), name: name.into(), minutes, platform: None };
+        let title = |id: &str, name: &str, minutes| Title { id: id.into(), name: name.into(), minutes, platform: None, last_played: minutes.map(|m| m * 100) };
         let titles = [title("microsoft.pender_8wekyb3d8bbwe", "Gears", Some(30)), title("Other_x", "Other", None)];
         let all = merge(&titles, vec![g.clone()]);
         assert_eq!(all.iter().map(|g| (g.id.as_str(), g.installed, g.playtime_min)).collect::<Vec<_>>(), [(id.as_str(), true, Some(30)), ("Other_x", false, None)]);
+        assert_eq!((all[0].last_played, all[1].last_played), (Some(3000), None));
     }
 
     /// Prints this PC's Xbox games: `cargo test -p gamut-core -- --ignored xbox_local --nocapture`

@@ -3445,7 +3445,8 @@ impl eframe::App for GamutApp {
         // Recently played games for the tray menu, every few seconds.
         if self.tray_refreshed.is_none_or(|t| t.elapsed().as_secs() >= 3) {
             self.tray_refreshed = Some(std::time::Instant::now());
-            let mut recent: Vec<&Game> = self.games.iter().filter(|g| g.last_played > 0 && !g.hidden).collect();
+            // Console games can be played lately, but not started here.
+            let mut recent: Vec<&Game> = self.games.iter().filter(|g| g.last_played > 0 && !g.hidden && versions::can_play(g)).collect();
             recent.sort_by_key(|g| std::cmp::Reverse(g.last_played));
             let recent = recent.iter().take(crate::tray::RECENT).map(|g| (g.id, g.name.clone())).collect();
             if let Some(t) = self.tray.as_mut() {

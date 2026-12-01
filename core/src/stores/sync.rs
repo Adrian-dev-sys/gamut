@@ -263,6 +263,7 @@ pub fn take_over(lib: &Library, keep: i64, gone: i64) -> Result<()> {
                 work_dir: g.work_dir,
                 open: link,
                 playtime_min: None,
+                last_played: None,
                 platform,
                 subscription: false,
             };
@@ -278,7 +279,7 @@ pub fn take_over(lib: &Library, keep: i64, gone: i64) -> Result<()> {
 fn follow(lib: &Library, store: Store, g: &Game, sg: &StoreGame) -> Result<bool> {
     let cur = g.exe.as_deref().unwrap_or("").trim();
     if store.console_id(&sg.id) {
-        // Only the store and playtime: how it starts (an emulator, say) is the user's.
+        // Only the store, playtime and last played date: how it starts (an emulator, say) is the user's.
         let changed = lib.set_store_state(g.id, store.name(), g.installed && !cur.is_empty(), None, None)?;
         return Ok(changed | raise(lib, g, sg)?);
     }
@@ -296,8 +297,11 @@ fn follow(lib: &Library, store: Store, g: &Game, sg: &StoreGame) -> Result<bool>
     Ok(changed | raise(lib, g, sg)?)
 }
 
+/// Playtime and the last played date only go up.
 fn raise(lib: &Library, g: &Game, sg: &StoreGame) -> Result<bool> {
-    sg.playtime_min.filter(|m| *m > g.playtime_min).map_or(Ok(false), |m| lib.raise_playtime(g.id, m))
+    let more = sg.playtime_min.filter(|m| *m > g.playtime_min).map_or(Ok(false), |m| lib.raise_playtime(g.id, m))?;
+    let later = sg.last_played.filter(|t| *t > g.last_played).map_or(Ok(false), |t| lib.raise_last_played(g.id, t))?;
+    Ok(more | later)
 }
 
 /// Linked rows the scan no longer has (uninstalled while signed out, say) go back to Install,
@@ -671,6 +675,65 @@ mod tests {
         assert_eq!((again[0].m.clone(), again[0].also.clone()), (Match::New, vec![links["CUSA5"]]));
         assert_eq!(missing(&lib, Store::PlayStation, &[]).unwrap(), 0);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn last_played_only_moves_forward() {
+        let dir = std::env::temp_dir().join(format!("gamut-played-{}-{}", std::process::id(), crate::now()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut lib = Library::open(&dir.join("library.db")).unwrap();
+        let ps5 = "Sony PlayStation 5";
+        let mut emu = Game::new_custom("Emulated".into(), Some("emu.exe".into()));
+        (emu.platform, emu.args) = (Some(ps5.into()), Some("rom".into()));
+        let emu = lib.add_custom(&emu).unwrap();
+        // Two regions of the same game, and a PC game.
+        for id in ["PPSA1", "PPSA2"] {
+            lib.link_store("PlayStation", id, emu).unwrap();
+        }
+        let pc = lib.add_custom(&Game::new_custom("On PC".into(), None)).unwrap();
+        lib.link_store("Xbox", "Pc_x", pc).unwrap();
+        let mut sync = |store, id: &str, played, min| {
+            let platform = (store == Store::PlayStation).then(|| ps5.to_string());
+            let g = StoreGame { last_played: played, playtime_min: min, platform, ..sg(id, "Any") };
+            let p = plan(&lib, store, &[g]).unwrap();
+            let n = apply(&mut lib, store, &p, |_| None).unwrap().updated;
+            let id = if store == Store::Xbox { pc } else { emu };
+            let g = lib.get(id).unwrap().unwrap();
+            (n, g.last_played, g.playtime_min)
+        };
+        let ps = Store::PlayStation;
+        sync(ps, "PPSA1", None, Some(100));
+        // A new date alone is a change, so the library reloads; an older or missing one isn't.
+        assert_eq!(sync(ps, "PPSA1", Some(5000), None), (1, 5000, 100));
+        assert_eq!(sync(ps, "PPSA2", Some(4000), None), (0, 5000, 100));
+        assert_eq!(sync(ps, "PPSA1", None, Some(50)), (0, 5000, 100));
+        assert_eq!(sync(ps, "PPSA2", Some(6000), Some(200)), (1, 6000, 200));
+        sync(Store::Xbox, "Pc_x", None, None);
+        assert_eq!(sync(Store::Xbox, "Pc_x", Some(7000), None), (1, 7000, 0));
+        // Both ids in one sync, the older date last.
+        let g = |id: &str, t| StoreGame { last_played: Some(t), platform: Some(ps5.into()), ..sg(id, "Any") };
+        let p = plan(&lib, ps, &[g("PPSA1", 9000), g("PPSA2", 8000), g("PPSA3", 9999)]).unwrap();
+        apply(&mut lib, ps, &p, |_| None).unwrap();
+        let e = lib.get(emu).unwrap().unwrap();
+        assert_eq!((e.last_played, e.exe.as_deref(), e.args.as_deref(), e.play_count), (9000, Some("emu.exe"), Some("rom"), 0));
+        assert!(lib.raise_last_played(emu, 9001).unwrap() && !lib.raise_last_played(emu, 9000).unwrap(), "a stale copy can't move it back");
+        // An imported game starts with its date.
+        let p = plan(&lib, ps, &[g("PPSA4", 3000)]).unwrap();
+        apply(&mut lib, ps, &p, |_| Some(Decision::Import)).unwrap();
+        let id = lib.store_links("PlayStation").unwrap()["PPSA4"];
+        assert_eq!(lib.get(id).unwrap().unwrap().last_played, 3000);
+        drop(lib);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn ignores_odd_played_dates() {
+        let at = |s: &str| super::super::played_at(&s.into());
+        assert_eq!(at("2020-01-02T03:04:05.0388342Z"), Some(1577934245));
+        for s in ["", "2020", "0001-01-01T00:00:00Z", "1753-01-01T00:00:00Z", "1999-12-31T23:59:59Z", "2999-01-01T00:00:00Z"] {
+            assert_eq!(at(s), None, "{s}");
+        }
+        assert_eq!(super::super::played_at(&serde_json::Value::Null), None);
     }
 
     /// Dry run of the Xbox import: `GAMUT_TEST_DB=<copy of library.db> cargo test -p gamut-core -- --ignored xbox_dry_run --nocapture`

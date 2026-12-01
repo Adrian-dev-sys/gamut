@@ -7,7 +7,7 @@
 - Installed: `exe`/`args`/`work_dir` from the store, `install_dir` its folder. Not installed: `exe` = the store link (e.g. `goggalaxy://openGameView/<id>`), `installed = 0`; `Game::needs_install` makes Play read "Install". Install opens the link (a missing protocol handler gives "needs GOG Galaxy"), and `watch_install` checks `Store::installed` (local only) every minute for up to 3 h, then syncs the store once the game is there.
 - A linked row's launch only changes while it isn't a working exe of the user's (empty, a link, or a missing file), so custom launch setups survive.
 - Linked rows missing from a sync's scan go back to Install unless their exe still works (`sync::missing`).
-- `StoreGame.open` overrides the store link per game; `playtime_min` only ever raises a row's playtime.
+- `StoreGame.open` overrides the store link per game; `playtime_min` and `last_played` only ever raise a row's playtime and last played date (`played_at` drops placeholder and future dates; only Xbox and PlayStation send one). Syncs add no play sessions or play counts.
 
 - Each store has its own busy state (`Workers::store_busy`). A review that's ready while another is open is read again once that one closes (`reviews_next`).
 - Expired sign-ins (`Store::account(..).expired`): after a store's sync, an error toast (stays until dismissed) says to sign in again, once per run and on manual actions (`sign_in_expired`). Only stores kept in sync are checked in the background.
@@ -87,8 +87,9 @@ First import goes through the review dialog (Settings → Stores → Import game
 ### Xbox account (`stores/xbox_account.rs`, window in `app/src/signin.rs`)
 - Same calls and client id as Playnite's plugin: Microsoft code → access/refresh tokens → Xbox user token → XSTS session → titlehub `titlehistory` (PC games with a package name) + userstats `MinutesPlayed` (missing for some accounts).
 - Console games (`StoreGame.platform` set): titles for a console without a PC package; only types named like apps are left out. Games on both are PC games, unless Xbox gives no PC package (Playnite drops those). Id `CONSOLE_<titleId>`; platform: the oldest console in `devices` (newer ones run older games), named like Playnite's ("Microsoft Xbox 360"). Fields follow Playnite's code; they worked with a real account.
+- Last played: titlehub's `titleHistory.lastTimePlayed`, like Playnite. A game inside a collection can be logged as its own title too.
 - Playtime: the one real account checked got minutes for most One and Series games, but none for Xbox 360 games.
-- They match only rows of the same console (`sync::on_console`), ignoring its name at the end ("Banjo-Kazooie Xbox 360"), always as doubts. `follow` sets only store, playtime and a not-installed state for rows without an exe; never the launch, so emulator setups stay. `missing` skips them. Nothing starts or installs them, so Play is disabled.
+- They match only rows of the same console (`sync::on_console`), ignoring its name at the end ("Banjo-Kazooie Xbox 360"), always as doubts. `follow` sets only store, playtime, last played and a not-installed state for rows without an exe; never the launch, so emulator setups stay. `missing` skips them. Nothing starts or installs them, so Play is disabled.
 - Syncs leave console games out until one was linked or imported in the review (`sync::consoles_wanted`; skipping them all isn't a yes), so the whole history never imports unasked.
 - The list is *played* titles: not owned-but-never-started games or the Game Pass catalog. Some may no longer be in the Store or the subscription, so Install only opens their page.
 - Why a window: device-code sign-in is refused for this client id, and the final page removes the code from the address (`removed=true`), so pasting isn't reliable. The code is taken from the navigation itself, which is cancelled.
@@ -97,7 +98,7 @@ First import goes through the review dialog (Settings → Stores → Import game
 - `XErr` codes (no Xbox profile, country, child account) get their own messages; the code meanings aren't from Microsoft's docs.
 
 ## PlayStation (`stores/playstation.rs`)
-- Every game is a console game (`console_id`): `follow` sets only store and playtime, nothing starts or installs it, and syncs add games only once one was linked. Without an account there's nothing to scan, so Import is disabled.
+- Every game is a console game (`console_id`): `follow` sets only store, playtime and last played (the played list's `lastPlayedDateTime`), nothing starts or installs it, and syncs add games only once one was linked. Without an account there's nothing to scan, so Import is disabled.
 - Sign-in: the user signs in on playstation.com in their own browser, then pastes the NPSSO token (or the whole JSON) from `ca.account.sony.com/api/v1/ssocookie`, like Playnite's current plugin (PlayStation Library by XenorPLxx). No sign-in window: that plugin's users had captchas, connection errors and a locked account with embedded ones.
 - NPSSO (only letters and digits, as it goes into a Cookie header) → `authorize` without following its redirect → the code in `Location` → access and refresh tokens, with the PlayStation App's client id. The NPSSO is never saved or logged. psn-api's docs say a sign-in lasts about two months.
 - `<data>\playstation.json`: name, DPAPI-encrypted refresh token (one refresh at a time; a new one is saved if Sony sends it), `expired`, `problem`. Not in backups; sign out deletes it. Only HTTP 400–403 with Sony's own JSON error marks it expired (and keeps the token; a refresh that works clears it): not 429, outages or a firewall's 403 page. Sony answers a bad refresh token with `invalid_request`, so error names aren't checked.

@@ -372,8 +372,9 @@ pub fn scan(data: &Path) -> Result<Vec<StoreGame>> {
     let count = |v: &[Listed]| format!("{} ({} PlayStation Plus)", v.len(), v.iter().filter(|g| g.1 == Some(true)).count());
     let games = merge(bought.clone(), played.clone(), &inactive);
     let plus = games.iter().filter(|g| g.subscription).count();
+    let dated = games.iter().filter(|g| g.last_played.is_some()).count();
     log::info!(
-        "PlayStation account: purchased {}, played {}, inactive {}; together {} games, {plus} only with PlayStation Plus",
+        "PlayStation account: purchased {}, played {}, inactive {}; together {} games, {plus} only with PlayStation Plus, {dated} with a last played date",
         count(&bought),
         count(&played),
         count(&inactive),
@@ -398,7 +399,10 @@ fn merge(bought: Vec<Listed>, played: Vec<Listed>, inactive: &[Listed]) -> Vec<S
     for (mut g, _) in bought.into_iter().chain(played) {
         g.subscription = says.get(&g.id) == Some(&true);
         match at.get(&g.id) {
-            Some(i) => out[*i].playtime_min = out[*i].playtime_min.max(g.playtime_min),
+            Some(i) => {
+                let o = &mut out[*i];
+                (o.playtime_min, o.last_played) = (o.playtime_min.max(g.playtime_min), o.last_played.max(g.last_played));
+            }
             None => {
                 at.insert(g.id.clone(), out.len());
                 out.push(g);
@@ -544,7 +548,8 @@ fn parse_played(v: &Value) -> Result<(Vec<Listed>, Option<i64>)> {
             // Plain "none" could be a disc or a lapsed subscription: it doesn't say.
             let service = t["service"].as_str().unwrap_or("");
             let plus = is_plus(service).or_else(|| service.eq_ignore_ascii_case("none_purchased").then_some(false));
-            Some((StoreGame { playtime_min: minutes, ..game(t, Some(platform))? }, plus))
+            let last_played = super::played_at(&t["lastPlayedDateTime"]);
+            Some((StoreGame { playtime_min: minutes, last_played, ..game(t, Some(platform))? }, plus))
         })
         .collect();
     Ok((games, v["nextOffset"].as_i64()))
@@ -650,8 +655,10 @@ mod tests {
         assert!(parse_purchased(&denied).unwrap_err().to_string().contains("Access denied"));
 
         let v = json!({ "nextOffset": null, "titles": [
-            { "titleId": "CUSA00001_00", "name": "Bloodborne™", "category": "ps4_game", "playDuration": "PT40H22M40S" },
-            { "titleId": "PPSA00005_00", "name": "Astro", "category": "ps5_native_game", "playDuration": "PT20S" },
+            { "titleId": "CUSA00001_00", "name": "Bloodborne™", "category": "ps4_game", "playDuration": "PT40H22M40S",
+                "lastPlayedDateTime": "2020-01-02T03:04:05.12Z" },
+            { "titleId": "PPSA00005_00", "name": "Astro", "category": "ps5_native_game", "playDuration": "PT20S",
+                "lastPlayedDateTime": "2020-01-02T03:04:06Z" },
             { "titleId": "PCPC00006_00", "name": "On PC", "category": "pspc_game", "playDuration": "PT1H" },
         ] });
         let (played, next) = parse_played(&v).unwrap();
@@ -660,6 +667,8 @@ mod tests {
         let all = merge(bought, played, &[]);
         let got: Vec<_> = all.iter().map(|g| (g.id.as_str(), g.playtime_min)).collect();
         assert_eq!(got, [("CUSA00001_00", Some(2423)), ("PPSA00002_00", None), ("PPSA00005_00", None)]);
+        let dates: Vec<_> = all.iter().map(|g| g.last_played).collect();
+        assert_eq!(dates, [Some(1577934245), None, Some(1577934246)]);
     }
 
     #[test]

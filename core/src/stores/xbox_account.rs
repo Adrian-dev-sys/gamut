@@ -36,6 +36,8 @@ pub struct Title {
     /// Console-only games: their console.
     #[serde(default)]
     pub platform: Option<String>,
+    #[serde(default)]
+    pub last_played: Option<i64>,
 }
 
 pub fn login_url() -> String {
@@ -276,7 +278,8 @@ fn fetch(data: &Path) -> Result<(Vec<Title>, Result<ByGame>)> {
     let total = list.len();
     let mut games = games(&list);
     let console = games.iter().filter(|(_, g)| g.platform.is_some()).count();
-    log::info!("Xbox account: {total} titles, {} PC games, {console} console games", games.len() - console);
+    let dated = games.iter().filter(|(_, g)| g.last_played.is_some()).count();
+    log::info!("Xbox account: {total} titles, {} PC games, {console} console games, {dated} with a last played date", games.len() - console);
     let ids: Vec<&str> = games.iter().map(|(t, _)| t.as_str()).collect();
     let m = minutes(&x, &ids);
     games.iter_mut().for_each(|(t, g)| g.minutes = m.get(t).copied());
@@ -464,7 +467,8 @@ fn games(list: &[Value]) -> Vec<(String, Title)> {
                 name = name.replace(s, "");
             }
             let name = name.trim().to_string();
-            (!name.is_empty()).then(|| (title, Title { id, name, minutes: None, platform }))
+            let last_played = super::played_at(&t["titleHistory"]["lastTimePlayed"]);
+            (!name.is_empty()).then(|| (title, Title { id, name, minutes: None, platform, last_played }))
         })
         .collect();
     out.sort_by_key(|(_, g)| g.platform.is_some());
@@ -675,13 +679,16 @@ mod tests {
         assert!(no_profile.contains("no Xbox profile"));
 
         let list = [
-            json!({"titleId": "1", "pfn": "A_x", "type": "Game", "name": "Forza™ (PC)", "devices": ["PC", "XboxOne"]}),
-            json!({"titleId": "2", "pfn": "B_x", "type": "Game", "name": "Halo® 3", "devices": ["XboxSeries", "XboxOne", "Xbox360"]}),
+            json!({"titleId": "1", "pfn": "A_x", "type": "Game", "name": "Forza™ (PC)", "devices": ["PC", "XboxOne"],
+                "titleHistory": {"lastTimePlayed": "0001-01-01T00:00:00Z"}}),
+            json!({"titleId": "2", "pfn": "B_x", "type": "Game", "name": "Halo® 3", "devices": ["XboxSeries", "XboxOne", "Xbox360"],
+                "titleHistory": {"lastTimePlayed": "2020-01-02T03:04:05.0388342Z"}}),
             json!({"titleId": "3", "pfn": "C_x", "type": "App", "name": "Movies", "devices": ["PC"]}),
             json!({"titleId": "4", "pfn": null, "type": "Game", "name": "Win32", "devices": ["PC"]}),
             json!({"titleId": "6", "pfn": null, "type": "Game", "name": "Both", "devices": ["PC", "XboxOne"]}),
             json!({"titleId": "5", "pfn": "D_x", "type": "Application", "name": "TV", "devices": ["XboxOne"]}),
         ];
+        assert_eq!(games(&list).iter().map(|(_, g)| g.last_played).collect::<Vec<_>>(), [None, Some(1577934245), None]);
         let got: Vec<_> = games(&list).into_iter().map(|(_, g)| (g.id, g.name, g.platform)).collect();
         let want = [
             ("A_x", "Forza", None),
@@ -690,7 +697,8 @@ mod tests {
         ];
         assert_eq!(got, want.map(|(i, n, p)| (i.to_string(), n.to_string(), p.map(String::from))));
         // Saved by an older version.
-        assert_eq!(serde_json::from_value::<Title>(json!({"id": "A", "name": "B", "minutes": null})).unwrap().platform, None);
+        let old = serde_json::from_value::<Title>(json!({"id": "A", "name": "B", "minutes": null})).unwrap();
+        assert_eq!((old.platform, old.last_played), (None, None));
         let m = parse_minutes(&json!({"statlistscollection": [{"stats": [{"titleid": "1", "value": "90"}, {"titleid": "2"}]}]}));
         assert_eq!((m.len(), m.get("1")), (1, Some(&90)));
         assert!(parse_minutes(&json!({})).is_empty());
@@ -786,7 +794,7 @@ mod tests {
         // Expired: no request is made, and the last known games still count.
         write(&token_file(&dir), &json!({ "name": "Tag" })).unwrap();
         assert!(account(&dir).unwrap().expired && titles(&dir).is_err());
-        let t = Title { id: "A_x".into(), name: "Forza".into(), minutes: Some(5), platform: None };
+        let t = Title { id: "A_x".into(), name: "Forza".into(), minutes: Some(5), platform: None, last_played: Some(9) };
         write(&cache_file(&dir), &json!([t])).unwrap();
         assert_eq!(titles(&dir).unwrap(), [t]);
         logout(&dir);
