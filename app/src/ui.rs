@@ -491,6 +491,8 @@ impl GamutApp {
         let workers = Workers::start(&cc.egui_ctx, paths.clone(), cfg.clone());
         workers.igdb_requeue();
         workers.rescan();
+        let mut shots = crate::shots_view::ShotsView::new();
+        shots.gallery = crate::gallery::Gallery::new(&cc.egui_ctx, &paths, &cfg);
         let (hero_tx, hero_rx) = unbounded();
         let mut app = GamutApp {
             tray,
@@ -597,7 +599,7 @@ impl GamutApp {
             ach_tab: None,
             stats_tab: None,
             shots_tab: false,
-            shots: crate::shots_view::ShotsView::new(),
+            shots,
             detail_tab: 0,
             detail_tab_next: None,
             sessions: None,
@@ -1566,6 +1568,8 @@ impl GamutApp {
         let mut pick_tag: Option<String> = None;
         let mut pick_version = None;
         let fold = self.vers.folds.get(id).cloned();
+        let others = fold.iter().flat_map(|f| &f.games).filter(|o| **o != id).filter_map(|o| self.game(*o));
+        let family = crate::gallery::Family::new(std::iter::once(&g).chain(others));
 
         // Load banner off-thread on selection change.
         if self.hero.as_ref().map(|(h, _)| *h) != Some(id) {
@@ -1826,6 +1830,9 @@ impl GamutApp {
                     ui.add_space(8.0);
                 }
                 if !show_ach && !show_sessions && !show_shots && !show_dlc {
+                    if let Some(f) = &family {
+                        crate::shots_view::gallery(ui, &mut self.shots, f);
+                    }
                     theme::card(ui, "Description", |ui| {
                         match &g.description {
                             Some(d) => {
@@ -1958,6 +1965,8 @@ impl GamutApp {
         }
         self.reload_one(id);
         self.workers.kick();
+        // Another IGDB match can have other images.
+        self.shots.gallery.reset();
         // A new platform or name may mean another RetroAchievements game.
         self.ach = None;
         Ok(())

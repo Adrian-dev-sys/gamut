@@ -286,16 +286,7 @@ pub fn best<'a>(name: &str, platform: Option<&str>, year: Option<i32>, games: &'
     }
     let platform = platform.map(str::trim).filter(|p| !p.is_empty());
     let ok = |g: &&IgdbGame| g.main && platform.is_none_or(|p| on_platform(g, p));
-    let one = |c: Vec<&'a IgdbGame>| -> Option<&'a IgdbGame> {
-        match c.len() {
-            0 => None,
-            1 => Some(c[0]),
-            _ => {
-                let by_year: Vec<_> = c.into_iter().filter(|g| year.is_some() && g.year == year).collect();
-                (by_year.len() == 1).then(|| by_year[0])
-            }
-        }
-    };
+    let one = |c| single(c, year);
     let exact: Vec<_> = games.iter().filter(ok).filter(|g| crate::retro::title_key(&g.name) == want).collect();
     if !exact.is_empty() {
         return one(exact);
@@ -306,6 +297,25 @@ pub fn best<'a>(name: &str, platform: Option<&str>, year: Option<i32>, games: &'
     }
     // "Tears of the Kingdom" -> "The Legend of Zelda: Tears of the Kingdom".
     one(games.iter().filter(ok).filter(|g| crate::scrape::same_game(name, &g.name)).collect())
+}
+
+fn single<'a>(c: Vec<&'a IgdbGame>, year: Option<i32>) -> Option<&'a IgdbGame> {
+    match c.len() {
+        0 => None,
+        1 => Some(c[0]),
+        _ => {
+            let by_year: Vec<_> = c.into_iter().filter(|g| year.is_some() && g.year == year).collect();
+            (by_year.len() == 1).then(|| by_year[0])
+        }
+    }
+}
+
+/// The only main game with exactly this title, on any platform (or the only one from that year).
+/// Good enough for pictures, not for filling in details.
+pub fn exact<'a>(name: &str, year: Option<i32>, games: &'a [IgdbGame]) -> Option<&'a IgdbGame> {
+    let want = crate::retro::title_key(name);
+    let same = |g: &&IgdbGame| !want.is_empty() && g.main && crate::retro::title_key(&g.name) == want;
+    single(games.iter().filter(same).collect(), year)
 }
 
 /// Search text without region/dump tags ("Foo (USA) [!]" -> "Foo").
@@ -375,6 +385,16 @@ mod tests {
         assert!(platform_variants("Xbox Series X|S").contains(&platform_variants("Microsoft Xbox Series")[1]));
         assert!(platform_variants("Sony PSP").contains(&"playstation portable".to_string()));
         assert_eq!(search_name("Ben 10 (USA) [!]"), "Ben 10");
+    }
+
+    #[test]
+    fn exact_titles_on_any_platform() {
+        let g = |name: &str, year, main| IgdbGame { name: name.into(), year: Some(year), main, ..Default::default() };
+        let games = [g("Foo", 1999, true), g("Foo: Second Coming", 2003, true), g("Bar", 2001, true), g("Bar", 2019, true), g("Baz", 2000, false)];
+        let year = |name, y| exact(name, y, &games).and_then(|g| g.year);
+        assert_eq!((year("FOO™", Some(2020)), year("Second Coming", None)), (Some(1999), None));
+        assert_eq!((year("Bar", Some(2019)), year("Bar", None), year("Bar", Some(2010))), (Some(2019), None, None));
+        assert_eq!((year("Baz", None), year("", None)), (None, None));
     }
 
     #[test]

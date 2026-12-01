@@ -15,4 +15,4 @@ Code: `core/src/backup.rs` (create, list, rotate, stage/apply restore), `app/src
   - The result shows as a toast (`main::RESTORED`).
 
 ## Storage (Settings → General)
-`core/src/storage.rs`, `app/src/ui/storage.rs`: sizes measured on a thread each time Settings opens. Backups counts only `gamut-backup-*.zip` and `art` in the backup folder (it may be shared). Clearable: thumbnails (regenerated; loaded textures dropped), `art-quarantine`, old copies (`library.db.*` except `.restoring`, and `*.pre-restore-*`; asks twice).
+`core/src/storage.rs`, `app/src/ui/storage.rs`: sizes measured on a thread each time Settings opens. Backups counts only `gamut-backup-*.zip` and `art` in the backup folder (it may be shared). Clearable: thumbnails (regenerated; loaded textures dropped), gallery images (`docs/gallery.md`), `art-quarantine`, old copies (`library.db.*` except `.restoring`, and `*.pre-restore-*`; asks twice).

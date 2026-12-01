@@ -134,24 +134,33 @@ pub fn igdb_entry(lib: &Library, cfg: &Config, g: &Game) -> Result<Option<igdb::
         Some(0) => Ok(None),
         Some(id) => igdb::game(cfg, id),
         None => {
-            let year = g.release_date.as_deref().and_then(release_year);
-            let mut found = None;
-            for (i, v) in scrape::name_variants(&clean_name(&g.name)).iter().enumerate() {
-                let hits = igdb::search(cfg, &igdb::search_name(v))?;
-                // Shortened names are of fan ports, so the original game's platform won't match.
-                found = igdb::best(v, if i == 0 { g.platform.as_deref() } else { None }, year, &hits).cloned();
-                if found.is_some() {
-                    break;
-                }
-            }
+            let found = igdb_search(cfg, g, g.platform.as_deref(), igdb::best)?;
             lib.set_igdb_id(g.id, found.as_ref().map_or(0, |f| f.id))?;
             Ok(found)
         }
     }
 }
 
+/// Searches IGDB for the game's name, then without fan port words. Nothing is stored.
+pub(crate) fn igdb_search(
+    cfg: &Config,
+    g: &Game,
+    platform: Option<&str>,
+    pick: impl for<'a> Fn(&str, Option<&str>, Option<i32>, &'a [igdb::IgdbGame]) -> Option<&'a igdb::IgdbGame>,
+) -> Result<Option<igdb::IgdbGame>> {
+    let year = g.release_date.as_deref().and_then(release_year);
+    for (i, v) in scrape::name_variants(&clean_name(&g.name)).iter().enumerate() {
+        let hits = igdb::search(cfg, &igdb::search_name(v))?;
+        // Shortened names are of fan ports, so the original game's platform won't match.
+        if let Some(found) = pick(v, if i == 0 { platform } else { None }, year, &hits) {
+            return Ok(Some(found.clone()));
+        }
+    }
+    Ok(None)
+}
+
 /// True for platforms Steam can't have (consoles, handhelds); PC or unknown is false.
-fn console(g: &Game) -> bool {
+pub(crate) fn console(g: &Game) -> bool {
     g.platform.as_deref().is_some_and(|p| {
         let p = p.to_lowercase();
         let words: Vec<&str> = p.split(|c: char| !c.is_alphanumeric()).collect();

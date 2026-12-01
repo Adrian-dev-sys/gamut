@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 pub enum Kind {
     Art,
     Thumbs,
+    Gallery,
     Quarantine,
     OldCopies,
     Backups,
@@ -31,6 +32,7 @@ pub fn measure(paths: &Paths, backups: &Path) -> Vec<Usage> {
     let rows = [
         (Kind::Art, "Covers, banners and icons", "Needed; custom ones can't be fetched again.", false),
         (Kind::Thumbs, "Thumbnails", "Made again from the covers as you scroll.", true),
+        (Kind::Gallery, "Gallery images", "Up to 300 MB, loaded as you open games; the ones unseen for longest go first.", true),
         (Kind::Quarantine, "Quarantined art", "Art set aside by an earlier repair; not used.", true),
         (Kind::OldCopies, "Old library copies", "Safety copies left by repairs, imports and restores.", true),
         (Kind::Backups, "Backups", "Settings → Backups.", false),
@@ -66,6 +68,9 @@ pub fn clear(paths: &Paths, kind: Kind) -> Result<u64> {
     if kind == Kind::Thumbs {
         fs::create_dir_all(&paths.thumbs)?;
     }
+    if kind == Kind::Gallery {
+        crate::gallery::set_cleared();
+    }
     Ok(freed)
 }
 
@@ -74,6 +79,7 @@ fn files_of(paths: &Paths, backups: &Path, kind: Kind) -> Vec<PathBuf> {
     match kind {
         Kind::Art => vec![paths.covers.clone(), paths.heroes.clone(), paths.icons.clone()],
         Kind::Thumbs => vec![paths.thumbs.clone()],
+        Kind::Gallery => vec![crate::gallery::dir(root)],
         Kind::Quarantine => vec![root.join("art-quarantine")],
         Kind::OldCopies => fs::read_dir(root)
             .into_iter()
@@ -135,9 +141,17 @@ mod tests {
         fs::write(root.join("library.db"), b"live").unwrap();
         fs::write(root.join("library.db.pre-x"), b"12345").unwrap();
         fs::write(paths.thumb(1), b"123").unwrap();
+        let pics = crate::gallery::dir(&root);
+        fs::create_dir_all(pics.join("lists")).unwrap();
+        fs::write(pics.join("a.img"), b"123").unwrap();
+        fs::write(pics.join("lists").join("1.json"), b"1").unwrap();
         let u = measure(&paths, &root.join("backups"));
         let get = |k| u.iter().find(|x| x.kind == k).unwrap().bytes;
-        assert_eq!((get(Kind::OldCopies), get(Kind::Thumbs)), (5, 3));
+        assert_eq!((get(Kind::OldCopies), get(Kind::Thumbs), get(Kind::Gallery)), (5, 3, 4));
+        let cleared = crate::gallery::cleared();
+        assert_eq!(clear(&paths, Kind::Gallery).unwrap(), 4);
+        assert!(!pics.exists() && crate::gallery::cleared() != cleared);
+        assert_eq!(clear(&paths, Kind::Gallery).unwrap(), 0);
         assert_eq!(clear(&paths, Kind::OldCopies).unwrap(), 5);
         assert_eq!(clear(&paths, Kind::Thumbs).unwrap(), 3);
         assert!(root.join("library.db").exists() && paths.thumbs.is_dir() && !paths.thumb(1).exists());

@@ -31,6 +31,8 @@ struct AppData {
     release_date: Option<Release>,
     fullgame: Option<FullGame>,
     metacritic: Option<Metacritic>,
+    #[serde(default)]
+    screenshots: serde_json::Value,
 }
 #[derive(Deserialize)]
 struct Metacritic {
@@ -56,6 +58,14 @@ pub struct SteamDetails {
     /// For demos/playtests: the game they belong to.
     pub fullgame: Option<u32>,
     pub meta: Metadata,
+    pub screenshots: Vec<crate::gallery::Image>,
+}
+
+/// Anything odd is left out, so it never costs the other details.
+fn screenshots(v: &serde_json::Value) -> Vec<crate::gallery::Image> {
+    let url = |s: &serde_json::Value, k: &str| s[k].as_str().filter(|u| crate::gallery::allowed(u)).map(String::from);
+    let one = |s| Some(crate::gallery::Image { thumb: url(s, "path_thumbnail")?, full: url(s, "path_full")? });
+    v.as_array().into_iter().flatten().filter_map(one).collect()
 }
 
 /// Store page data for an app. `Ok(None)` when Steam has no store entry.
@@ -76,6 +86,7 @@ pub fn steam_details(appid: u32) -> Result<Option<SteamDetails>> {
         kind: d.kind,
         name: d.name,
         fullgame,
+        screenshots: screenshots(&d.screenshots),
         meta: Metadata {
             description: (!desc.trim().is_empty()).then(|| desc.trim().to_string()),
             developer: join(&d.developers),
@@ -500,6 +511,21 @@ pub fn strip_html(html: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reads_screenshots() {
+        let data = |shots| serde_json::from_value::<AppData>(serde_json::json!({ "name": "A", "screenshots": shots })).unwrap();
+        let u = |n: &str| format!("https://shared.akamai.steamstatic.com/{n}.jpg?t=1");
+        let d = data(serde_json::json!([
+            { "id": 0, "path_thumbnail": u("a.600x338"), "path_full": u("a.1920x1080") },
+            { "id": 1, "path_thumbnail": u("b") },
+            { "id": 2, "path_thumbnail": "http://example.com/c", "path_full": u("c") },
+            "odd",
+        ]));
+        assert_eq!(screenshots(&d.screenshots), [crate::gallery::Image { thumb: u("a.600x338"), full: u("a.1920x1080") }]);
+        assert!(screenshots(&data(serde_json::json!({ "odd": 1 })).screenshots).is_empty());
+        assert!(screenshots(&serde_json::from_str::<AppData>("{}").unwrap().screenshots).is_empty());
+    }
+
     #[test]
     fn port_name_variants() {
         use super::{name_variants, same_game};

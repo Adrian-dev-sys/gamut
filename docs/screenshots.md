@@ -24,4 +24,5 @@
 - Viewer "Delete" (or Del) sends a Gamut shot and its `.thumbs` preview to the Recycle Bin; Steam shots can't be deleted here (Steam Cloud re-syncs them).
 - A short synthesized shutter click (`shots::sys::shutter`, `PlaySoundW` from memory) plays when the frame is grabbed; Settings can turn it off (`no_screenshot_sound`).
 
+- The viewer also shows galleries of store images (`docs/gallery.md`), read-only.
 - The details About tab shows the newest screenshots under the description (up to 2 rows, 320 px tiles; "All N" opens the Screenshots tab).

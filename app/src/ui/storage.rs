@@ -67,7 +67,7 @@ fn contents(ui: &mut Ui, v: &mut StorageView, paths: &gamut_core::Paths, backups
                 let armed = v.armed == Some(u.kind);
                 let label = match (armed, u.kind) {
                     (true, _) => "Click again to delete",
-                    (_, Kind::Thumbs) => "Clear",
+                    (_, Kind::Thumbs | Kind::Gallery) => "Clear",
                     _ => "Delete…",
                 };
                 let mut b = egui::Button::new(label);
@@ -75,7 +75,7 @@ fn contents(ui: &mut Ui, v: &mut StorageView, paths: &gamut_core::Paths, backups
                     b = b.fill(theme::DANGER());
                 }
                 if ui.add_enabled(u.bytes > 0, b).on_hover_text(u.hint).clicked() {
-                    if armed || u.kind == Kind::Thumbs {
+                    if armed || matches!(u.kind, Kind::Thumbs | Kind::Gallery) {
                         clear = Some(u.kind);
                     } else {
                         v.armed = Some(u.kind);

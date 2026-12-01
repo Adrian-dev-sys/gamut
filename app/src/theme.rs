@@ -395,6 +395,11 @@ fn paint_tile(ui: &mut egui::Ui, label: &str, value: &str, dot: Option<Color32>,
 
 /// A raised box with a title strip on top; its buttons stand out from it. Margins shrink in narrow columns.
 pub fn card<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    card_with(ui, title, None::<fn(&mut egui::Ui)>, add)
+}
+
+/// A card with something at the right of its title, such as a button.
+pub fn card_with<R>(ui: &mut egui::Ui, title: &str, side: Option<impl FnOnce(&mut egui::Ui)>, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let frame = egui::Frame::new().fill(CARD()).stroke(Stroke::new(1.0, edge())).corner_radius(10).shadow(card_shadow());
     let pad = if ui.available_width() < 340.0 { 14 } else { 18 };
     // The title's background and the gradient go under the text once their sizes are known.
@@ -406,7 +411,14 @@ pub fn card<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -
         let top = CornerRadius { nw: 9, ne: 9, sw: 0, se: 0 };
         let strip = egui::Frame::new().inner_margin(Margin::symmetric(pad, 10)).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(title).font(bold(body() + 3.0)).color(TEXT()));
+            let title = ui.label(RichText::new(title).font(bold(body() + 3.0)).color(TEXT()));
+            if let Some(side) = side {
+                // Placed over the title's row, so the strip stays as tall as on other cards.
+                let row = title.rect.with_max_x(ui.max_rect().right()).expand2(egui::vec2(0.0, 6.0));
+                let mut right = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(egui::Layout::right_to_left(egui::Align::Center)));
+                raised_widgets(&mut right);
+                side(&mut right);
+            }
         });
         ui.painter().set(title_bg, tint::strip(ui.ctx(), strip.response.rect, top));
         let inner = egui::Frame::new().inner_margin(Margin::symmetric(pad, 14)).show(ui, |ui| {

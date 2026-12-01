@@ -9,6 +9,7 @@ pub mod uninstall;
 pub mod config;
 pub mod db;
 pub mod display;
+pub mod gallery;
 pub mod gog;
 pub mod scanner;
 pub mod http;

@@ -7,6 +7,7 @@ mod capture;
 mod dialog;
 mod dlc_view;
 mod editor;
+mod gallery;
 mod gray;
 mod gamepad;
 mod glyphs;
