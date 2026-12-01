@@ -1245,6 +1245,9 @@ mod tests {
         for f in found.iter().filter(|f| f.state != State::Known) {
             println!("{:?} twin={} | {} | {} | {}", f.state, f.twin, f.name, f.platform, f.launch.args);
         }
+        for g in games.iter().filter(|g| has_discs(g)) {
+            println!("discs: {} {:?}", g.name, discs(g, &games).iter().map(|d| d.0).collect::<Vec<_>>());
+        }
         // Applies it all to the copy: a second scan must find nothing left.
         if std::env::var("GAMUT_TEST_APPLY").is_ok() {
             let done = apply(&mut lib, &found).unwrap();

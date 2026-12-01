@@ -1,5 +1,7 @@
 # Folder scanners
 
+Emulator games have their own scanner (docs/emulators.md). ROMs the library starts count as known here too (`scanner::known`).
+
 Find games in a folder and add them as custom entries (`core/src/scanner.rs`, UI `app/src/scan_ui.rs`).
 
 ## Scanners

@@ -34,6 +34,7 @@ Build only in the repo's `target`: never set `CARGO_TARGET_DIR` or make other bu
 - `docs/dlc.md` – DLC tab: owned DLC from Steam's, GOG Galaxy's, Epic's, Ubisoft Connect's, the EA App's, Xbox's and PlayStation's data.
 - `docs/collections.md` – Collections tab: hand-filled and dynamic (filter) collections, storage, tiles.
 - `docs/scanners.md` – folder scanners: finding game folders/collections, main exe guess, name cleanup, review and import.
+- `docs/emulators.md` – emulator scanner: finding emulators, reading games per system, matching, fixes and links, multi-disc games.
 - `docs/game-details.md` – sorting name, user score, notes, links, Edit game popup, extra actions, before/after scripts, install size, icon, save folder (PCGamingWiki), HowLongToBeat, Playnite extras, uninstall.
 - `docs/health.md` – Library health: missing exe/ROM/folder/drive, no launcher, same-platform duplicates, skip/ignore settings.
 - `docs/screenshots.md` – F12 capture for non-Steam games (HDR tone-mapping), Steam screenshot import, Screenshots tabs and viewer.

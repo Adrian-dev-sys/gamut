@@ -7,6 +7,10 @@
   4. launch the game (`launch::launch_with`, which carries the Big Picture env var).
 
   The game counts as "running" from the click. For Steam games, `steam_starting` holds it until Steam reports the app running, or 90 s pass.
+- **Choosing a disc** (`App::start`), after all other launch checks: a game whose arguments have "(Disc N)" gets its folder
+  checked on a worker (`Workers::find_discs` → `Event::Discs`). With two or more discs a popup asks every time; otherwise it
+  starts as usual. Discs that have their own entry aren't offered. The picked disc replaces the path for that launch only
+  (`roms::with_disc`), nothing is saved. Extra actions don't ask. From the tray, the popup brings the window up.
 - **Game exit.**
   - Tracked exes (`launch::watch`): the spawned child exiting. Within 150 s of the start, anything still running in the game's
     folders is followed until it's gone. Under 90 s the child may be a launcher, so Gamut also waits for something to appear
