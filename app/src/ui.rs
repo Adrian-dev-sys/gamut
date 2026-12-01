@@ -880,6 +880,8 @@ impl GamutApp {
 
     /// Enters or leaves big screen: full screen, larger UI, the library with a visible cursor.
     fn toggle_big(&mut self, ctx: &egui::Context) {
+        // The screenshot viewer must not undo this when it closes.
+        self.shots.was_full = None;
         match self.big.take() {
             Some(zoom) => {
                 self.filter_pop = None;

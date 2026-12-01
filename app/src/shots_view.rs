@@ -31,8 +31,8 @@ pub struct ShotsView {
     pub viewer: Option<Viewer>,
     sharp: crate::sharp::Sharp,
     controls: Controls,
-    /// The viewer put the window in full screen (undone when it closes).
-    full_screen: bool,
+    /// Whether the window was in full screen before the viewer changed that (undone when it closes).
+    pub was_full: Option<bool>,
     pub filter: Filter,
     /// Scroll the all-games tab up next frame.
     to_top: bool,
@@ -101,7 +101,7 @@ impl ShotsView {
                 }
             });
         }
-        ShotsView { all: Arc::new(Vec::new()), tex: HashMap::new(), req, done, frame: 0, viewer: None, sharp: Default::default(), controls: Default::default(), full_screen: false, filter: Filter::default(), to_top: false }
+        ShotsView { all: Arc::new(Vec::new()), tex: HashMap::new(), req, done, frame: 0, viewer: None, sharp: Default::default(), controls: Default::default(), was_full: None, filter: Filter::default(), to_top: false }
     }
 
     /// New index; an open viewer keeps its shots (found by path).
@@ -488,7 +488,7 @@ fn card(ui: &mut Ui, rect: Rect, head_h: f32, lines: [f32; 2], game: &Game, abou
     r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("Open {name}")).clicked()
 }
 
-/// Full-size viewer over everything: ←/→ to browse, Esc to close. Runs before other key handling.
+/// Full-size viewer over everything: ←/→ to browse, F for full screen, Esc to close. Runs before other key handling.
 /// In full screen the image gets the whole screen, with controls on top that hide while the mouse is still.
 pub fn viewer(ctx: &egui::Context, v: &mut ShotsView, games: &[Game]) {
     let Some(vw) = v.viewer.as_ref() else {
@@ -512,7 +512,9 @@ pub fn viewer(ctx: &egui::Context, v: &mut ShotsView, games: &[Game]) {
         pos += 1;
     }
     let shot = v.all[vw.list[pos]].clone();
-    let mut fs_toggle = None;
+    // Not Ctrl+F (search), and holding F counts once.
+    let f_key = |e: &egui::Event| matches!(e, egui::Event::Key { key: Key::F, pressed: true, repeat: false, modifiers, .. } if modifiers.is_none());
+    let mut fs_flip = ctx.input(|i| i.events.iter().any(f_key));
     let mut list = vw.list.clone();
     let screen = ctx.content_rect();
     let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
@@ -578,10 +580,7 @@ pub fn viewer(ctx: &egui::Context, v: &mut ShotsView, games: &[Game]) {
             if ui.button("Close").clicked() {
                 close = true;
             }
-            if ui.button(if full { "Exit full screen" } else { "Full screen" }).clicked() {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
-                fs_toggle = Some(!full);
-            }
+            fs_flip |= ui.button(if full { "Exit full screen" } else { "Full screen" }).on_hover_text("F").clicked();
             if ui.button("Show in folder").clicked() {
                 show_in_folder(&shot.path);
             }
@@ -633,15 +632,16 @@ pub fn viewer(ctx: &egui::Context, v: &mut ShotsView, games: &[Game]) {
             Err(e) => log::warn!("deleting {}: {e:#}", shot.path.display()),
         }
     }
-    if let Some(on) = fs_toggle {
-        v.full_screen = on;
-    }
-    if close && v.full_screen {
-        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
-        v.full_screen = false;
+    if fs_flip {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
+        // Back to how it was: nothing to undo.
+        v.was_full = (v.was_full != Some(!full)).then_some(full);
     }
     v.viewer = (!close).then_some(Viewer { list, pos });
     if close {
+        if let Some(was) = v.was_full.take() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(was));
+        }
         v.sharp.clear();
         v.controls = Controls::default();
     }
@@ -922,6 +922,40 @@ mod tests {
     }
 
     #[test]
+    fn f_toggles_full_screen() {
+        let _colors = theme::COLORS.read();
+        let mut o = Open::new("f-key", false, 1.0, [1280, 720], &[[128, 72]]);
+        o.frame(0.1, vec![]);
+        let press = |o: &mut Open, pressed, modifiers| {
+            o.frame(0.1, vec![egui::Event::Key { key: Key::F, physical_key: None, pressed, repeat: false, modifiers }]);
+            o.commands.iter().filter(|c| matches!(c, egui::ViewportCommand::Fullscreen(_))).cloned().collect::<Vec<_>>()
+        };
+        for on in [true, false] {
+            assert_eq!(press(&mut o, true, egui::Modifiers::NONE), [egui::ViewportCommand::Fullscreen(on)]);
+            assert!(o.v.was_full == on.then_some(false) && o.pos() == Some(0));
+            o.full = on;
+            // Held down, then let go.
+            assert!(press(&mut o, true, egui::Modifiers::NONE).is_empty());
+            assert!(press(&mut o, false, egui::Modifiers::NONE).is_empty());
+        }
+        assert!(press(&mut o, true, egui::Modifiers::COMMAND).is_empty() && o.v.was_full.is_none());
+
+        // Big screen is already in full screen: closing the viewer leaves it there, however often F was pressed.
+        for (presses, undo) in [(0, vec![]), (1, vec![egui::ViewportCommand::Fullscreen(true)]), (2, vec![])] {
+            let mut o = Open::new("f-key-big", true, 1.0, [1280, 720], &[[128, 72]]);
+            o.frame(0.1, vec![]);
+            for _ in 0..presses {
+                press(&mut o, true, egui::Modifiers::NONE);
+                o.full = !o.full;
+                press(&mut o, false, egui::Modifiers::NONE);
+            }
+            o.key(Key::Escape);
+            let sent: Vec<_> = o.commands.iter().filter(|c| matches!(c, egui::ViewportCommand::Fullscreen(_))).cloned().collect();
+            assert!(o.pos().is_none() && sent == undo, "{presses}: {sent:?}");
+        }
+    }
+
+    #[test]
     fn hidden_buttons_cannot_be_used() {
         let _colors = theme::COLORS.read();
         let mut o = Open::new("hidden", true, 1.0, [1280, 720], &[[128, 72]]);
@@ -953,7 +987,7 @@ mod tests {
             (false, pos2(640.0, 710.0), true),
         ] {
             let mut o = Open::new("outside", full, 1.0, [1280, 720], &[[128, 64]]);
-            o.v.full_screen = full;
+            o.v.was_full = full.then_some(false);
             let w = if full { [1280, 640] } else { [1184, 592] };
             o.wait_for(w);
             o.move_to(at);
@@ -961,7 +995,7 @@ mod tests {
             assert_eq!(o.v.viewer.is_none(), closes, "full screen: {full}, at {at:?}");
             // Leaves full screen if the viewer turned it on.
             let left = o.commands.iter().any(|c| *c == egui::ViewportCommand::Fullscreen(false));
-            assert!(left == (full && closes) && o.v.full_screen == (full && !closes));
+            assert!(left == (full && closes) && o.v.was_full.is_some() == (full && !closes));
         }
     }
 
