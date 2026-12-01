@@ -639,6 +639,12 @@ impl Library {
         Ok(())
     }
 
+    /// Makes a game the main one in its group, hidden versions included.
+    pub fn set_main_version(&self, id: i64) -> Result<()> {
+        self.conn.execute("UPDATE versions SET main = (game_id = ?1) WHERE grp = (SELECT grp FROM versions WHERE game_id = ?1)", [id])?;
+        Ok(())
+    }
+
     /// Games that aren't versions of others with that name (`versions::key`).
     pub fn version_skips(&self) -> Result<HashSet<(i64, String)>> {
         let mut st = self.conn.prepare("SELECT game_id, key FROM versions_skip")?;
@@ -2015,6 +2021,13 @@ world"));
         lib.clear_version_skips().unwrap();
         assert!(lib.version_skips().unwrap().is_empty());
 
+        let skips = crate::versions::skip_keys(&lib.get(id[3]).unwrap().unwrap());
+        lib.skip_versions(&skips).unwrap();
+        assert!(skips.len() == 2 && skips.iter().all(|s| lib.version_skips().unwrap().contains(s)), "both for one game");
+        lib.set_main_version(id[3]).unwrap();
+        assert_eq!(all(&lib), [group(Some(id[3]), &[id[0], id[1], id[3]]), group(None, &[id[2], new])], "only its own group");
+        lib.set_main_version(id[4]).unwrap();
+        assert_eq!(all(&lib)[0].main, Some(id[3]), "not in a group");
         lib.conn.execute("UPDATE versions SET main = 1", []).unwrap();
         assert_eq!(all(&lib)[0].main, Some(id[0]), "two mains: the first");
         lib.set_versions(Some(first), None, &[]).unwrap();

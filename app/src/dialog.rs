@@ -324,6 +324,18 @@ pub mod testing {
             self.shapes.iter().filter_map(text).filter(|t| t.1.is_positive()).collect()
         }
 
+        /// The color of the last thing drawn with this text.
+        pub fn color(&self, text: &str) -> Option<egui::Color32> {
+            let color = |t: &egui::epaint::TextShape| match t.galley.job.sections.first().map(|s| s.format.color) {
+                Some(c) if c != egui::Color32::PLACEHOLDER => c,
+                _ => t.fallback_color,
+            };
+            self.shapes.iter().rev().find_map(|c| match &c.shape {
+                Shape::Text(t) if t.galley.text() == text => Some(t.override_text_color.unwrap_or_else(|| color(t))),
+                _ => None,
+            })
+        }
+
         /// Clicks the last thing drawn with this text.
         pub fn click(&mut self, text: &str, draw: &mut dyn FnMut(&Context)) {
             let texts = self.texts();
@@ -425,7 +437,7 @@ mod tests {
             ("question", "Cancel"),
             ("hooks", "Cancel"),
             ("discs", "Disc 1"),
-            ("versions", "Suggestions  3"),
+            ("versions", "Suggestions  4"),
             ("group", "Take out"),
         ];
         let mut seen = 0;

@@ -256,6 +256,8 @@ enum Action {
     NewCollection(Option<i64>),
     /// Opens the group editor for a game (None: the selection).
     Versions(Option<i64>),
+    /// Makes a game the main version of its group.
+    MakeMain(i64),
 }
 
 #[derive(Clone, Copy)]
@@ -947,6 +949,7 @@ impl GamutApp {
                     self.coll_dialog = Some(collections::CollDialog::new(ids, None));
                 }
                 Action::Versions(game) => self.group_editor = Some(versions::GroupEditor::new(&self.vers.groups, &self.ids_for(game))),
+                Action::MakeMain(id) => self.make_main(id)?,
                 Action::PickArt(id, kind) => {
                     if let Some(g) = self.game(id) {
                         let cfg = self.cfg.read().unwrap().clone();
@@ -1709,7 +1712,7 @@ impl GamutApp {
                     theme::raised_widgets(ui);
                     ui.add_space(12.0);
                     if fold.is_some() {
-                        pick_version = versions::buttons(ui, &self.vers.all(id), id, &running, focus_version);
+                        pick_version = versions::buttons(ui, &self.vers.all(id), id, self.vers.can_be_main(id, &self.games), &running, focus_version);
                         ui.add_space(4.0);
                     }
                     ui.horizontal(|ui| {
@@ -1870,8 +1873,10 @@ impl GamutApp {
             ui.add_space(28.0);
         }));
         self.detail_off = out.state.clamped_offset().y;
-        if let Some(id) = pick_version {
-            self.switch_version(id);
+        match pick_version {
+            Some(versions::Pick::Show(id)) => self.switch_version(id),
+            Some(versions::Pick::MakeMain) => actions.push(Action::MakeMain(id)),
+            None => {}
         }
         if theme::to_top_button(ui, out.inner_rect, self.detail_off) {
             self.detail_scroll = Some(-self.detail_off);
@@ -2506,6 +2511,9 @@ fn context_menu(ui: &mut Ui, g: &Game, vers: &versions::Versions, games: &[Game]
     item(ui, actions, if g.favorite { "Unfavorite" } else { "Favorite" }, Action::ToggleFav(id));
     item(ui, actions, match (g.hidden, name) { (true, _) => "Unhide", (_, None) => "Hide", _ => "Hide this version" }, Action::ToggleHidden(id));
     item(ui, actions, if name.is_some() { "Edit versions…" } else { "Group versions…" }, Action::Versions(Some(id)));
+    if vers.can_be_main(id, games) {
+        item(ui, actions, "Make this the main version", Action::MakeMain(id));
+    }
     collections::collect_menu(ui, colls, Some(g), actions);
     item(ui, actions, "Change cover…", Action::PickArt(id, ArtKind::Cover));
     item(ui, actions, "Change banner…", Action::PickArt(id, ArtKind::Banner));

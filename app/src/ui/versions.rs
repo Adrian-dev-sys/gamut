@@ -42,6 +42,13 @@ impl Versions {
         self.folds.get(id).map(|f| f.games.iter().filter_map(|x| Some((*x, self.name(*x)?))).collect()).unwrap_or_default()
     }
 
+    /// Whether picking this version as main would change what Play starts: it isn't already, and something starts it
+    /// (or none of them).
+    pub(super) fn can_be_main(&self, id: i64, games: &[Game]) -> bool {
+        let can = |id: i64| games.iter().any(|g| g.id == id && can_play(g));
+        self.folds.get(id).is_some_and(|f| f.games[0] != id && (can(id) || !can(f.games[0])))
+    }
+
     /// Short names for a tile, the version it shows first.
     pub(super) fn badges(&self, id: i64) -> Vec<&str> {
         let mut all = self.all(id);
@@ -154,10 +161,12 @@ impl Badges {
 }
 
 /// The game page's version buttons. Returns the one to switch to.
-pub(super) fn buttons(ui: &mut Ui, list: &[(i64, &Name)], shown: i64, running: &HashSet<i64>, focus: bool) -> Option<i64> {
+pub(super) fn buttons(ui: &mut Ui, list: &[(i64, &Name)], shown: i64, make_main: bool, running: &HashSet<i64>, focus: bool) -> Option<Pick> {
     let mut pick = None;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
+        // Accent on accent is hard to read.
+        ui.visuals_mut().selection.stroke.color = TEXT();
         for (id, n) in list {
             let on = *id == shown;
             let text = if running.contains(id) { format!("{} · running", n.long) } else { n.long.clone() };
@@ -167,11 +176,20 @@ pub(super) fn buttons(ui: &mut Ui, list: &[(i64, &Name)], shown: i64, running: &
                 r.request_focus();
             }
             if r.clicked() && !on {
-                pick = Some(*id);
+                pick = Some(Pick::Show(*id));
             }
+        }
+        if make_main && ui.add(egui::Button::new("Make main").min_size(vec2(0.0, 30.0))).on_hover_text(MAIN).clicked() {
+            pick = Some(Pick::MakeMain);
         }
     });
     pick
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) enum Pick {
+    Show(i64),
+    MakeMain,
 }
 
 /// Play items for a game's other versions.
@@ -475,7 +493,7 @@ fn page_popup(ctx: &egui::Context, p: &mut VersionsPage, stacked: bool) -> Optio
                 });
                 return;
             }
-            theme::card(ui, "Same name, different versions", |ui| {
+            theme::card(ui, "Same or similar names", |ui| {
                 ui.label(theme::note(if p.items.is_empty() {
                     "Nothing to suggest. To group games with different names, right-click one and choose Group versions."
                 } else {
@@ -518,6 +536,7 @@ fn suggestion(ui: &mut Ui, n: usize, item: &mut Item, out: &mut Option<Out>) {
             });
             if let Some(d) = item.s.doubt {
                 let why = match d {
+                    Doubt::Names => "Check: the names are similar, not the same. Untick what doesn't belong.".to_string(),
                     Doubt::Same => "Check: two are on the same platform and store, so they may be different games.".to_string(),
                     Doubt::Years(n) => format!("Check: released {n} years apart, so one may be a remake."),
                 };
@@ -570,9 +589,21 @@ impl GamutApp {
         self.focus_version = self.kb_focus;
     }
 
-    /// Games that aren't versions of others with their name, so they aren't suggested again.
+    /// Games that aren't versions of others with their name or a similar one, so they aren't suggested again.
     fn skips(&self, ids: &[i64]) -> Vec<(i64, String)> {
-        ids.iter().filter_map(|id| Some((*id, versions::key(&self.game(*id)?.name)))).collect()
+        ids.iter().filter_map(|id| self.game(*id)).flat_map(versions::skip_keys).collect()
+    }
+
+    /// Play on the tile starts this version from now on.
+    pub(super) fn make_main(&mut self, id: i64) -> anyhow::Result<()> {
+        self.lib.set_main_version(id)?;
+        if let Some(n) = self.vers.name(id) {
+            self.toasts.success(format!("Main version: {}.", n.long));
+        }
+        self.load_versions();
+        // Its button is gone now.
+        self.focus_version = self.kb_focus && self.selected == Some(id);
+        Ok(())
     }
 
     fn unfold(&mut self, group: i64) -> anyhow::Result<()> {
@@ -611,10 +642,9 @@ impl GamutApp {
             }
             Some(Out::Group) => self.group_ticked(&p.items),
             Some(Out::Skip(i)) => {
-                let ids: Vec<i64> = p.items[i].versions.iter().filter(|v| !v.fixed).map(|v| v.id).collect();
-                // Under the suggestion's name: a game already in its group can have another one.
-                let key = &p.items[i].s.key;
-                self.lib.skip_versions(&ids.into_iter().map(|id| (id, key.clone())).collect::<Vec<_>>())
+                let i = &p.items[i];
+                let skips: Vec<_> = i.versions.iter().filter(|v| !v.fixed).filter_map(|v| self.game(v.id)).flat_map(|g| i.s.skip(g)).collect();
+                self.lib.skip_versions(&skips)
             }
             Some(Out::Unskip) => self.lib.clear_version_skips(),
             Some(Out::Unfold(id)) => self.unfold(id),
@@ -629,7 +659,7 @@ impl GamutApp {
     fn group_ticked(&mut self, items: &[Item]) -> anyhow::Result<()> {
         let mut n = 0;
         for i in items.iter().filter(|i| i.ready()) {
-            let left: Vec<(i64, String)> = i.versions.iter().filter(|v| !v.on).map(|v| (v.id, i.s.key.clone())).collect();
+            let left: Vec<_> = i.versions.iter().filter(|v| !v.on).filter_map(|v| self.game(v.id)).flat_map(|g| i.s.skip(g)).collect();
             self.lib.skip_versions(&left)?;
             self.lib.set_versions(i.s.group, i.main.filter(|m| i.picked().contains(m)), &i.picked())?;
             n += 1;
@@ -665,6 +695,8 @@ fn sample_library() -> Vec<Game> {
         sample_game(9, "Moon Diner", "Nintendo 64"),
         sample_game(5, "Alone", "PC (Windows)"),
         sample_game(6, "Alone Again", "PC (Windows)"),
+        sample_game(7, "Harbor Lights 64 PC port - Ship of Gulls", "PC (Windows)"),
+        sample_game(8, "Harbor Lights", "Nintendo 64"),
     ];
     for i in 0..4 {
         games.push(sample_game(10 + i, LONG, ["PC (Windows)", "Nintendo Switch", "Microsoft Xbox 360", "Nintendo GameCube"][i as usize]));
@@ -841,18 +873,32 @@ mod tests {
         let mut focus = false;
         let mut run = Run::new(vec2(800.0, 600.0));
         let mut draw = |ctx: &egui::Context| {
-            egui::Area::new(egui::Id::unique("test")).show(ctx, |ui| picked.extend(buttons(ui, &v.all(1), 1, &[2].into(), std::mem::take(&mut focus))));
+            egui::Area::new(egui::Id::unique("test")).show(ctx, |ui| picked.extend(buttons(ui, &v.all(1), 1, true, &[2].into(), std::mem::take(&mut focus))));
         };
         run.frames(&mut draw);
+        assert_eq!(run.color("PC recomp"), Some(TEXT()), "readable on the highlight");
         run.click("PC recomp", &mut draw);
         run.click("Switch 2 · running", &mut draw);
-        assert_eq!(picked, [2], "the one shown does nothing");
+        run.click("Make main", &mut draw);
+        assert_eq!(picked, [Pick::Show(2), Pick::MakeMain], "the one shown does nothing");
         let mut focus = true;
         let mut draw = |ctx: &egui::Context| {
-            egui::Area::new(egui::Id::unique("test")).show(ctx, |ui| _ = buttons(ui, &v.all(1), 1, &HashSet::new(), std::mem::take(&mut focus)));
+            egui::Area::new(egui::Id::unique("test")).show(ctx, |ui| _ = buttons(ui, &v.all(1), 1, false, &HashSet::new(), std::mem::take(&mut focus)));
         };
         run.frames(&mut draw);
         assert_eq!(run.focused().as_deref(), Some("PC recomp"), "so a controller can keep switching");
+        assert_eq!(run.color("Make main"), None);
+    }
+
+    #[test]
+    fn only_another_version_can_be_made_main() {
+        let (v, mut games) = sample_versions();
+        let can = |games: &[Game]| [1, 2, 3].map(|id| v.can_be_main(id, games));
+        assert_eq!(can(&games), [true, false, false], "2 is main, and 3 isn't in a group");
+        games[0].exe = None;
+        assert_eq!(can(&games), [false; 3], "nothing starts it, so Play would still start the other one");
+        games[1].exe = None;
+        assert_eq!(can(&games), [true, false, false]);
     }
 
     /// The right-click menu, and the controller's without a submenu.
@@ -888,6 +934,19 @@ mod tests {
             }
             run.click("Play PC recomp", &mut draw);
             assert!(matches!(actions[..], [Action::Play(1)]), "flat: {flat}");
+            // Game 2 is the main one.
+            for (g, main) in [(1, false), (0, true)] {
+                let (mut run, mut actions) = (Run::new(vec2(800.0, 900.0)), Vec::new());
+                let mut draw = |ctx: &egui::Context| {
+                    egui::Area::new(egui::Id::unique("test")).show(ctx, |ui| context_menu(ui, &games[g], &v, &games, &[], flat, &mut actions));
+                };
+                run.frames(&mut draw);
+                assert_eq!(has(&run, "Make this the main version"), main);
+                if main {
+                    run.click("Make this the main version", &mut draw);
+                    assert!(matches!(actions[..], [Action::MakeMain(1)]));
+                }
+            }
         }
         let (v, games) = sample_versions();
         let mut run = Run::new(vec2(800.0, 900.0));
@@ -905,7 +964,7 @@ mod tests {
         let (none, no) = (Groups::new(), HashSet::new());
         let page = || VersionsPage::new(&games, &none, &no);
         let p = page();
-        assert_eq!(p.items.iter().map(|i| (i.title.as_str(), i.s.doubt.is_some(), i.on)).collect::<Vec<_>>(), [("Moon Diner", true, false), ("Star Courier", false, false)]);
+        assert_eq!(p.items.iter().map(|i| (i.title.as_str(), i.s.doubt.is_some(), i.on)).collect::<Vec<_>>(), [("Harbor Lights", true, false), ("Moon Diner", true, false), ("Star Courier", false, false)]);
         assert!(!p.items.iter().any(Item::ready), "nothing is grouped unless it's ticked");
 
         let click = |texts: &[&str]| {
@@ -922,15 +981,15 @@ mod tests {
         let (p, out) = click(&["Group 0 games"]);
         assert!(out.is_none() && !p.items[0].on);
         let (p, out) = click(&["Select all", "Group 1 game"]);
-        assert!(matches!(out, Some(Out::Group)) && !p.items[0].on && p.items[1].on, "not the doubtful one");
+        assert!(matches!(out, Some(Out::Group)) && p.items.iter().map(|i| i.on).eq([false, false, true]), "not the doubtful ones");
         let (p, _) = click(&["Select all", "Select none"]);
         assert!(!p.items.iter().any(|i| i.on));
         let (p, out) = click(&["Moon Diner", "Group 1 game"]);
-        assert!(matches!(out, Some(Out::Group)) && p.items[0].on && !p.items[1].on);
-        assert!(matches!(click(&["Not the same"]).1, Some(Out::Skip(1))), "the last one");
+        assert!(matches!(out, Some(Out::Group)) && p.items.iter().map(|i| i.on).eq([false, true, false]));
+        assert!(matches!(click(&["Not the same"]).1, Some(Out::Skip(2))), "the last one");
 
         // Choices: main, left out, too few left.
-        let mut i = page().items.remove(1);
+        let mut i = page().items.remove(2);
         i.on = true;
         assert_eq!((i.ready(), i.main(), i.picked()), (true, Some(1), vec![1, 2]));
         i.main = Some(2);
@@ -940,8 +999,10 @@ mod tests {
 
         // Choices stay when the list is reread.
         let mut old = page();
+        old.items.remove(0);
         (old.tab, old.items[1].on, old.items[1].main, old.items[1].versions[0].on) = (1, true, Some(2), false);
-        let new = page().keep(&old);
+        let mut new = page().keep(&old);
+        new.items.remove(0);
         assert_eq!((new.tab, new.items[0].on, new.items[1].on, new.items[1].main, new.items[1].versions[0].on), (1, false, true, Some(2), false));
     }
 

@@ -48,8 +48,10 @@ fn recomp(word: &str) -> bool {
 /// Recomps and ports, by name or tag.
 fn is_port(g: &Game) -> bool {
     let mut tags = g.tags.as_deref().unwrap_or("").split(',');
+    let name = health::words(&g.name);
     base_words(&g.name).1
-        || health::words(&g.name).iter().any(|w| recomp(w))
+        || name.iter().any(|w| recomp(w))
+        || name.windows(2).any(|w| w == ["pc", "port"])
         || tags.any(|t| {
             let t = health::words(t);
             t.iter().any(|w| recomp(w)) || matches!(t.join(" ").as_str(), "port" | "ports" | "pc port" | "pc ports")
@@ -59,10 +61,11 @@ fn is_port(g: &Game) -> bool {
 /// 0 = ready to play, 1 = can be installed, 2 = nothing to start.
 fn tier(g: &Game) -> u8 {
     let start = g.source == Source::Steam || g.exe.as_deref().is_some_and(|e| !e.trim().is_empty());
-    match (start, g.installed) {
+    // Not `installed`: entries with their own exe can start without it.
+    match (start, g.needs_install()) {
         (false, _) => 2,
-        (true, false) => 1,
-        (true, true) => 0,
+        (true, true) => 1,
+        (true, false) => 0,
     }
 }
 
@@ -201,18 +204,132 @@ fn base_words(name: &str) -> (Vec<String>, bool) {
     }
     rest.push_str(s);
     let all = health::words(&rest);
-    let mut w = all.clone();
+    let w = cut_port(all.clone());
+    port |= w.len() < all.len();
+    (w, port)
+}
+
+/// Without recomp and port words at the end; one word always stays.
+fn cut_port(mut w: Vec<String>) -> Vec<String> {
+    let all = w.len();
     loop {
         let n = w.len();
         match w.last().map(String::as_str) {
             Some("port") if n > 2 && w[n - 2] == "pc" => w.truncate(n - 2),
-            Some("pc") if n > 1 && (n < all.len() || recomp(&w[n - 2])) => w.truncate(n - 1),
+            Some("pc") if n > 1 && (n < all || recomp(&w[n - 2])) => w.truncate(n - 1),
             Some(x) if n > 1 && recomp(x) => w.truncate(n - 1),
-            _ => break,
+            _ => return w,
         }
     }
-    port |= w.len() < all.len();
-    (w, port)
+}
+
+/// `cut_port`, also without formats ("3DS", "HD") and editions at the end, and for ports "64" and "Remake".
+fn cut_format(mut w: Vec<String>, port: bool) -> Vec<String> {
+    const EDITIONS: [&str; 11] =
+        ["definitive", "complete", "enhanced", "ultimate", "deluxe", "standard", "gold", "digital", "anniversary", "special", "cut"];
+    loop {
+        w = cut_port(w);
+        let n = w.len();
+        let cut = match w.last().map(String::as_str) {
+            Some("3d" | "3ds" | "ds" | "hd" | "dx" | "goty") => 1,
+            Some("64" | "remake" | "remaster" | "remastered") if port => 1,
+            Some("edition") if n > 2 && EDITIONS.contains(&w[n - 2].as_str()) => 2,
+            Some("edition") if n > 5 && w[n - 5..n - 1] == ["game", "of", "the", "year"] => 5,
+            Some("year") if n > 4 && w[n - 4..] == ["game", "of", "the", "year"] => 4,
+            _ => 0,
+        };
+        if cut == 0 || cut >= n {
+            return w;
+        }
+        w.truncate(n - cut);
+    }
+}
+
+/// What comes before a ": " in two or more names ("The Saga of Stars"): too little to tell games apart.
+fn series(games: &[&Game]) -> HashSet<Vec<String>> {
+    let mut subtitles: HashMap<Vec<String>, HashSet<String>> = HashMap::new();
+    for (a, b) in games.iter().filter_map(|g| g.name.split_once(": ")) {
+        let a = health::words(a);
+        if a.len() > 1 {
+            subtitles.entry(a).or_default().insert(key(b));
+        }
+    }
+    subtitles.into_iter().filter(|(_, s)| s.len() > 1).map(|(a, _)| a).collect()
+}
+
+/// Names a game may go by, as `key`s: the whole name, its last part ("X: Y", "X - Y"), brackets, and the name
+/// without its series. Ports also go by their first parts ("Star Courier 64 PC port - Ship of Stars").
+fn titles(g: &Game, port: bool, series: &HashSet<Vec<String>>) -> HashSet<String> {
+    let mut parts = vec![health::words(&g.name), base_words(&g.name).0];
+    for piece in g.name.split(['(', ')', '[', ']']) {
+        let dashes: Vec<&str> = piece.split(" - ").flat_map(|p| p.split(" – ")).collect();
+        let first = if port || dashes.len() == 1 { 0 } else { dashes.len() - 1 };
+        for d in &dashes[first..] {
+            parts.push(health::words(d));
+            parts.push(health::words(d.rsplit(": ").next().unwrap_or(d)));
+        }
+    }
+    for p in parts.clone() {
+        for s in series {
+            // "The Saga of Stars X", and "Stars X" for longer series names.
+            let short = &s[s.len() - 1..];
+            let rest = p.strip_prefix(&s[..]).or_else(|| p.strip_prefix(short).filter(|_| s.len() > 2));
+            parts.extend(rest.map(<[String]>::to_vec));
+        }
+    }
+    let cut = parts.iter().flat_map(|p| [cut_port(p.clone()), cut_format(p.clone(), port)]);
+    cut.filter(|w| w.len() > 1 && !series.contains(w)).map(|w| health::name_key(&w.join(" "))).filter(|k| k.chars().count() >= 8).collect()
+}
+
+/// More names than this with a title in common: it's too general.
+const MAX_SHARED: usize = 6;
+
+/// Games linked by similar names: a port by any of its titles, or names that only differ in format or edition
+/// on other platforms. Returns each game's set (an index into `gs`); one name is always one set.
+fn similar(gs: &[&Game]) -> Vec<usize> {
+    fn root(set: &[usize], mut i: usize) -> usize {
+        while set[i] != i {
+            i = set[i];
+        }
+        i
+    }
+    let mut set: Vec<usize> = (0..gs.len()).collect();
+    let join = |set: &mut [usize], a: usize, b: usize| {
+        let (a, b) = (root(set, a), root(set, b));
+        set[a.max(b)] = a.min(b);
+    };
+    let keys: Vec<String> = gs.iter().map(|g| key(&g.name)).collect();
+    let mut same: HashMap<&str, usize> = HashMap::new();
+    for (i, k) in keys.iter().enumerate().filter(|(_, k)| !k.is_empty()) {
+        join(&mut set, *same.entry(k).or_insert(i), i);
+    }
+    let mut formats: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, g) in gs.iter().enumerate() {
+        formats.entry(health::name_key(&cut_format(base_words(&g.name).0, false).join(" "))).or_default().push(i);
+    }
+    for (_, list) in formats.iter().filter(|(k, _)| !k.is_empty()) {
+        for (n, &a) in list.iter().enumerate() {
+            for &b in list[..n].iter().filter(|&&b| health::platform(gs[a]) != health::platform(gs[b])) {
+                join(&mut set, a, b);
+            }
+        }
+    }
+    let series = series(gs);
+    let mut by_title: HashMap<String, (bool, Vec<usize>)> = HashMap::new();
+    for (i, g) in gs.iter().enumerate() {
+        let port = kind(g) == Kind::Recomp;
+        for t in titles(g, port, &series) {
+            let e = by_title.entry(t).or_default();
+            e.0 |= port;
+            e.1.push(i);
+        }
+    }
+    for (_, list) in by_title.values().filter(|(port, _)| *port) {
+        if list.iter().map(|&i| &keys[i]).collect::<HashSet<_>>().len() <= MAX_SHARED {
+            list.iter().for_each(|&i| join(&mut set, list[0], i));
+        }
+    }
+    (0..gs.len()).map(|i| root(&set, i)).collect()
 }
 
 /// What versions of a game have in common in their names.
@@ -220,9 +337,14 @@ pub fn key(name: &str) -> String {
     health::name_key(&base_words(name).0.join(" "))
 }
 
+/// Skip key of suggestions with similar names: the game isn't in any of them. Real keys are letters and digits.
+pub const SIMILAR: &str = "~";
+
 /// Why a suggestion may be wrong.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Doubt {
+    /// The names are similar, not the same.
+    Names,
     /// Two versions on the same platform and store.
     Same,
     /// Released this many years apart (a remake?).
@@ -242,37 +364,77 @@ pub struct Suggestion {
 /// Years apart from which a game may be a remake.
 const REMAKE_YEARS: i32 = 8;
 
-/// Visible games with the same name, apart from `skips` (the user said they aren't versions).
+/// Visible games with the same name, then those with similar names, apart from `skips` (the user said they aren't
+/// versions). A game is in one suggestion at most.
 pub fn suggest(games: &[Game], groups: &Groups, skips: &HashSet<(i64, String)>) -> Vec<Suggestion> {
     let of: HashMap<i64, i64> = groups.iter().flat_map(|(&id, g)| g.games.iter().map(move |&x| (x, id))).collect();
     let mut same: BTreeMap<String, Vec<&Game>> = BTreeMap::new();
     for g in games.iter().filter(|g| !g.hidden) {
         same.entry(key(&g.name)).or_default().push(g);
     }
-    let mut out = Vec::new();
-    for (key, gs) in same {
+    let offer = |key: &str, gs: Vec<&Game>, why: Option<Doubt>| -> Option<Suggestion> {
         if key.is_empty() || gs.len() < 2 {
-            continue;
+            return None;
         }
-        let skipped = |g: &Game| skips.contains(&(g.id, key.clone()));
+        let skip = if why.is_some() { SIMILAR } else { key };
+        let skipped = |g: &Game| skips.contains(&(g.id, skip.to_string()));
         let in_groups: HashSet<i64> = gs.iter().filter_map(|g| of.get(&g.id).copied()).collect();
         // Already two groups: that's how the user wants it.
         let (group, list) = match in_groups.len() {
             0 if gs.iter().any(|g| !skipped(g)) => (None, gs),
             1 => {
                 let id = *in_groups.iter().next().unwrap();
-                let new: Vec<&Game> = gs.into_iter().filter(|g| !of.contains_key(&g.id) && !skipped(g)).collect();
+                let have: Vec<&Game> = games.iter().filter(|g| of.get(&g.id) == Some(&id)).collect();
+                // Kept out of this group under its own name: similar names don't bring it back.
+                let kept_out = |g: &Game| {
+                    let k = self::key(&g.name);
+                    have.iter().any(|h| self::key(&h.name) == k) && skips.contains(&(g.id, k))
+                };
+                let new: Vec<&Game> = gs.into_iter().filter(|g| !of.contains_key(&g.id) && !skipped(g) && !kept_out(g)).collect();
                 if new.is_empty() {
-                    continue;
+                    return None;
                 }
-                let have = games.iter().filter(|g| of.get(&g.id) == Some(&id));
-                (Some(id), have.chain(new).collect())
+                (Some(id), [have, new].concat())
             }
-            _ => continue,
+            _ => return None,
         };
-        out.push(Suggestion { group, games: best_first(&list), doubt: doubt(&list), key });
+        Some(Suggestion { group, games: best_first(&list), doubt: why.or_else(|| doubt(&list)), key: key.to_string() })
+    };
+    let mut out: Vec<Suggestion> = same.iter().filter_map(|(key, gs)| offer(key, gs.clone(), None)).collect();
+
+    let visible: Vec<&Game> = games.iter().filter(|g| !g.hidden).collect();
+    let mut sets: BTreeMap<usize, Vec<&Game>> = BTreeMap::new();
+    for (g, set) in visible.iter().zip(similar(&visible)) {
+        sets.entry(set).or_default().push(g);
+    }
+    for (first, gs) in sets {
+        // One name only: that was looked at above.
+        if gs.iter().all(|g| key(&g.name) == key(&gs[0].name)) {
+            continue;
+        }
+        let Some(s) = offer(&format!("{SIMILAR}{}", key(&visible[first].name)), gs, Some(Doubt::Names)) else { continue };
+        let has = |o: &Suggestion| o.games.iter().any(|id| s.games.contains(id));
+        // A sure one comes first; similar names are offered for its group afterwards. Doubtful ones become part of this.
+        if out.iter().any(|o| has(o) && o.doubt.is_none()) {
+            continue;
+        }
+        out.retain(|o| !has(o));
+        out.push(s);
     }
     out
+}
+
+/// Keeps a game out of suggestions with its name and with similar ones.
+pub fn skip_keys(g: &Game) -> Vec<(i64, String)> {
+    vec![(g.id, key(&g.name)), (g.id, SIMILAR.to_string())]
+}
+
+impl Suggestion {
+    /// Keeps a game that was left out of it from coming back.
+    pub fn skip(&self, g: &Game) -> Vec<(i64, String)> {
+        // Its own name too, or it's offered again for the group the others are in.
+        if self.doubt == Some(Doubt::Names) { skip_keys(g) } else { vec![(g.id, self.key.clone())] }
+    }
 }
 
 fn doubt(gs: &[&Game]) -> Option<Doubt> {
@@ -374,6 +536,11 @@ mod tests {
         let mut steam = pc.clone();
         (steam.source, steam.installed, steam.exe) = (Source::Steam, false, None);
         assert_eq!(best_first(&[&steam, &emu, &console]), [3, 2, 4], "ready, then installable, then nothing to start");
+        let mut unmarked = recomp.clone();
+        unmarked.installed = false;
+        assert_eq!(best_first(&[&emu, &unmarked]), [1, 3], "its own exe starts it, whatever its installed mark says");
+        unmarked.exe = Some("goggalaxy://openGameView/1".into());
+        assert_eq!(best_first(&[&emu, &unmarked]), [3, 1], "a store link only installs it");
     }
 
     #[test]
@@ -398,7 +565,7 @@ mod tests {
         games[1].hidden = false;
         games[1].exe = None;
         assert_eq!(Folds::new(&gr, &games).get(1).unwrap().games[0], 1);
-        games[1].exe = Some("D:\\Emu\\ryujinx.exe".into());
+        games[1].exe = Some("store://game".into());
         games[1].installed = false;
         assert_eq!(Folds::new(&gr, &games).get(1).unwrap().games[0], 2, "it can still be installed");
         games.iter_mut().for_each(|g| g.exe = None);
@@ -467,6 +634,136 @@ mod tests {
         assert!(suggest(&games, &Groups::new(), &no).is_empty());
     }
 
+    /// Ids of the suggestions with similar names, sorted.
+    fn similar_ids(games: &[Game], groups: &Groups, skips: &[i64]) -> Vec<(Option<i64>, Vec<i64>)> {
+        let skips = skips.iter().map(|&id| (id, SIMILAR.to_string())).collect();
+        let all = suggest(games, groups, &skips);
+        let mut seen = HashSet::new();
+        assert!(all.iter().flat_map(|s| &s.games).all(|id| seen.insert(*id)), "in two suggestions: {all:?}");
+        let list = all.into_iter().filter(|s| s.doubt == Some(Doubt::Names));
+        list.map(|s| (s.group, { let mut v = s.games; v.sort(); v })).collect()
+    }
+
+    fn saga() -> Vec<Game> {
+        vec![
+            rom(1, "The Saga of Stars: Flute of Tides", "Nintendo 64"),
+            rom(2, "The Saga of Stars Flute of Tides", "Nintendo Switch 2"),
+            rom(3, "The Saga of Stars: Flute of Tides 3DS", "Nintendo 3DS"),
+            game(4, "Flute of Tides 64 PC port - Ship of Gulls", "PC (Windows)"),
+            game(5, "Ship of Gulls (Flute of Tides)", "PC (Windows)"),
+            rom(6, "The Saga of Stars: Moon Mirror", "Nintendo 64"),
+            rom(7, "The Saga of Stars", "Nintendo Entertainment System"),
+            game(8, "Stars A Road to Dawn PC port", "PC (Windows)"),
+            rom(9, "The Saga of Stars: A Road to Dawn", "Nintendo SNES"),
+            game(10, "The Saga of Stars: Moon Mirror Recomp - Haze", "PC (Windows)"),
+        ]
+    }
+
+    #[test]
+    fn similar_names() {
+        let games = saga();
+        let none = Groups::new();
+        // 1 and 2 have one name and are sure, so their other versions wait for their group.
+        assert_eq!(similar_ids(&games, &none, &[]), [(None, vec![6, 10]), (None, vec![8, 9])]);
+        let gr = groups(&[(1, None, &[1, 2])]);
+        assert_eq!(similar_ids(&games, &gr, &[]), [(Some(1), vec![1, 2, 3, 4, 5]), (None, vec![6, 10]), (None, vec![8, 9])]);
+        assert_eq!(similar_ids(&games, &gr, &[4, 5, 8])[0], (Some(1), vec![1, 2, 3]));
+        assert!(!similar_ids(&games, &gr, &[3, 4, 5, 8, 9]).iter().any(|s| s.1.contains(&1) || s.1.contains(&8)));
+        let two = groups(&[(1, None, &[1, 2]), (2, None, &[4, 5])]);
+        assert!(!similar_ids(&games, &two, &[]).iter().any(|s| s.1.contains(&3)), "two groups already");
+
+        // A doubtful pair, or one that was skipped for its name, is part of the bigger suggestion.
+        let mut old = saga();
+        old[0].release_date = Some("1998".into());
+        old[1].release_date = Some("2026".into());
+        assert_eq!(similar_ids(&old, &none, &[])[0], (None, vec![1, 2, 3, 4, 5]));
+        let skips: HashSet<_> = [1, 2].map(|id| (id, key(&games[0].name))).into();
+        let s = suggest(&games, &none, &skips);
+        let s = s.iter().find(|s| s.games.contains(&1)).unwrap();
+        assert_eq!((s.games.len(), s.doubt), (5, Some(Doubt::Names)));
+        assert_eq!(s.skip(&games[1]), [(2, key(&games[1].name)), (2, "~".to_string())]);
+        // 2 is left out, or they're all "Not the same": no suggestion has it again, whatever its kind.
+        let mut left: HashSet<_> = s.skip(&games[1]).into_iter().collect();
+        let gr = groups(&[(1, None, &[1, 3, 4, 5])]);
+        assert!(!suggest(&old, &gr, &left).iter().any(|s| s.games.contains(&2)));
+        assert!(!suggest(&games, &gr, &left).iter().any(|s| s.games.contains(&2)));
+        left.extend(games[..5].iter().flat_map(|g| s.skip(g)));
+        assert!(!suggest(&old, &none, &left).iter().any(|s| s.games.iter().any(|id| *id <= 5)));
+        let sure = suggest(&games, &none, &HashSet::new());
+        assert_eq!(sure.iter().find(|s| s.games.contains(&1)).map(|s| s.skip(&games[0])), Some(vec![(1, key(&games[0].name))]));
+        let gr = groups(&[(1, None, &[1, 4])]);
+        let s = suggest(&games, &gr, &[(2, key(&games[1].name))].into());
+        let s = s.iter().find(|s| s.group == Some(1)).unwrap();
+        assert!(s.games.len() == 4 && !s.games.contains(&2), "2 was kept out of the group before: {s:?}");
+        old.iter_mut().for_each(|g| g.hidden = true);
+        assert!(similar_ids(&old, &none, &[]).is_empty());
+    }
+
+    #[test]
+    fn different_games_arent_similar() {
+        let mut games = vec![
+            game(1, "Paper Comet PC port", "PC (Windows)"),
+            rom(2, "Super Paper Comet", "Nintendo Wii"),
+            rom(3, "Paper Comet: Splash", "Nintendo Wii U"),
+            game(4, "Gloom 64", "PC (Windows)"),
+            rom(5, "Gloom", "Sony PlayStation 4"),
+            rom(6, "Last Story VII", "Sony PlayStation"),
+            rom(7, "Last Story VII Remake", "Sony PlayStation 5"),
+            game(8, "Bear Band Recompiled", "PC (Windows)"),
+            rom(9, "Bear Band: Nuts", "Microsoft Xbox 360"),
+            game(10, "Comet (Dusk) PC port", "PC (Windows)"),
+            rom(11, "Dusk", "Nintendo Wii"),
+            rom(12, "Road - Bear Band Live", "Nintendo Wii"),
+            rom(13, "Bear Band - Live", "Nintendo Wii"),
+        ];
+        assert_eq!(similar_ids(&games, &Groups::new(), &[]), []);
+        // Only when neither is a port, or it would be a title of its own.
+        games = vec![game(1, "Star Rider 64", "PC (Windows)"), rom(2, "Star Rider", "Nintendo SNES"), rom(3, "Space: Star Rider", "Nintendo Wii")];
+        assert_eq!(similar_ids(&games, &Groups::new(), &[]), []);
+        games[0].name = "Star Rider 64 PC port".into();
+        assert_eq!(similar_ids(&games, &Groups::new(), &[]), [(None, vec![1, 2, 3])]);
+
+        // Titles with one word or few letters, and series names.
+        let found = |port: &str, rest: &[&str]| {
+            let mut games = vec![game(1, port, "PC (Windows)")];
+            games.extend(rest.iter().zip(2..).map(|(n, id)| rom(id, n, "Nintendo Wii")));
+            similar_ids(&games, &Groups::new(), &[]).into_iter().flat_map(|s| s.1).collect::<Vec<_>>()
+        };
+        assert_eq!(found("Comet (Moonlighters) PC port", &["Moonlighters"]), Vec::<i64>::new());
+        assert_eq!(found("Comet (Go Far) PC port", &["Go Far"]), Vec::<i64>::new());
+        assert_eq!(found("Comet (Twin Harbors) PC port", &["Twin Harbors", "Twin Harbors: Dawn"]), [1, 2], "one name isn't a series");
+        assert_eq!(found("Comet (Twin Harbors) PC port", &["Twin Harbors", "Twin Harbors: Dawn", "Twin Harbors: Dusk"]), Vec::<i64>::new());
+        assert_eq!(found("Twin Harbors PC port - Comet", &["Twin Harbors", "Twin Harbors"]), [1, 2, 3]);
+
+        // A title that too many names have.
+        games = (2..10).map(|i| rom(i, &format!("Game {i}: Final Chapter"), "Nintendo Wii")).collect();
+        games.push(game(1, "Final Chapter Recomp", "PC (Windows)"));
+        assert_eq!(similar_ids(&games, &Groups::new(), &[]), []);
+        games.drain(..4);
+        assert_eq!(similar_ids(&games, &Groups::new(), &[]).len(), 1);
+    }
+
+    #[test]
+    fn editions_match_on_other_platforms() {
+        let pair = |a: &str, b: &str, platform: &str| !similar_ids(&[game(1, a, "PC (Windows)"), rom(2, b, platform)], &Groups::new(), &[]).is_empty();
+        for b in [
+            "Star Courier: Complete Edition", "Star Courier - Game of the Year Edition", "Star Courier GOTY", "Star Courier: Game of the Year",
+            "Star Courier HD", "Star Courier 3D", "Star Courier DX Definitive Edition",
+        ] {
+            assert!(pair("Star Courier", b, "Sony PlayStation 5"), "{b}");
+            assert!(!pair("Star Courier", b, "PC (Windows)"), "{b} on one platform");
+        }
+        for b in ["Star Courier Remastered", "Star Courier Remake", "Star Courier 64", "Star Courier First Edition", "Star Courier 2 HD"] {
+            assert!(!pair("Star Courier", b, "Sony PlayStation 5"), "{b}");
+        }
+        assert!(pair("Star", "Star HD", "Nintendo Wii U"));
+        // One name stays together, also on one platform.
+        let three = [game(1, "Star", "PC (Windows)"), game(2, "Star", "PC (Windows)"), rom(3, "Star HD", "Nintendo Wii U")];
+        assert_eq!(similar_ids(&three, &Groups::new(), &[]), [(None, vec![1, 2, 3])]);
+        assert_eq!(similar(&[&rom(1, "X", "PC (Windows)"), &rom(2, "X", "PC (Windows)")]), [0, 0]);
+        assert_eq!(cut_format(vec!["hd".into()], true), ["hd"]);
+    }
+
     #[test]
     fn doubtful_suggestions() {
         let check = |a: &Game, b: &Game| doubt(&[a, b]);
@@ -516,6 +813,6 @@ mod tests {
         println!("{} groups, {} tiles, {} fewer", groups.len(), view.len(), folds.extra());
         assert_eq!(view.len() + folds.extra(), games.iter().filter(|g| !g.hidden).count());
         assert_eq!(format!("{games:?}"), format!("{:?}", lib.all().unwrap()), "no game changed");
-        assert!(suggest(&games, &groups, &HashSet::new()).iter().all(|s| s.doubt.is_some()));
+        assert!(suggest(&games, &groups, &lib.version_skips().unwrap()).iter().all(|s| s.doubt.is_some()));
     }
 }
