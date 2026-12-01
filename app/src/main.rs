@@ -17,6 +17,7 @@ mod osk;
 mod popup;
 mod scan_ui;
 mod search_pop;
+mod sharp;
 mod shots;
 mod shots_view;
 mod signin;

@@ -3,7 +3,7 @@
 use crate::stats_tab::fit;
 use crate::theme::{self, CARD, CARD_HI, TEXT, TEXT_DIM};
 use crate::thumbs::ThumbCache;
-use crate::{editor, tint};
+use crate::{editor, sharp, tint};
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use egui::{vec2, Align2, Color32, ColorImage, CornerRadius, FontId, Key, Rect, RichText, Sense, TextureHandle, Ui};
 use gamut_core::screenshots::Shot;
@@ -13,7 +13,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 const THUMB_W: u32 = 640;
-const FULL_W: u32 = 3840;
+/// How long full screen's controls stay after the mouse was last used.
+const SHOW: f64 = 2.0;
+/// The strip at the top with the text and buttons.
+const STRIP: f32 = 64.0;
 
 type Key2 = (PathBuf, u32);
 
@@ -26,6 +29,8 @@ pub struct ShotsView {
     done: Receiver<(Key2, Option<ColorImage>)>,
     frame: u64,
     pub viewer: Option<Viewer>,
+    sharp: crate::sharp::Sharp,
+    controls: Controls,
     /// The viewer put the window in full screen (undone when it closes).
     full_screen: bool,
     pub filter: Filter,
@@ -53,6 +58,27 @@ pub struct Viewer {
     pos: usize,
 }
 
+/// When the viewer's controls were last needed. Only full screen hides them.
+#[derive(Default)]
+struct Controls {
+    used: Option<f64>,
+    full: bool,
+    mouse: Option<egui::Pos2>,
+}
+
+impl Controls {
+    /// Whether to show them, and how long until they hide. Opening, entering full screen and the mouse show them.
+    fn update(&mut self, full: bool, mouse: Option<egui::Pos2>, pressed: bool, now: f64) -> (bool, Option<f64>) {
+        let moved = mouse.is_some() && mouse != self.mouse;
+        if self.used.is_none() || full != self.full || moved || pressed {
+            self.used = Some(now);
+        }
+        (self.full, self.mouse) = (full, mouse);
+        let left = self.used.unwrap_or(now) + SHOW - now;
+        if full { (left > 0.0, (left > 0.0).then_some(left)) } else { (true, None) }
+    }
+}
+
 /// What a view asks the page to do.
 pub enum Ask {
     OpenGame(i64),
@@ -75,7 +101,7 @@ impl ShotsView {
                 }
             });
         }
-        ShotsView { all: Arc::new(Vec::new()), tex: HashMap::new(), req, done, frame: 0, viewer: None, full_screen: false, filter: Filter::default(), to_top: false }
+        ShotsView { all: Arc::new(Vec::new()), tex: HashMap::new(), req, done, frame: 0, viewer: None, sharp: Default::default(), controls: Default::default(), full_screen: false, filter: Filter::default(), to_top: false }
     }
 
     /// New index; an open viewer keeps its shots (found by path).
@@ -103,9 +129,8 @@ impl ShotsView {
             self.tex.insert(k, (t, self.frame));
             ctx.request_repaint();
         }
-        // Full-size images (tens of MB) go as soon as they're off screen; thumbnails past 300.
         let (f, many) = (self.frame, self.tex.len() > 300);
-        self.tex.retain(|(_, w), (t, seen)| t.is_none() || f - *seen < if *w == FULL_W { 3 } else if many { 120 } else { u64::MAX });
+        self.tex.retain(|_, (t, seen)| t.is_none() || !many || f - *seen < 120);
     }
 
     fn texture(&mut self, path: &PathBuf, w: u32, preview: Option<&PathBuf>) -> Option<TextureHandle> {
@@ -464,8 +489,13 @@ fn card(ui: &mut Ui, rect: Rect, head_h: f32, lines: [f32; 2], game: &Game, abou
 }
 
 /// Full-size viewer over everything: ←/→ to browse, Esc to close. Runs before other key handling.
+/// In full screen the image gets the whole screen, with controls on top that hide while the mouse is still.
 pub fn viewer(ctx: &egui::Context, v: &mut ShotsView, games: &[Game]) {
-    let Some(vw) = v.viewer.as_ref() else { return };
+    let Some(vw) = v.viewer.as_ref() else {
+        v.sharp.clear();
+        v.controls = Controls::default();
+        return;
+    };
     let (n, mut pos) = (vw.list.len(), vw.pos);
     let (mut close, left, right, mut del) = ctx.input_mut(|i| {
         (
@@ -485,32 +515,69 @@ pub fn viewer(ctx: &egui::Context, v: &mut ShotsView, games: &[Game]) {
     let mut fs_toggle = None;
     let mut list = vw.list.clone();
     let screen = ctx.content_rect();
+    let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+    let (mouse, pressed, now) = ctx.input(|i| {
+        let used = |e: &egui::Event| match e {
+            egui::Event::PointerButton { .. } | egui::Event::MouseWheel { .. } => true,
+            egui::Event::Key { key, pressed, .. } => *key == Key::Tab && *pressed,
+            _ => false,
+        };
+        (i.pointer.latest_pos(), i.events.iter().any(used), i.time)
+    });
+    let (shown, wait) = v.controls.update(full, mouse, pressed, now);
+    if let Some(s) = wait {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(s));
+    }
+    let fade = if full { ctx.animate_bool_with_time(egui::Id::unique("shot_viewer_controls"), shown, 0.25) } else { 1.0 };
+    let ppp = ctx.pixels_per_point();
     egui::Area::new(egui::Id::unique("shot_viewer")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
         let (rect, bg) = ui.allocate_exact_size(screen.size(), Sense::click());
-        ui.painter().rect_filled(rect, 0.0, Color32::from_black_alpha(235));
-        let area = rect.shrink2(vec2(24.0, 64.0));
-        // The thumbnail shows until the full image is decoded.
-        let full = v.texture(&shot.path, FULL_W, None);
-        let thumb = v.tex.get(&(shot.path.clone(), THUMB_W)).and_then(|x| x.0.clone());
-        if let Some(t) = full.or(thumb) {
-            let [tw, th] = t.size().map(|v| v as f32);
-            let s = (area.width() / tw).min(area.height() / th);
-            let r = Rect::from_center_size(area.center(), vec2(tw * s, th * s));
-            egui::Image::new(&t).paint_at(ui, r);
+        ui.painter().rect_filled(rect, 0.0, Color32::from_black_alpha(if full { 255 } else { 235 }));
+        let area = if full { rect } else { rect.shrink2(vec2(24.0, STRIP)) };
+        let mut image = area;
+        // This shot, then its neighbours.
+        let near = [Some(pos), pos.checked_sub(1), Some(pos + 1)];
+        let paths: Vec<PathBuf> = near.iter().flatten().filter_map(|p| list.get(*p)).map(|&i| v.all[i].path.clone()).collect();
+        v.sharp.want(ui.ctx(), &paths, area);
+        // Until it's ready: the image made for the last size, else the thumbnail.
+        let thumb = v.tex.get(&(shot.path.clone(), THUMB_W)).and_then(|x| x.0.as_ref());
+        if let Some(t) = v.sharp.get(&shot.path).or(thumb) {
+            let size = sharp::fit(t.size().map(|v| v as u32), sharp::pixels(area, ppp));
+            let r = sharp::place(area, size, ppp);
+            ui.painter().add(sharp::shape(t, r));
+            if full {
+                image = r;
+            }
         } else {
             ui.put(Rect::from_center_size(area.center(), vec2(30.0, 30.0)), egui::Spinner::new());
+        }
+        // Opacity is only for looks: hidden buttons aren't added at all, and fading ones are disabled.
+        let mut over = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        over.set_opacity(fade);
+        if full {
+            let mut shade = egui::Mesh::default();
+            let (l, r, top, low) = (rect.left(), rect.right(), rect.top(), rect.top() + STRIP * 2.0);
+            for (x, y, a) in [(l, top, 200), (r, top, 200), (l, low, 0), (r, low, 0)] {
+                shade.colored_vertex(egui::pos2(x, y), Color32::from_black_alpha(a));
+            }
+            shade.add_triangle(0, 1, 2);
+            shade.add_triangle(1, 2, 3);
+            over.painter().add(shade);
         }
         let name = games.iter().find(|g| g.id == shot.game_id).map_or("", |g| g.name.as_str());
         let when = crate::util::date(shot.taken + gamut_core::utc_offset());
         let secs = (shot.taken + gamut_core::utc_offset()).rem_euclid(86_400);
         let text = format!("{name}  ·  {when} {:02}:{:02}  ·  {} / {n}{}", secs / 3600, secs / 60 % 60, pos + 1, if shot.steam { "  ·  Steam" } else { "" });
-        ui.painter().text(rect.min + vec2(24.0, 30.0), Align2::LEFT_CENTER, text, FontId::proportional(15.0), TEXT());
+        over.painter().text(rect.min + vec2(24.0, 30.0), Align2::LEFT_CENTER, text, FontId::proportional(15.0), TEXT());
         let bar = Rect::from_min_size(egui::pos2(rect.right() - 520.0, rect.top() + 14.0), vec2(496.0, 32.0));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+        let buttons = egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::right_to_left(egui::Align::Center));
+        let mut add_buttons = |ui: &mut Ui| {
+            if !shown {
+                ui.disable();
+            }
             if ui.button("Close").clicked() {
                 close = true;
             }
-            let full = ui.input(|i| i.viewport().fullscreen.unwrap_or(false));
             if ui.button(if full { "Exit full screen" } else { "Full screen" }).clicked() {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
                 fs_toggle = Some(!full);
@@ -525,29 +592,31 @@ pub fn viewer(ctx: &egui::Context, v: &mut ShotsView, games: &[Game]) {
             let b = ui.add_enabled(!shot.steam, egui::Button::new("Delete"));
             let b = if shot.steam { b.on_disabled_hover_text("Delete Steam screenshots in Steam") } else { b.on_hover_text("Moves it to the Recycle Bin (Del)") };
             del |= b.clicked();
-        });
-        // Arrows on the sides.
+        };
+        if fade > 0.0 {
+            over.scope_builder(buttons, &mut add_buttons);
+        }
+        // Arrows on the sides: they work while hidden, so a click there never closes the viewer.
         for (go, at, label) in [(pos > 0, Align2::LEFT_CENTER, "‹"), (pos + 1 < n, Align2::RIGHT_CENTER, "›")] {
             if !go {
                 continue;
             }
             let r = at.align_size_within_rect(vec2(56.0, 120.0), rect.shrink(8.0));
             let resp = ui.interact(r, ui.scope_id().with(label), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-            let c = if resp.hovered() { TEXT() } else { TEXT_DIM() };
-            ui.painter().text(r.center(), Align2::CENTER_CENTER, label, FontId::proportional(54.0), c);
+            let c = if full || resp.hovered() { TEXT() } else { TEXT_DIM() };
+            if full {
+                over.painter().rect_filled(r, 10.0, Color32::from_black_alpha(if resp.hovered() { 200 } else { 130 }));
+            }
+            over.painter().text(r.center(), Align2::CENTER_CENTER, label, FontId::proportional(54.0), c);
             if resp.clicked() {
                 pos = if label == "‹" { pos - 1 } else { pos + 1 };
             }
         }
-        if bg.clicked() && !area.contains(bg.interact_pointer_pos().unwrap_or_default()) {
-            close = true;
+        if !shown {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::None);
         }
-        // Preload the neighbours.
-        for p in [pos.wrapping_sub(1), pos + 1] {
-            if let Some(&i) = list.get(p) {
-                let path = v.all[i].path.clone();
-                let _ = v.texture(&path, FULL_W, None);
-            }
+        if bg.clicked() && !image.contains(bg.interact_pointer_pos().unwrap_or_default()) {
+            close = true;
         }
     });
     if del && !shot.steam {
@@ -572,6 +641,10 @@ pub fn viewer(ctx: &egui::Context, v: &mut ShotsView, games: &[Game]) {
         v.full_screen = false;
     }
     v.viewer = (!close).then_some(Viewer { list, pos });
+    if close {
+        v.sharp.clear();
+        v.controls = Controls::default();
+    }
 }
 
 /// Sends a Gamut shot and its preview to the Recycle Bin.
@@ -625,6 +698,271 @@ mod tests {
         let mut v = ShotsView::new();
         v.all = Arc::new(counts.iter().enumerate().flat_map(|(g, n)| (0..*n).map(move |i| shot(g, i))).collect());
         (v, games)
+    }
+
+    /// The viewer alone, on real image files.
+    struct Open {
+        ctx: egui::Context,
+        v: ShotsView,
+        games: Vec<Game>,
+        full: bool,
+        ppp: f32,
+        /// Physical pixels.
+        screen: [u32; 2],
+        now: f64,
+        dir: PathBuf,
+        shapes: Vec<egui::epaint::ClippedShape>,
+        /// Textures uploaded so far, by id.
+        up: HashMap<egui::TextureId, egui::epaint::ImageDelta>,
+        cursor: egui::CursorIcon,
+        commands: Vec<egui::ViewportCommand>,
+    }
+
+    impl Open {
+        fn new(name: &str, full: bool, ppp: f32, screen: [u32; 2], images: &[[u32; 2]]) -> Self {
+            let dir = std::env::temp_dir().join(format!("gamut-viewer-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let (mut v, games) = view(&[images.len()]);
+            let mut all = (*v.all).clone();
+            for (i, (shot, [w, h])) in all.iter_mut().zip(images).enumerate() {
+                shot.path = dir.join(format!("{i}.png"));
+                // Fine detail, different in each image.
+                let px = |x: u32, y: u32| image::Rgb([(x * 37 + y * 91) as u8, (x * y) as u8 ^ 85, i as u8 * 60]);
+                image::RgbImage::from_fn(*w, *h, px).save(&shot.path).unwrap();
+            }
+            v.all = Arc::new(all);
+            v.viewer = Some(Viewer { list: (0..images.len()).collect(), pos: 0 });
+            let ctx = egui::Context::default();
+            Open { ctx, v, games, full, ppp, screen, now: 1.0, dir, shapes: vec![], up: HashMap::new(), cursor: Default::default(), commands: vec![] }
+        }
+
+        fn points(&self) -> Rect {
+            Rect::from_min_size(pos2(0.0, 0.0), vec2(self.screen[0] as f32, self.screen[1] as f32) / self.ppp)
+        }
+
+        fn frame(&mut self, step: f64, events: Vec<egui::Event>) {
+            self.now += step;
+            let mut input = egui::RawInput { screen_rect: Some(self.points()), time: Some(self.now), events, max_texture_side: Some(8192), ..Default::default() };
+            let vp = input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+            (vp.fullscreen, vp.native_pixels_per_point) = (Some(self.full), Some(self.ppp));
+            let (v, games) = (&mut self.v, &self.games);
+            let mut out = self.ctx.run_ui(input, |ui| viewer(&ui.ctx().clone(), v, games));
+            for (id, d) in out.textures_delta.set.drain() {
+                self.up.extend(d.into_iter().last().map(|d| (id, d)));
+            }
+            out.textures_delta.clear();
+            self.cursor = out.platform_output.cursor_icon;
+            self.commands = out.viewport_output.remove(&egui::ViewportId::ROOT).map(|o| o.commands).unwrap_or_default();
+            self.shapes = out.shapes;
+        }
+
+        fn key(&mut self, key: Key) {
+            self.frame(0.05, vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+        }
+
+        fn move_to(&mut self, at: egui::Pos2) {
+            self.frame(0.05, vec![egui::Event::PointerMoved(at)]);
+        }
+
+        /// Presses and lets go without moving the mouse.
+        fn click(&mut self, at: egui::Pos2) {
+            for pressed in [true, false] {
+                self.frame(0.05, vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }]);
+            }
+        }
+
+        /// Waits for the worker threads until the image shown has this size.
+        fn wait_for(&mut self, size: [usize; 2]) {
+            // Past the fade when the viewer opens.
+            (0..5).for_each(|_| self.frame(0.1, vec![]));
+            let start = std::time::Instant::now();
+            loop {
+                self.frame(0.01, vec![]);
+                if self.image().is_some_and(|(t, _)| self.up[&t].image.size() == size) {
+                    return;
+                }
+                assert!(start.elapsed().as_secs() < 60, "no {size:?} image");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+
+        fn meshes(&self) -> impl Iterator<Item = &egui::Mesh> {
+            self.shapes.iter().filter_map(|c| if let Shape::Mesh(m) = &c.shape { Some(&**m) } else { None })
+        }
+
+        /// The image's texture and where it's drawn.
+        fn image(&self) -> Option<(egui::TextureId, Rect)> {
+            let m = self.meshes().find(|m| m.texture_id != egui::TextureId::default())?;
+            assert!(m.vertices.len() == 4 && m.vertices.iter().all(|v| v.color == Color32::WHITE));
+            assert!(m.vertices[0].uv == pos2(0.0, 0.0) && m.vertices[3].uv == pos2(1.0, 1.0));
+            Some((m.texture_id, m.calc_bounds()))
+        }
+
+        /// A button that's shown.
+        fn button(&self, label: &str) -> Option<Rect> {
+            self.shapes.iter().find_map(|c| match &c.shape {
+                Shape::Text(t) if t.galley.text() == label => Some(t.visual_bounding_rect()),
+                _ => None,
+            })
+        }
+
+        fn pos(&self) -> Option<usize> {
+            self.v.viewer.as_ref().map(|v| v.pos)
+        }
+    }
+
+    impl Drop for Open {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn full_screen_shows_a_screen_sized_shot_pixel_for_pixel() {
+        let _colors = theme::COLORS.read();
+        for ppp in [1.0, 1.35] {
+            let mut o = Open::new(&format!("exact-{ppp}"), true, ppp, [688, 288], &[[688, 288], [917, 384]]);
+            o.wait_for([688, 288]);
+            let (id, r) = o.image().unwrap();
+            assert!(r.min.to_vec2().length() < 0.001 && (r.size() * ppp - vec2(688.0, 288.0)).length() < 0.01, "{r:?}");
+            let d = &o.up[&id];
+            assert!(d.options.mipmap_mode.is_none() && d.pos.is_none());
+            let egui::ImageData::Color(shown) = &d.image;
+            let file = image::open(o.dir.join("0.png")).unwrap().into_rgb8();
+            assert!(shown.pixels.iter().zip(file.pixels()).all(|(a, b)| [a.r(), a.g(), a.b(), a.a()] == [b[0], b[1], b[2], 255]));
+            // Larger than the screen: resized to fill it exactly.
+            o.key(Key::ArrowRight);
+            o.wait_for([688, 288]);
+            assert!(o.image().unwrap().0 != id && o.pos() == Some(1));
+        }
+    }
+
+    #[test]
+    fn a_window_shows_the_old_size_until_the_new_one_is_ready() {
+        let _colors = theme::COLORS.read();
+        let mut o = Open::new("resize", false, 1.25, [1000, 800], &[[1600, 900]]);
+        // 24 and 64 points of margin on each side.
+        o.wait_for([940, 529]);
+        let first = o.image().unwrap();
+        let start = first.1.min.to_vec2() * 1.25;
+        assert!((start - start.round()).length() < 0.01, "{start:?}");
+        o.screen = [1300, 800];
+        for _ in 0..5 {
+            o.frame(0.01, vec![]);
+            let now = o.image().unwrap();
+            assert!(now.0 == first.0 && now.1.width() > first.1.width(), "{now:?}");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        o.frame(0.2, vec![]);
+        o.wait_for([1138, 640]);
+        assert!(o.image().unwrap().0 != first.0);
+        // A minimized window asks for nothing.
+        let before = o.image().unwrap().0;
+        o.screen = [10, 10];
+        for _ in 0..20 {
+            o.frame(0.1, vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(o.image().unwrap().0 == before);
+        // Closing frees every image.
+        o.screen = [1300, 800];
+        o.key(Key::Escape);
+        assert!(o.v.viewer.is_none() && o.v.sharp.get(&o.v.all[0].path).is_none());
+    }
+
+    #[test]
+    fn full_screen_controls_hide_while_the_mouse_is_still() {
+        let _colors = theme::COLORS.read();
+        let mut o = Open::new("hide", true, 1.0, [1280, 720], &[[128, 72], [128, 72], [128, 36]]);
+        o.wait_for([1280, 720]);
+        o.move_to(pos2(640.0, 400.0));
+        o.frame(0.1, vec![]);
+        let delete = o.button("Delete").unwrap().center();
+        assert!(o.cursor != egui::CursorIcon::None);
+        let idle = |o: &mut Open| {
+            for _ in 0..30 {
+                o.frame(0.1, vec![]);
+            }
+            assert!(o.button("Delete").is_none() && o.button("Close").is_none() && o.cursor == egui::CursorIcon::None);
+        };
+        idle(&mut o);
+        // Browsing with the keyboard or a controller doesn't bring them back.
+        o.key(Key::ArrowRight);
+        assert!(o.pos() == Some(1) && o.button("Close").is_none());
+        // Moving the mouse does. A still mouse on a button doesn't keep them: it's there after "Full screen".
+        o.move_to(delete);
+        o.frame(0.1, vec![]);
+        assert!(o.button("Delete").is_some() && o.cursor != egui::CursorIcon::None);
+        idle(&mut o);
+        o.move_to(pos2(1240.0, 360.0));
+        idle(&mut o);
+        // A hidden arrow still works, and shows the controls.
+        o.click(pos2(1240.0, 360.0));
+        o.frame(0.1, vec![]);
+        assert!(o.pos() == Some(2) && o.button("Close").is_some());
+        // So does Tab, to reach them without a mouse.
+        idle(&mut o);
+        o.key(Key::Tab);
+        o.frame(0.1, vec![]);
+        assert!(o.button("Close").is_some());
+        // Windowed: they never hide.
+        o.full = false;
+        for _ in 0..30 {
+            o.frame(0.1, vec![]);
+        }
+        assert!(o.button("Delete").is_some() && o.cursor != egui::CursorIcon::None);
+        // Back in full screen: shown at first.
+        o.full = true;
+        for _ in 0..8 {
+            o.frame(0.1, vec![]);
+        }
+        assert!(o.button("Delete").is_some());
+        idle(&mut o);
+    }
+
+    #[test]
+    fn hidden_buttons_cannot_be_used() {
+        let _colors = theme::COLORS.read();
+        let mut o = Open::new("hidden", true, 1.0, [1280, 720], &[[128, 72]]);
+        o.wait_for([1280, 720]);
+        o.move_to(pos2(640.0, 400.0));
+        o.frame(0.1, vec![]);
+        let close = o.button("Close").unwrap().center();
+        for _ in 0..30 {
+            o.frame(0.1, vec![]);
+        }
+        // A touch lands on the hidden button without any movement first. (Not Delete: a bug would recycle the file.)
+        o.click(close);
+        assert!(o.pos() == Some(0));
+        o.frame(0.1, vec![]);
+        o.click(close);
+        assert!(o.pos().is_none());
+    }
+
+    #[test]
+    fn clicks_off_the_image_close_the_viewer() {
+        let _colors = theme::COLORS.read();
+        // (full screen, where, closes): 1280x640 of image in a 1280x720 screen.
+        for (full, at, closes) in [
+            (true, pos2(640.0, 400.0), false),
+            (true, pos2(640.0, 45.0), false),
+            (true, pos2(640.0, 710.0), true),
+            (false, pos2(640.0, 400.0), false),
+            (false, pos2(640.0, 75.0), false),
+            (false, pos2(640.0, 710.0), true),
+        ] {
+            let mut o = Open::new("outside", full, 1.0, [1280, 720], &[[128, 64]]);
+            o.v.full_screen = full;
+            let w = if full { [1280, 640] } else { [1184, 592] };
+            o.wait_for(w);
+            o.move_to(at);
+            o.click(at);
+            assert_eq!(o.v.viewer.is_none(), closes, "full screen: {full}, at {at:?}");
+            // Leaves full screen if the viewer turned it on.
+            let left = o.commands.iter().any(|c| *c == egui::ViewportCommand::Fullscreen(false));
+            assert!(left == (full && closes) && o.v.full_screen == (full && !closes));
+        }
     }
 
     #[test]
