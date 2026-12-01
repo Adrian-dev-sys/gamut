@@ -15,6 +15,7 @@ mod sessions_view;
 mod logging;
 mod osk;
 mod popup;
+mod rom_ui;
 mod scan_ui;
 mod search_pop;
 mod sharp;

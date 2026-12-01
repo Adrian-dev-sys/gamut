@@ -262,6 +262,12 @@ fn excluded(rel: &str, patterns: &[String]) -> bool {
     patterns.iter().any(|pat| if pat.contains('\\') { wildcard(pat, rel) } else { rel.split('\\').any(|part| wildcard(pat, part)) })
 }
 
+/// What the library already has (`key` form): exes, ROMs, and install folders (Steam and GOG games have only those).
+pub fn known(games: &[crate::model::Game]) -> HashSet<String> {
+    let paths = games.iter().flat_map(|g| [g.exe.clone(), g.install_dir.clone(), g.rom()]);
+    paths.flatten().map(|p| key(Path::new(&p))).collect()
+}
+
 /// `*` and `?` wildcards, case-sensitive (callers lowercase).
 pub fn wildcard(pat: &str, s: &str) -> bool {
     let (p, t): (Vec<char>, Vec<char>) = (pat.chars().collect(), s.chars().collect());

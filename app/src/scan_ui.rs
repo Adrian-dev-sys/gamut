@@ -1,15 +1,20 @@
-//! Folder scanners: manage saved scanners, run one off-thread, then review what it found before adding.
+//! Scan popup. Emulators have their own page (`rom_ui`). Folder scanners: manage saved scanners, run one off-thread, then review what it found before adding.
 use crate::dialog;
 use crate::editor::{self, field_ui, gap, row, scaled};
+use crate::rom_ui::RomPage;
 use crate::theme::{self, TEXT_DIM};
 use crossbeam_channel::Receiver;
 use egui::{vec2, RichText, Ui};
+use gamut_core::roms::{Found, RomScan};
 use gamut_core::scanner::{self, Candidate, Scanner};
-use std::collections::HashSet;
+use gamut_core::Game;
 use std::path::PathBuf;
 
 pub struct ScanDialog {
     pub scanners: Vec<Scanner>,
+    pub roms: RomPage,
+    /// The emulators page is open.
+    on_roms: bool,
     sel: usize,
     /// The scanner being run (index and settings bound at click) and its result.
     busy: Option<(usize, Scanner, Receiver<anyhow::Result<Vec<Candidate>>>)>,
@@ -42,22 +47,24 @@ pub enum ScanOut {
     Import(Scanner, Vec<(String, PathBuf, String)>),
     /// Give games already added from this scanner's folder its tags and tag rules.
     ApplyTags(Scanner),
+    /// Make these changes from an emulator scan; the dialog closes.
+    Roms(Vec<Found>),
 }
 
 impl ScanDialog {
-    pub fn new(mut scanners: Vec<Scanner>) -> Self {
+    pub fn new(mut scanners: Vec<Scanner>, roms: RomScan) -> Self {
         if scanners.is_empty() {
             scanners.push(Scanner::default());
         }
-        ScanDialog { scanners, sel: 0, busy: None, tag_input: String::new(), review: None, error: None }
+        ScanDialog { scanners, roms: RomPage::new(roms), on_roms: false, sel: 0, busy: None, tag_input: String::new(), review: None, error: None }
     }
 
-    /// `known`: lowercased exe/install paths already in the library, built only when a scan starts.
+    /// `games`: the library, copied only when a scan starts.
     /// `platforms`/`tags`: the library's, for the pickers.
     pub fn show(
         &mut self,
         ctx: &egui::Context,
-        known: impl FnOnce() -> HashSet<String>,
+        games: impl Fn() -> Vec<Game>,
         platforms: &[(String, usize)],
         tags: &[(String, usize)],
     ) -> ScanOut {
@@ -79,9 +86,10 @@ impl ScanDialog {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
         }
+        self.roms.poll(ctx);
         let mut out = ScanOut::Open;
         let mut open = true;
-        let title = if self.review.is_some() { "Review found games" } else { "Scan folders for games" };
+        let title = if self.review.is_some() || self.roms.reviewing() { "Review found games" } else { "Scan folders for games" };
         dialog::show(ctx, "Scanners", title, dialog::Size::Full(vec2(940.0, 800.0)), false, &mut open, |ui| {
             match self.review.as_mut() {
                 Some(r) => {
@@ -105,10 +113,14 @@ impl ScanDialog {
                         None => {}
                     }
                 }
+                None if self.roms.reviewing() => {
+                    if let Some(picked) = self.roms.review(ui) {
+                        out = ScanOut::Roms(picked);
+                    }
+                }
                 None => {
-                    match self.editor(ui, known, platforms, tags) {
-                        Some(o) => out = o,
-                        None => {}
+                    if let Some(o) = self.editor(ui, games, platforms, tags) {
+                        out = o;
                     }
                 }
             }
@@ -132,12 +144,14 @@ impl ScanDialog {
     }
 
     /// Scanner list + the selected one's settings; returns Close or ApplyTags when clicked.
-    fn editor(&mut self, ui: &mut Ui, known: impl FnOnce() -> HashSet<String>, platforms: &[(String, usize)], tags: &[(String, usize)]) -> Option<ScanOut> {
+    fn editor(&mut self, ui: &mut Ui, games: impl Fn() -> Vec<Game>, platforms: &[(String, usize)], tags: &[(String, usize)]) -> Option<ScanOut> {
         let mut res = None;
-        if let Some(e) = &self.error {
+        if self.on_roms {
+            self.roms.error_bar(ui);
+        } else if let Some(e) = &self.error {
             dialog::bar(ui, |ui| ui.colored_label(theme::DANGER(), e));
         }
-        dialog::body(ui, "scanner", true, true, |ui| {
+        dialog::body(ui, if self.on_roms { "emulators" } else { "scanner" }, true, true, |ui| {
             ui.horizontal_top(|ui| {
                 let gap = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, 14.0);
                 let (all, side) = (ui.available_width(), scaled(200.0));
@@ -145,14 +159,28 @@ impl ScanDialog {
                     ui.set_width(side);
                     ui.spacing_mut().item_spacing.x = gap;
                     theme::card(ui, "Scanners", |ui| self.list(ui));
+                    editor::gap(ui);
+                    theme::card(ui, "Emulators", |ui| {
+                        if side_item(ui, self.on_roms, "Emulator games") {
+                            self.commit_tag_input();
+                            self.on_roms = true;
+                        }
+                    });
                 });
                 ui.vertical(|ui| {
                     ui.set_width(all - side - 14.0);
                     ui.spacing_mut().item_spacing.x = gap;
-                    self.fields(ui, platforms, tags);
+                    if self.on_roms {
+                        self.roms.fields(ui, &games);
+                    } else {
+                        self.fields(ui, platforms, tags);
+                    }
                 });
             });
         });
+        if self.on_roms {
+            return self.roms.footer(ui, &games).then_some(ScanOut::Close);
+        }
         dialog::footer(ui, "", |ui| {
             let busy = self.busy.is_some();
             let (sel, mut s) = (self.sel, self.scanners[self.sel].clone());
@@ -164,9 +192,9 @@ impl ScanDialog {
                 self.commit_tag_input();
                 s = Scanner { nested: s.nested, ..self.scanners[sel].clone() };
                 let (tx, rx) = crossbeam_channel::bounded(1);
-                let (known, ctx, bound) = (known(), ui.ctx().clone(), s.clone());
+                let (games, ctx, bound) = (games(), ui.ctx().clone(), s.clone());
                 std::thread::spawn(move || {
-                    let _ = tx.send(scanner::scan(&s, &known));
+                    let _ = tx.send(scanner::scan(&s, &scanner::known(&games)));
                     ctx.request_repaint();
                 });
                 self.busy = Some((sel, bound, rx));
@@ -190,24 +218,19 @@ impl ScanDialog {
 impl ScanDialog {
     /// The saved scanners, with New and Delete.
     fn list(&mut self, ui: &mut Ui) {
-        ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
-            // Accent on accent is hard to read.
-            ui.visuals_mut().selection.stroke.color = theme::TEXT();
-            for (i, s) in self.scanners.iter().enumerate() {
-                let label = if s.name.trim().is_empty() { "(unnamed)" } else { s.name.as_str() };
-                let text = (RichText::new(label), egui::Atom::grow());
-                if ui.add(egui::Button::selectable(self.sel == i, text).gap(0.0).truncate()).clicked() {
-                    self.sel = i;
-                    self.error = None;
-                }
+        for (i, s) in self.scanners.iter().enumerate() {
+            let label = if s.name.trim().is_empty() { "(unnamed)" } else { s.name.as_str() };
+            if side_item(ui, self.sel == i && !self.on_roms, label) {
+                (self.sel, self.on_roms) = (i, false);
+                self.error = None;
             }
-        });
+        }
         ui.horizontal_wrapped(|ui| {
             if ui.button("+ New").clicked() {
                 self.scanners.push(Scanner { name: format!("Scanner {}", self.scanners.len() + 1), ..Default::default() });
-                self.sel = self.scanners.len() - 1;
+                (self.sel, self.on_roms) = (self.scanners.len() - 1, false);
             }
-            if self.scanners.len() > 1 && ui.button("Delete").clicked() {
+            if !self.on_roms && self.scanners.len() > 1 && ui.button("Delete").clicked() {
                 self.scanners.remove(self.sel);
                 self.sel = self.sel.min(self.scanners.len() - 1);
             }
@@ -273,6 +296,17 @@ impl ScanDialog {
             }
         });
     }
+}
+
+/// An entry of the list on the left; true when clicked.
+fn side_item(ui: &mut Ui, on: bool, label: &str) -> bool {
+    ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+        // Accent on accent is hard to read.
+        ui.visuals_mut().selection.stroke.color = theme::TEXT();
+        let text = (RichText::new(label), egui::Atom::grow());
+        ui.add(egui::Button::selectable(on, text).gap(0.0).truncate()).clicked()
+    })
+    .inner
 }
 
 /// Platform dropdown: none, the library's platforms, and PC (Windows).
@@ -371,7 +405,12 @@ fn review(ui: &mut Ui, r: &mut Review) -> Option<bool> {
 fn sample() -> ScanDialog {
     let one = Scanner { name: "My games".into(), dir: "D:\\Games".into(), tags: "PC, Recompilation, A longer tag than most".into(), tag_rules: "a = b".into(), ..Default::default() };
     let two = Scanner { name: crate::dialog::testing::LONG.into(), dir: "D:\\Games\\Two".into(), ..Default::default() };
-    ScanDialog::new(vec![one, two])
+    ScanDialog::new(vec![one, two], Default::default())
+}
+
+#[cfg(test)]
+fn sample_roms(roms: RomPage) -> ScanDialog {
+    ScanDialog { roms, on_roms: true, ..sample() }
 }
 
 #[cfg(test)]
@@ -390,10 +429,18 @@ fn sample_review() -> ScanDialog {
 
 #[cfg(test)]
 pub fn samples() -> crate::dialog::testing::Samples {
-    let draw = |mut d: ScanDialog| Box::new(move |ctx: &egui::Context| _ = d.show(ctx, HashSet::new, &[], &[])) as Box<dyn FnMut(&egui::Context)>;
+    let draw = |mut d: ScanDialog| Box::new(move |ctx: &egui::Context| _ = d.show(ctx, Vec::new, &[], &[])) as Box<dyn FnMut(&egui::Context)>;
     let mut failed = sample();
     failed.error = Some("That folder can't be read, and the reason is long enough that it has to wrap onto a second line in a small window".into());
-    vec![("scanners", "Scanners".into(), draw(sample())), ("scanners error", "Scanners".into(), draw(failed)), ("found games", "Scanners".into(), draw(sample_review()))]
+    let all = [
+        ("scanners", sample()),
+        ("scanners error", failed),
+        ("found games", sample_review()),
+        ("emulators", sample_roms(crate::rom_ui::sample(false))),
+        ("emulators error", sample_roms(crate::rom_ui::sample_failed())),
+        ("emulator games", sample_roms(crate::rom_ui::sample(true))),
+    ];
+    all.into_iter().map(|(name, d)| (name, "Scanners".into(), draw(d))).collect()
 }
 
 #[cfg(test)]
@@ -406,7 +453,7 @@ mod tests {
         let _colors = theme::COLORS.read();
         let mut out = Vec::new();
         let mut run = Run::new(vec2(1280.0, 900.0));
-        let mut draw = |ctx: &egui::Context| match d.show(ctx, HashSet::new, &[], &[]) {
+        let mut draw = |ctx: &egui::Context| match d.show(ctx, Vec::new, &[], &[]) {
             ScanOut::Open => {}
             o => out.push(o),
         };
@@ -431,6 +478,41 @@ mod tests {
         d.tag_input = "Typed".into();
         let (out, _) = after(d, Some("Apply tags to added games"));
         assert!(matches!(&out[..], [ScanOut::ApplyTags(s)] if s.tags.ends_with(", Typed")));
+    }
+
+    #[test]
+    fn emulators_have_their_own_page() {
+        let mut d = sample();
+        d.tag_input = "Typed".into();
+        let (_, d) = after(d, Some("Emulator games"));
+        assert!(d.on_roms && d.scanners[0].tags.ends_with(", Typed"));
+        // Deleting a scanner isn't offered there; picking one goes back.
+        assert!(!after(sample_roms(crate::rom_ui::sample(false)), Some("My games")).1.on_roms);
+        assert!(!after(sample_roms(crate::rom_ui::sample(false)), Some("+ New")).1.on_roms);
+        let (out, _) = after(sample_roms(crate::rom_ui::sample(false)), Some("Close"));
+        assert!(matches!(out[..], [ScanOut::Close]));
+    }
+
+    #[test]
+    fn emulator_review_returns_only_what_was_ticked() {
+        use gamut_core::roms::State;
+        let review = || sample_roms(crate::rom_ui::sample(true));
+        // 3 fixes, 1 link, 20 new games less one skipped before and one with a namesake.
+        let (out, d) = after(review(), Some("Apply 22 changes"));
+        let [ScanOut::Roms(picked)] = &out[..] else { panic!() };
+        assert_eq!(picked.iter().filter(|f| f.state == State::New).count(), 18);
+        assert!(d.roms.settings.reviewed && !d.roms.reviewing());
+        assert_eq!(d.roms.settings.ignored.len(), 2, "only new games are skipped");
+        // Nothing ticked: still reviewed, and fixes come back next time.
+        let (_, none) = after(review(), Some("Select none"));
+        let (out, d) = after(none, Some("Done"));
+        assert!(matches!(&out[..], [ScanOut::Roms(p)] if p.is_empty()));
+        assert!(d.roms.settings.reviewed && d.roms.settings.ignored.len() == 20);
+        // Back and Esc change nothing.
+        let (out, d) = after(review(), Some("Back"));
+        assert!(out.is_empty() && !d.roms.reviewing() && !d.roms.settings.reviewed);
+        let (out, d) = after(review(), None);
+        assert!(matches!(out[..], [ScanOut::Close]) && !d.roms.settings.reviewed && d.roms.settings.ignored.is_empty());
     }
 
     #[test]

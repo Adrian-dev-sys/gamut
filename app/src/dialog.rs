@@ -417,6 +417,7 @@ mod tests {
             ("playnite sure", "Yes, overwrite"),
             ("scanners", "My games"),
             ("found games", "Select all"),
+            ("emulator games", "Select all"),
             ("health", "Check again"),
             ("covers", "Close"),
             ("review", "Leave out PlayStation Plus games (0)"),

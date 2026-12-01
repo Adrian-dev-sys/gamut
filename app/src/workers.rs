@@ -1656,21 +1656,21 @@ fn sign_in_expired(store: Store, data: &std::path::Path, tx: &Sender<Event>, alw
     expired
 }
 
-/// Startup folder scan: adds new games from the automatic scanners and says which.
+/// Startup scan: adds new games from the automatic folder scanners and the emulator scan, and says which.
 fn scan_folders(paths: &Paths, c: &Config, tx: &Sender<Event>) {
     let r = Library::open(&paths.db).and_then(|mut lib| {
-        let mut known: HashSet<String> = lib
-            .all()?
-            .iter()
-            .flat_map(|g| [g.exe.as_deref(), g.install_dir.as_deref()])
-            .flatten()
-            .map(|p| gamut_core::scanner::key(std::path::Path::new(p)))
-            .collect();
+        let mut known = gamut_core::scanner::known(&lib.all()?);
         let mut names = Vec::new();
         for (s, rows) in gamut_core::scanner::auto_scan(&c.scanners, &mut known) {
             lib.add_scanned(&rows, &s.platform)?;
             log::info!("scanner \"{}\" (startup): added {} games from {}", s.name, rows.len(), s.dir);
             names.extend(rows.into_iter().map(|r| r.0));
+        }
+        if c.roms.auto && c.roms.reviewed {
+            let found = gamut_core::roms::auto_scan(&c.roms, &lib.all()?);
+            if gamut_core::roms::apply(&mut lib, &found)?.added > 0 {
+                names.extend(found.into_iter().map(|f| f.name));
+            }
         }
         anyhow::Ok(names)
     });
@@ -1679,7 +1679,7 @@ fn scan_folders(paths: &Paths, c: &Config, tx: &Sender<Event>) {
             let _ = tx.send(Event::LibraryChanged);
             let shown = names.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
             let more = if names.len() > 5 { format!(" and {} more", names.len() - 5) } else { String::new() };
-            let _ = tx.send(Event::Info(format!("Folder scan added {} games: {shown}{more}.", names.len())));
+            let _ = tx.send(Event::Info(format!("Scan added {} games: {shown}{more}.", names.len())));
         }
         Ok(_) => {}
         Err(e) => log::warn!("startup folder scan failed: {e:#}"),

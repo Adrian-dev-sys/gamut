@@ -543,7 +543,10 @@ impl GamutApp {
                 self.editor = Some(Editor::new_custom());
                 self.ed_lists = editor_facets(&self.games);
             }
-            1 => self.scans = Some(crate::scan_ui::ScanDialog::new(self.cfg.read().unwrap().scanners.clone())),
+            1 => {
+                let c = self.cfg.read().unwrap();
+                self.scans = Some(crate::scan_ui::ScanDialog::new(c.scanners.clone(), c.roms.clone()));
+            }
             2 => self.health = Some(crate::health_ui::HealthDialog::new(self.cfg.read().unwrap().health.clone(), &self.games)),
             REFRESH => self.workers.rescan(),
             RANDOM => self.random_game(ctx),

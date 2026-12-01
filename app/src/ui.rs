@@ -1960,17 +1960,7 @@ impl GamutApp {
 
     fn scan_window(&mut self, ctx: &egui::Context) {
         let Some(d) = self.scans.as_mut() else { return };
-        // Exes and install folders already in the library (Steam/GOG games have only the folder).
-        let games = &self.games;
-        let known = || -> HashSet<String> {
-            games
-                .iter()
-                .flat_map(|g| [g.exe.as_deref(), g.install_dir.as_deref()])
-                .flatten()
-                .map(|p| gamut_core::scanner::key(std::path::Path::new(p)))
-                .collect()
-        };
-        let out = d.show(ctx, known, &self.platforms, &self.tags);
+        let out = d.show(ctx, || self.games.clone(), &self.platforms, &self.tags);
         let out = match out {
             crate::scan_ui::ScanOut::ApplyTags(s) => {
                 let nested = gamut_core::scanner::nested_dirs(&s.dir, &d.scanners);
@@ -1980,28 +1970,69 @@ impl GamutApp {
             crate::scan_ui::ScanOut::Open => return,
             o => o,
         };
-        let scanners = self.scans.take().map(|d| d.scanners).unwrap_or_default();
-        if self.cfg.read().unwrap().scanners != scanners {
+        let Some((scanners, roms)) = self.scans.take().map(|d| (d.scanners, d.roms.settings)) else { return };
+        let changed = {
+            let c = self.cfg.read().unwrap();
+            c.scanners != scanners || c.roms != roms
+        };
+        if changed {
             let mut c = self.cfg.write().unwrap();
-            c.scanners = scanners;
+            (c.scanners, c.roms) = (scanners, roms);
             if let Err(e) = c.save(&self.paths.config) {
                 self.toasts.error(format!("Saving scanners failed: {e:#}"));
+            }
+        }
+        if let crate::scan_ui::ScanOut::Roms(picked) = &out {
+            if !picked.is_empty() {
+                self.apply_roms(picked);
             }
         }
         if let crate::scan_ui::ScanOut::Import(s, picked) = out {
             match self.import_scanned(&s, &picked) {
                 Ok(n) => {
-                    // Show them: newest first, nothing filtered out.
-                    (self.sort, self.filter, self.ach_tab, self.stats_tab, self.shots_tab, self.coll_tab) = (Sort::Added, Filter::All, None, None, false, false);
-                    self.collection = None;
-                    self.store.clear();
-                    (self.platform, self.tag, self.completion) = (String::new(), String::new(), String::new());
-                    self.search.clear();
-                    self.scroll_to = Some(0.0);
+                    self.show_added();
                     self.toasts.success(format!("Added {n} games, shown first (sorted by recently added). Fetching their details and covers…"));
                 }
                 Err(e) => self.toasts.error(format!("Adding games failed: {e:#}")),
             }
+        }
+    }
+
+    /// Shows just-added games: newest first, nothing filtered out.
+    fn show_added(&mut self) {
+        (self.sort, self.filter, self.ach_tab, self.stats_tab, self.shots_tab, self.coll_tab) = (Sort::Added, Filter::All, None, None, false, false);
+        self.collection = None;
+        self.store.clear();
+        (self.platform, self.tag, self.completion) = (String::new(), String::new(), String::new());
+        self.search.clear();
+        self.scroll_to = Some(0.0);
+    }
+
+    /// Makes the changes picked in an emulator scan's review.
+    fn apply_roms(&mut self, picked: &[gamut_core::roms::Found]) {
+        let r = gamut_core::roms::apply(&mut self.lib, picked);
+        let removed = r.as_ref().map_or(Ok(()), |d| if d.remove.is_empty() { Ok(()) } else { self.remove_games(&d.remove) });
+        self.reload_all();
+        (self.platforms, self.tags, self.mixed) = { let (p, t) = facets(&self.games); (p, t, mixed_platforms(&self.games)) };
+        self.stores = store_facets(&self.games);
+        self.workers.kick();
+        match (r, removed) {
+            (Ok(d), Ok(())) => {
+                if d.added > 0 {
+                    self.show_added();
+                }
+                let parts = [
+                    (d.added, "added"),
+                    (d.linked, "set up"),
+                    (d.fixed, "fixed"),
+                    (d.remove.len(), "duplicates removed"),
+                    (d.skipped, "skipped because they changed since the scan"),
+                ];
+                let text: Vec<String> = parts.iter().filter(|p| p.0 > 0).map(|(n, t)| format!("{n} {t}")).collect();
+                self.toasts.success(format!("Emulator games: {}.", text.join(", ")));
+            }
+            (Err(e), _) => self.toasts.error(format!("Changing emulator games failed: {e:#}")),
+            (_, Err(e)) => self.toasts.error(format!("Removing the duplicates failed: {e:#}")),
         }
     }
 

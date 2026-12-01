@@ -153,11 +153,12 @@ fn library(ui: &mut Ui, s: &mut Config, info: &Info, checks: &KeyChecks, asks: &
         }
     });
     gap(ui);
-    theme::card(ui, "Folder scanners", |ui| {
-        check_not(ui, &mut s.no_auto_scan, "Scan folders when Gamut starts");
+    theme::card(ui, "Scanners", |ui| {
+        check_not(ui, &mut s.no_auto_scan, "Scan for games when Gamut starts");
         ui.label(theme::note(
             "After the Steam and store sync, each scanner (Tools → Scan folders) adds new games on its own. \
-             Turn it off per scanner there; games you left unticked stay out.",
+             Turn it off per scanner there; games you left unticked stay out. \
+             The emulator scan is off until you turn it on there.",
         ));
     });
     gap(ui);
