@@ -30,10 +30,10 @@ pub(super) fn tiles(ui: &mut Ui, g: &Game, running: bool, ach: Option<String>, t
         theme::tile(ui, "Last played", &util::date(g.last_played), None);
         match total {
             Some(t) => {
-                theme::tile(ui, "This version", &util::playtime(g.playtime_min), None);
-                theme::tile(ui, "All versions", &util::playtime(t.playtime_min), None);
+                theme::tile(ui, "This version", &util::game_time(g.playtime_min, g.last_played), None);
+                theme::tile(ui, "All versions", &util::game_time(t.playtime_min, t.last_played), None);
             }
-            None => _ = theme::tile(ui, "Time played", &util::playtime(g.playtime_min), None),
+            None => _ = theme::tile(ui, "Time played", &util::game_time(g.playtime_min, g.last_played), None),
         }
         theme::tile(ui, "Added", &if g.added > 0 { util::date(g.added) } else { "Unknown".into() }, None);
         theme::tile(ui, "Status", status, Some(if running || g.installed { GOOD() } else { TEXT_DIM() }));
@@ -179,6 +179,30 @@ mod tests {
         assert_eq!(columns(600.0, 18.0, 120.0), None);
         let (side, main) = columns(720.0, 18.0, 120.0).unwrap();
         assert_eq!(side + main + GAP + 36.0, 720.0);
+    }
+
+    #[test]
+    fn played_games_without_minutes_dont_say_never_played() {
+        let mut run = crate::dialog::testing::Run::new(egui::vec2(900.0, 300.0));
+        let mut values = |min, last_played, total: Option<Total>| {
+            let g = Game { playtime_min: min, last_played, ..Game::new_custom("Game".into(), None) };
+            let mut draw = |ctx: &egui::Context| {
+                egui::Area::new(egui::Id::unique("tiles")).fixed_pos(egui::Pos2::ZERO).show(ctx, |ui| {
+                    ui.set_width(880.0);
+                    tiles(ui, &g, false, None, total)
+                });
+            };
+            run.frames(&mut draw);
+            let texts = run.texts();
+            ["None recorded", "Never played", "2h 5m"].map(|want| texts.iter().filter(|(t, _)| t == want).count())
+        };
+        let total = |playtime_min, last_played| Some(Total { playtime_min, last_played, ..Default::default() });
+        assert_eq!(values(0, 1_700_000_000, None), [1, 0, 0]);
+        assert_eq!(values(0, 0, None), [0, 1, 0]);
+        assert_eq!(values(125, 1_700_000_000, None), [0, 0, 1]);
+        assert_eq!(values(0, 1_700_000_000, total(0, 1_700_000_000)), [2, 0, 0]);
+        // Only another version was played.
+        assert_eq!(values(0, 0, total(125, 1_700_000_000)), [0, 1, 1]);
     }
 
     #[test]

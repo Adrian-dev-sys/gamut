@@ -6,6 +6,11 @@ pub fn playtime(min: i64) -> String {
     }
 }
 
+/// A game's playtime. Some stores say when it was played but not for how long, and short plays count as 0.
+pub fn game_time(min: i64, last_played: i64) -> String {
+    if min == 0 && last_played > 0 { "None recorded".into() } else { playtime(min) }
+}
+
 /// Unix seconds → "DD/MM/YYYY" (UTC).
 pub fn date(unix: i64) -> String {
     if unix <= 0 {
@@ -105,6 +110,12 @@ mod tests {
         assert_eq!(super::release_input("27/09/2022"), "2022-09-27");
         assert_eq!(super::release(&super::release_input("05/10/2016")), "05/10/2016");
         assert_eq!(super::release_input("2016"), "2016");
+    }
+
+    #[test]
+    fn played_without_minutes_is_not_never_played() {
+        let got = [(0, 0), (0, 5), (90, 0), (90, 5)].map(|(m, t)| super::game_time(m, t));
+        assert_eq!(got, ["Never played", "None recorded", "1h 30m", "1h 30m"]);
     }
 
     #[test]

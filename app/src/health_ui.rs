@@ -251,7 +251,11 @@ fn details(g: &Game) -> String {
     } else {
         Some(health::store(g)).filter(|s| !s.is_empty()).unwrap_or("Added in Gamut").to_string()
     };
-    let played = if g.playtime_min > 0 { format!("{} played", util::playtime(g.playtime_min)) } else { "never played".into() };
+    let played = match g.playtime_min {
+        0 if g.last_played > 0 => "no playtime recorded".into(),
+        0 => "never played".into(),
+        m => format!("{} played", util::playtime(m)),
+    };
     let cover = if g.has_cover { "has cover" } else { "no cover" };
     format!("{from} · added {} · {played} · {cover}", util::date(g.added))
 }
