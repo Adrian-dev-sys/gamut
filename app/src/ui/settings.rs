@@ -49,7 +49,7 @@ fn popup_size(screen: Vec2) -> Vec2 {
 fn frame(ctx: &egui::Context, tab: &mut usize, changed: bool, body: impl FnOnce(&mut Ui, usize)) -> (bool, bool) {
     let size = popup_size(ctx.content_rect().size());
     let (mut save, mut open) = (false, true);
-    theme::popup(ctx, egui::Id::unique("Settings"), dialog::frame(ctx, theme::BG()), Color32::TRANSPARENT, |ui| {
+    let r = theme::popup(ctx, egui::Id::unique("Settings"), dialog::frame(ctx, theme::BG()), Color32::TRANSPARENT, |ui| {
         ui.set_min_size(size);
         ui.set_max_size(size);
         let all = Rect::from_min_size(ui.cursor().min, size);
@@ -70,7 +70,7 @@ fn frame(ctx: &egui::Context, tab: &mut usize, changed: bool, body: impl FnOnce(
         });
         save = footer(ui, foot, changed, &mut open);
     });
-    (save, open)
+    (save, open && !dialog::outside(&r))
 }
 
 fn tabs_ui(ui: &mut Ui, tab: &mut usize) {
@@ -662,6 +662,13 @@ mod tests {
         }
         let mut run = new();
         run.key(Key::Escape);
+        assert_eq!(run.out, (false, false));
+        let mut run = new();
+        let pos = egui::pos2(5.0, 5.0);
+        run.frame(vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            run.frame(vec![Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }]);
+        }
         assert_eq!(run.out, (false, false));
         let mut run = new();
         run.click("General");

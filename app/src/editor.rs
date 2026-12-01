@@ -366,7 +366,7 @@ impl Editor {
             .stroke(Stroke::new(1.0, theme::BORDER()))
             .corner_radius(12)
             .shadow(ctx.global_style().visuals.window_shadow);
-        theme::popup(ctx, egui::Id::unique("editor"), frame, Color32::TRANSPARENT, |ui| {
+        let r = theme::popup(ctx, egui::Id::unique("editor"), frame, Color32::TRANSPARENT, |ui| {
             ui.set_min_size(size);
             ui.set_max_size(size);
             let all = Rect::from_min_size(ui.cursor().min, size);
@@ -402,7 +402,7 @@ impl Editor {
                 }
             });
         });
-        if !open {
+        if !open || crate::dialog::outside(&r) {
             EditorOutcome::Cancel
         } else {
             out
@@ -419,7 +419,7 @@ impl Editor {
         ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, theme::edge()));
         let x = Rect::from_min_size(pos2(rect.right() - PAD - 28.0, rect.top() + 14.0), vec2(28.0, 28.0));
         let r = ui.scope_builder(UiBuilder::new().max_rect(x), |ui| theme::x_button(ui, 28.0)).inner;
-        if r.on_hover_text("Close (Esc)").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if r.on_hover_text("Close (Esc)").clicked() || crate::dialog::esc(ui) {
             *open = false;
         }
         let cover = Rect::from_min_size(rect.min + vec2(PAD, (HEADER - COVER.y) / 2.0), COVER);
@@ -1545,6 +1545,34 @@ mod tests {
                     let shown = |text: &str| shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == text && rect.contains_rect(t.visual_bounding_rect())));
                     assert!(shown("Save") && shown("Cancel"), "{at}");
                 }
+            }
+        }
+    }
+
+    /// Esc or a click outside the art picker keeps Edit game's unsaved changes.
+    #[test]
+    fn the_picker_closes_first() {
+        let _colors = theme::COLORS.read();
+        for ((_, _, mut picker), click) in crate::picker::samples().into_iter().zip([true, false, true]) {
+            let lists = Lists { platforms: &[], tags: &[], genres: &[], completions: &[], igdb: None };
+            let mut ed = Editor::new_custom();
+            let mut run = crate::dialog::testing::Run::new(vec2(1280.0, 720.0));
+            let mut cancelled = false;
+            for (pick, close) in [(false, false), (true, false), (true, true), (false, false), (false, true)] {
+                let mut draw = |ctx: &egui::Context| {
+                    if pick {
+                        picker(ctx);
+                    }
+                    cancelled |= matches!(ed.show(ctx, &lists), EditorOutcome::Cancel);
+                };
+                if close && click {
+                    run.click_at(egui::pos2(5.0, 5.0), &mut draw);
+                } else if close {
+                    run.key(egui::Key::Escape, &mut draw);
+                } else {
+                    run.frames(&mut draw);
+                }
+                assert_eq!(cancelled, close && !pick);
             }
         }
     }

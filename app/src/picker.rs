@@ -462,7 +462,7 @@ impl Picker {
         let size = vec2((screen.width() * 0.8).min(1100.0), (screen.height() * 0.88).min(980.0));
         let (mut close, mut open) = (false, true);
         let title = format!("Choose a {} · {}", self.kind.name(), self.game_name);
-        let resp = dialog::show(ctx, "art_picker", &title, dialog::Size::Full(size), true, &mut open, |ui| {
+        dialog::show(ctx, "art_picker", &title, dialog::Size::Full(size), true, &mut open, |ui| {
             dialog::bar(ui, |ui| {
                 // First, for controllers.
                 let mut file = false;
@@ -563,9 +563,7 @@ impl Picker {
                 self.apply(ctx, Ok(url));
             }
         });
-        // Always called: it uses up Esc, which would also close Edit game behind it.
-        let outside = resp.should_close();
-        if close || !open || outside {
+        if close || !open {
             self.search_round.fetch_add(1, Ordering::SeqCst);
             self.art_round.fetch_add(1, Ordering::SeqCst);
             Outcome::Closed

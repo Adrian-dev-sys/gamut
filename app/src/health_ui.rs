@@ -58,7 +58,7 @@ impl HealthDialog {
         }
         let (mut out, mut open) = (None, true);
         let size = dialog::Size::Full(egui::vec2(860.0, 760.0));
-        let resp = dialog::show(ctx, "library_health", "Library health", size, false, &mut open, |ui| {
+        dialog::show(ctx, "library_health", "Library health", size, false, &mut open, |ui| {
             let issues = self.issues.clone();
             let (dups, rest): (Vec<&Issue>, Vec<&Issue>) = issues.iter().partition(|i| i.problem == Problem::Duplicate);
             let (absent, broken): (Vec<&Issue>, Vec<&Issue>) = rest.into_iter().partition(|i| i.problem == Problem::NotInstalled);
@@ -195,7 +195,7 @@ impl HealthDialog {
         if matches!(out, Some(HealthOut::KeepOnly { .. })) {
             self.keep = None;
         }
-        if !open || resp.should_close() {
+        if !open {
             out = Some(HealthOut::Close);
         }
         out

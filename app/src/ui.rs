@@ -943,12 +943,7 @@ impl GamutApp {
                     return;
                 }
                 Pad::Filters => {}
-                // In dialogs the D-pad/A drive egui focus (raw_input_hook); B cancels simple ones.
-                Pad::Back if self.any_dialog() => {
-                    (self.confirm_play, self.game_menu, self.confirm_stop, self.confirm_hooks) = (None, None, None, None);
-                    (self.confirm_remove, self.confirm_refresh) = (None, None);
-                    self.shots.viewer = None;
-                }
+                // In dialogs the D-pad/A drive egui focus and B is Esc (raw_input_hook).
                 _ if self.any_dialog() => {}
                 Pad::Back if self.filters_open => self.filters_open = false,
                 _ if self.filters_open => {}
@@ -2078,7 +2073,8 @@ impl GamutApp {
                 });
             });
         });
-        if !open || actions.len() > before || resp.should_close() {
+        // Some items only close the menu.
+        if !open || actions.len() > before || resp.response.should_close() {
             self.game_menu = None;
         }
     }
@@ -2099,7 +2095,7 @@ impl GamutApp {
         if a.clicked == Some(1) {
             actions.push(Action::PlayAnyway(id));
         }
-        if a.clicked.is_some() || a.closed || a.should_close {
+        if a.clicked.is_some() || a.closed {
             self.confirm_play = None;
         }
     }
@@ -2139,7 +2135,7 @@ impl GamutApp {
                 Err(e) => self.toasts.error(format!("Saving the choice failed: {e:#}")),
             }
         }
-        if a.clicked.is_some() || a.closed || a.should_close {
+        if a.clicked.is_some() || a.closed {
             self.confirm_hooks = None;
         }
     }
@@ -2906,10 +2902,6 @@ impl eframe::App for GamutApp {
                     self.kb_focus = true;
                     moved = matches!(p, Pad::Nav(_) | Pad::Confirm);
                     has_focus = true;
-                    // B also reaches handle_pad, which closes the simple dialogs.
-                    if key == Key::Escape && !menu_open {
-                        self.pad_buf.push(p);
-                    }
                 }
                 None => self.pad_buf.push(p),
             }
@@ -3121,7 +3113,7 @@ impl eframe::App for GamutApp {
             if quick {
                 actions.push(Action::Play(id));
                 self.selected = None;
-            } else if resp.should_close() {
+            } else if dialog::outside(&resp) || !resp.backdrop_response.clicked() && resp.should_close() {
                 self.selected = None;
             }
         }

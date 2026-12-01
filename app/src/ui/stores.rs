@@ -480,7 +480,7 @@ fn several_popup(ctx: &egui::Context, w: &mut Several, games: &[Game], stacked: 
     let groups: Vec<Vec<&Game>> = w.groups.iter().map(|ids| ids.iter().filter_map(find).collect::<Vec<_>>()).filter(|gs| gs.len() > 1).collect();
     let others = |gs: &[&Game], keep: &str| -> Vec<i64> { gs.iter().filter(|g| health::store(g) != keep).map(|g| g.id).collect() };
     let size = if groups.is_empty() { dialog::Size::Text(540.0) } else { REVIEW };
-    let resp = dialog::show(ctx, "several_stores", "Games on several stores", size, stacked, &mut open, |ui| {
+    dialog::show(ctx, "several_stores", "Games on several stores", size, stacked, &mut open, |ui| {
         if groups.is_empty() {
             dialog::body(ui, "several", false, false, |ui| ui.label("No game has visible copies on more than one store."));
             return;
@@ -546,7 +546,7 @@ fn several_popup(ctx: &egui::Context, w: &mut Several, games: &[Game], stacked: 
             });
         });
     });
-    (hide, !open || resp.should_close())
+    (hide, !open)
 }
 
 /// What a store's import would do. Returns whether to import, and whether to close.

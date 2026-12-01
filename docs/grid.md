@@ -40,7 +40,7 @@
   (quick filters and then the pages in big screen), LT/RT = page, R3 = big screen's filters, View/PS = big
   screen. L3 does nothing: it's easy to press while moving.
 - Dialogs with controller: `raw_input_hook` sends Tab/Shift+Tab for the D-pad (text fields keep arrows),
-  Enter for A, Escape for B (B also closes the simple confirm dialogs). A dialog opened from the controller
+  Enter for A, Escape for B (closes the dialog on top, or its open dropdown first). A dialog opened from the controller
   gets a Tab so its first widget is focused; ✕ buttons aren't focusable. One focus move per frame; extra
   input waits in `pad_later`.
 - Big screen (`toggle_big`, F11, top-bar button, View; `ui/big.rs`): full screen, zoom ×1.35, its own bar, a

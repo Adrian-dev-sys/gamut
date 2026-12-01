@@ -18,7 +18,7 @@ pub enum Size {
 }
 
 /// A centered popup. `add` draws an optional `bar`, then a `body` or `list`, then an optional `footer`.
-/// `stacked` dims what's behind it, for popups over another one. ✕ and Esc clear `open`.
+/// `stacked` dims what's behind it, for popups over another one. ✕, Esc and a click outside clear `open`.
 pub fn show<R>(ctx: &Context, id: &str, title: &str, size: Size, stacked: bool, open: &mut bool, add: impl FnOnce(&mut Ui) -> R) -> ModalResponse<R> {
     let screen = ctx.content_rect().size();
     let (w, h, fill) = match size {
@@ -28,7 +28,7 @@ pub fn show<R>(ctx: &Context, id: &str, title: &str, size: Size, stacked: bool, 
     };
     let width = w.min(screen.x - 80.0).floor();
     let dim = if stacked { theme::STACKED } else { Color32::TRANSPARENT };
-    theme::popup(ctx, Id::unique(id), frame(ctx, fill), dim, |ui| {
+    let r = theme::popup(ctx, Id::unique(id), frame(ctx, fill), dim, |ui| {
         ui.set_width(width);
         match h {
             Some(h) => {
@@ -43,7 +43,11 @@ pub fn show<R>(ctx: &Context, id: &str, title: &str, size: Size, stacked: bool, 
         let (rect, _) = ui.allocate_exact_size(vec2(width, HEADER), Sense::hover());
         header(ui, rect, title, "Close (Esc)", open);
         add(ui)
-    })
+    });
+    if outside(&r) {
+        *open = false;
+    }
+    r
 }
 
 /// The frame of every popup.
@@ -63,9 +67,34 @@ pub fn header(ui: &mut Ui, rect: Rect, title: &str, hint: &str, open: &mut bool)
     ui.painter().galley(pos2(rect.left() + PAD, rect.center().y - title.size().y / 2.0), title, TEXT());
     // Not a scope: that would move what's drawn next up to the ✕.
     let r = theme::x_button(&mut ui.new_child(UiBuilder::new().max_rect(x)), 28.0);
-    if r.on_hover_text(hint).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+    if r.on_hover_text(hint).clicked() || esc(ui) {
         *open = false;
     }
+}
+
+/// Esc was pressed, for this popup: it's on top, and no dropdown is open (that closes first).
+pub fn esc(ui: &Ui) -> bool {
+    let top = ui.memory(|m| m.top_modal_layer()) == Some(ui.layer_id());
+    top && !egui::Popup::is_any_open(ui.ctx()) && ui.input(|i| i.key_pressed(Key::Escape))
+}
+
+/// A click outside this popup, which closes it. Not one that closes a dropdown, brings Gamut to the
+/// front, or ends the double-click that opened the popup. Call it every frame.
+pub fn outside<R>(r: &ModalResponse<R>) -> bool {
+    let ctx = &r.response.ctx;
+    let (time, focused, pressed) = ctx.input(|i| (i.time, i.events.contains(&egui::Event::WindowFocused(true)), i.pointer.any_pressed()));
+    // When Gamut came to the front, and whether the last press did that.
+    let id = Id::unique("came_to_front");
+    let (mut at, mut front) = ctx.data_mut(|d| d.get_temp(id)).unwrap_or((f64::MIN, false));
+    if focused {
+        at = time;
+    }
+    if pressed {
+        front = time - at < 0.3;
+    }
+    ctx.data_mut(|d| d.insert_temp(id, (at, front)));
+    let click = &r.backdrop_response;
+    click.clicked() && !click.double_clicked() && !click.triple_clicked() && !r.any_popup_open && !front
 }
 
 fn spaced(ui: &mut Ui) {
@@ -206,17 +235,15 @@ pub enum Look {
 pub struct Answer {
     /// The button that was clicked.
     pub clicked: Option<usize>,
-    /// ✕ or Esc.
+    /// ✕, Esc or a click outside.
     pub closed: bool,
-    /// Also a click outside, for the popups that close on one.
-    pub should_close: bool,
 }
 
 /// A short question. `buttons`: text, look and hover text, in their order; `extra` goes under the text.
 #[allow(clippy::too_many_arguments)]
 pub fn ask(ctx: &Context, id: &str, title: &str, stacked: bool, text: &str, note: &str, extra: impl FnOnce(&mut Ui), buttons: &[(&str, Look, &str)]) -> Answer {
     let (mut open, mut clicked) = (true, None);
-    let r = show(ctx, id, title, Size::Text(540.0), stacked, &mut open, |ui| {
+    show(ctx, id, title, Size::Text(540.0), stacked, &mut open, |ui| {
         body(ui, id, false, true, |ui| {
             let line = (theme::body() * 1.45).round();
             ui.label(RichText::new(text).size(theme::body() + 1.0).line_height(Some(line + 1.0)).color(TEXT()));
@@ -239,8 +266,7 @@ pub fn ask(ctx: &Context, id: &str, title: &str, stacked: bool, text: &str, note
             }
         });
     });
-    // `should_close` uses up Esc, so only call it without one.
-    Answer { clicked, closed: !open, should_close: open && r.should_close() }
+    Answer { clicked, closed: !open }
 }
 
 /// Draws popups without a window, for tests.
@@ -258,6 +284,8 @@ pub mod testing {
         pub ctx: Context,
         pub screen: Vec2,
         time: f64,
+        /// Seconds between frames.
+        pub step: f64,
         pub shapes: Vec<egui::epaint::ClippedShape>,
     }
 
@@ -265,11 +293,11 @@ pub mod testing {
         pub fn new(screen: Vec2) -> Run {
             let ctx = Context::default();
             theme::apply(&ctx);
-            Run { ctx, screen, time: 0.0, shapes: Vec::new() }
+            Run { ctx, screen, time: 0.0, step: 0.2, shapes: Vec::new() }
         }
 
         pub fn frame(&mut self, events: Vec<Event>, draw: &mut dyn FnMut(&Context)) {
-            self.time += 0.2;
+            self.time += self.step;
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, self.screen)), time: Some(self.time), events, focused: true, ..Default::default() };
             let mut out = self.ctx.run_ui(input, |ui| draw(ui.ctx()));
             out.textures_delta.clear();
@@ -292,6 +320,10 @@ pub mod testing {
         pub fn click(&mut self, text: &str, draw: &mut dyn FnMut(&Context)) {
             let texts = self.texts();
             let pos = texts.iter().rev().find(|t| t.0 == text).unwrap_or_else(|| panic!("no {text} in {texts:?}")).1.center();
+            self.click_at(pos, draw);
+        }
+
+        pub fn click_at(&mut self, pos: egui::Pos2, draw: &mut dyn FnMut(&Context)) {
             self.frame(vec![Event::PointerMoved(pos)], draw);
             for pressed in [true, false] {
                 self.frame(vec![Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }], draw);
@@ -410,7 +442,7 @@ mod tests {
             let at = |t: &str| run.texts().iter().find(|x| x.0 == t).unwrap().1.left();
             assert!(at("First") < at("Second") && at("Second") < at("Third"));
             run.click(text, &mut draw);
-            assert_eq!((got.clicked, got.closed, got.should_close), (Some(i), false, false));
+            assert_eq!((got.clicked, got.closed), (Some(i), false));
         }
         let mut got = Answer::default();
         let mut run = Run::new(screen);
@@ -421,21 +453,6 @@ mod tests {
         assert_eq!(run.focused().as_deref(), Some("First"));
         run.key(Key::Enter, &mut draw);
         assert_eq!(got.clicked, Some(0));
-        // A click outside only sets `should_close`.
-        let mut run = Run::new(screen);
-        let mut outside = false;
-        let mut draw = |ctx: &Context| {
-            let a = ask(ctx, "ask", "Title", false, "Text?", "", |_| {}, &buttons);
-            assert!(a.clicked.is_none() && !a.closed);
-            outside |= a.should_close;
-        };
-        run.frames(&mut draw);
-        let pos = pos2(5.0, 5.0);
-        run.frame(vec![egui::Event::PointerMoved(pos)], &mut draw);
-        for pressed in [true, false] {
-            run.frame(vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }], &mut draw);
-        }
-        assert!(outside);
         let mut closed = false;
         let mut draw = |ctx: &Context| closed |= ask(ctx, "ask", "Title", false, "Text?", "", |_| {}, &buttons).closed;
         let mut run = Run::new(screen);
@@ -444,21 +461,117 @@ mod tests {
         assert!(closed);
     }
 
-    /// Edit game reads Esc after the picker over it, so the picker has to use it up.
+    const OUT: egui::Pos2 = pos2(5.0, 5.0);
+
+    /// Esc or a click outside closes one popup, the last one opened, in whichever order they're drawn.
     #[test]
-    fn esc_in_the_picker_stays_there() {
+    fn closes_only_the_top_popup() {
         let _colors = theme::COLORS.read();
-        for (_, _, mut draw) in crate::picker::samples() {
+        for (first, click) in [(true, true), (true, false), (false, true), (false, false)] {
+            let (mut under, mut over) = (true, false);
             let mut run = Run::new(vec2(1280.0, 720.0));
-            let mut under = false;
-            let mut both = |ctx: &Context| {
-                draw(ctx);
-                under |= ctx.input(|i| i.key_pressed(Key::Escape));
+            let frames = |run: &mut Run, under: &mut bool, over: &mut bool, close: bool| {
+                let mut draw = |ctx: &Context| {
+                    let mut draw_over = |ctx: &Context| {
+                        if *over {
+                            let a = ask(ctx, "over", "Over", true, "Text", "", |_| {}, &[("OK", Look::Plain, "")]);
+                            *over = !a.closed;
+                        }
+                    };
+                    if first {
+                        draw_over(ctx);
+                    }
+                    if *under {
+                        show(ctx, "under", "Under", Size::Full(vec2(700.0, 600.0)), false, under, |_| {});
+                    }
+                    if !first {
+                        draw_over(ctx);
+                    }
+                };
+                if close && click {
+                    run.click_at(OUT, &mut draw);
+                } else if close {
+                    run.key(Key::Escape, &mut draw);
+                }
+                run.frames(&mut draw);
             };
-            run.frames(&mut both);
-            run.key(Key::Escape, &mut both);
-            assert!(!under);
+            frames(&mut run, &mut under, &mut over, false);
+            over = true;
+            frames(&mut run, &mut under, &mut over, false);
+            frames(&mut run, &mut under, &mut over, true);
+            assert_eq!((under, over), (true, false), "{first} {click}");
+            frames(&mut run, &mut under, &mut over, true);
+            assert_eq!((under, over), (false, false), "{first} {click}");
         }
+    }
+
+    #[test]
+    fn a_dropdown_closes_first() {
+        let _colors = theme::COLORS.read();
+        [true, false].into_iter().for_each(dropdown_first);
+    }
+
+    fn dropdown_first(click: bool) {
+        let mut run = Run::new(vec2(1280.0, 720.0));
+        let mut open = true;
+        let mut draw = |ctx: &Context| {
+            show(ctx, "combo", "Combo", Size::Full(vec2(500.0, 400.0)), false, &mut open, |ui| {
+                body(ui, "combo", true, false, |ui| crate::editor::combo(ui, "c", "Pick", 200.0, |ui| _ = ui.button("Item")));
+            });
+            if !open {
+                ctx.data_mut(|d| d.insert_temp(Id::unique("closed"), true));
+            }
+        };
+        let closed = |run: &Run| run.ctx.data(|d| d.get_temp::<bool>(Id::unique("closed"))).is_some();
+        run.frames(&mut draw);
+        run.click("Pick", &mut draw);
+        run.frames(&mut draw);
+        assert!(run.texts().iter().any(|t| t.0 == "Item"));
+        for last in [false, true] {
+            if click {
+                run.click_at(OUT, &mut draw);
+            } else {
+                run.key(Key::Escape, &mut draw);
+            }
+            run.frames(&mut draw);
+            assert!(!run.texts().iter().any(|t| t.0 == "Item") && closed(&run) == last, "{click} {last}");
+        }
+    }
+
+    #[test]
+    fn some_clicks_outside_dont_close() {
+        let _colors = theme::COLORS.read();
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let mut open = true;
+        let mut draw = |ctx: &Context| {
+            show(ctx, "p", "P", Size::Full(vec2(500.0, 400.0)), false, &mut open, |_| {});
+            ctx.data_mut(|d| d.insert_temp(Id::unique("open"), open));
+        };
+        let is_open = |run: &Run| run.ctx.data(|d| d.get_temp::<bool>(Id::unique("open"))).unwrap();
+        let mut run = Run::new(vec2(1280.0, 720.0));
+        // The first click opens the popup.
+        run.step = 0.02;
+        run.frame(vec![egui::Event::PointerMoved(OUT), button(OUT, true), button(OUT, false)], &mut |_| {});
+        run.frames(&mut draw);
+        run.frame(vec![button(OUT, true)], &mut draw);
+        run.frame(vec![button(OUT, false)], &mut draw);
+        assert!(is_open(&run), "a double-click");
+        run.step = 0.2;
+        (0..3).for_each(|_| run.frames(&mut draw));
+        run.frame(vec![egui::Event::WindowFocused(true), button(OUT, true)], &mut draw);
+        run.frame(vec![button(OUT, false)], &mut draw);
+        assert!(is_open(&run), "back to Gamut");
+        (0..3).for_each(|_| run.frames(&mut draw));
+        // Like when selecting text.
+        let inside = pos2(640.0, 400.0);
+        run.frame(vec![egui::Event::PointerMoved(inside)], &mut draw);
+        run.frame(vec![button(inside, true)], &mut draw);
+        run.frame(vec![egui::Event::PointerMoved(OUT)], &mut draw);
+        run.frame(vec![button(OUT, false)], &mut draw);
+        assert!(is_open(&run), "a drag from inside");
+        (0..3).for_each(|_| run.frames(&mut draw));
+        run.click_at(OUT, &mut draw);
+        assert!(!is_open(&run));
     }
 
     /// Tab goes through a long list without losing sight of what's focused.
