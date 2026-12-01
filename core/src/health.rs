@@ -193,7 +193,7 @@ pub fn several_stores(games: &[Game]) -> Vec<Vec<i64>> {
 }
 
 /// Name for duplicate matching: letters and digits only, accents folded ("Pokémon" = "Pokemon").
-fn name_key(name: &str) -> String {
+pub(crate) fn name_key(name: &str) -> String {
     crate::scrape::normalize(name)
         .chars()
         .map(|c| match c {

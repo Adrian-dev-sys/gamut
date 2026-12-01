@@ -26,6 +26,7 @@ pub mod playnite;
 pub mod procs;
 pub mod reshade;
 pub mod retro;
+pub mod roms;
 pub mod scrape;
 pub mod screenshots;
 pub mod scripts;

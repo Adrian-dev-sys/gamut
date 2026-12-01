@@ -538,6 +538,48 @@ impl Library {
         Ok(games.len())
     }
 
+    /// Adds games that start in an emulator (name, platform, launch) in one transaction.
+    pub fn add_roms(&mut self, games: &[(String, String, crate::roms::Launch)]) -> Result<usize> {
+        let tx = self.conn.transaction()?;
+        for (name, platform, l) in games {
+            tx.execute(
+                "INSERT INTO games (source, source_id, name, installed, exe, args, work_dir, added, platform)
+                 VALUES ('custom', '', ?1, 1, ?2, ?3, ?4, ?5, ?6)",
+                params![name, l.exe, l.args, l.work_dir, crate::now(), platform],
+            )?;
+        }
+        tx.commit()?;
+        Ok(games.len())
+    }
+
+    /// Sets up an entry that has nothing to start.
+    pub fn set_launch(&self, id: i64, l: &crate::roms::Launch) -> Result<()> {
+        self.conn.execute(
+            "UPDATE games SET installed = 1, install_dir = NULL, install_size = NULL, exe = ?2, args = ?3, work_dir = ?4 WHERE id = ?1",
+            params![id, l.exe, l.args, l.work_dir],
+        )?;
+        Ok(())
+    }
+
+    /// Before removing a duplicate: `keep` gets its launch, playtime, favorite, sessions and collections.
+    pub fn move_launch(&mut self, keep: i64, gone: i64) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE games SET installed = o.installed, install_dir = NULL, install_size = o.install_size, exe = o.exe, args = o.args,
+             work_dir = o.work_dir, playtime_min = games.playtime_min + o.playtime_min, play_count = games.play_count + o.play_count,
+             last_played = MAX(games.last_played, o.last_played), favorite = MAX(games.favorite, o.favorite)
+             FROM games AS o WHERE games.id = ?1 AND o.id = ?2",
+            [keep, gone],
+        )?;
+        tx.execute("UPDATE sessions SET game_id = ?1 WHERE game_id = ?2", [keep, gone])?;
+        tx.execute("UPDATE OR IGNORE collection_games SET game_id = ?1 WHERE game_id = ?2", [keep, gone])?;
+        // So the copy can't add its playtime again.
+        tx.execute("UPDATE games SET playtime_min = 0, play_count = 0 WHERE id = ?1", [gone])?;
+        tx.execute("DELETE FROM collection_games WHERE game_id = ?1", [gone])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Adds comma-separated tags to games (kept: existing tags, case-insensitive duplicates). Returns how many changed.
     pub fn add_tags(&mut self, add: &[(i64, String)]) -> Result<usize> {
         let tx = self.conn.transaction()?;

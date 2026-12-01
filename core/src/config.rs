@@ -67,8 +67,10 @@ pub struct Config {
     pub ea_play: bool,
     /// Folder scanners don't run when Gamut starts.
     pub no_auto_scan: bool,
-    /// Folder scanners (arrays of tables come last in TOML).
+    /// Folder scanners (tables come last in TOML).
     pub scanners: Vec<crate::scanner::Scanner>,
+    /// Emulator scanner.
+    pub roms: crate::roms::RomScan,
 }
 
 /// Window placement in logical points; size/position are the un-maximized ones.
@@ -174,6 +176,14 @@ mod tests {
         ];
         c.save(&path).unwrap();
         assert_eq!(Config::load(&path).scanners, c.scanners);
+        // The same with emulators, also after the window's own save; older files have none.
+        assert_eq!(Config::load(&path).roms, Default::default());
+        let emulator = crate::roms::Emulator { kind: "dolphin".into(), on: true, args: "--exec=\"{rom}\"".into(), ..Default::default() };
+        c.roms = crate::roms::RomScan { dir: r"D:\Emu".into(), reviewed: true, auto: true, ignored: vec!["a".into()], emulators: vec![emulator] };
+        c.save(&path).unwrap();
+        Config::default().save_ui_prefs(&path).unwrap();
+        let back = Config::load(&path);
+        assert_eq!((back.roms, back.scanners), (c.roms, c.scanners));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
