@@ -107,32 +107,20 @@ fn label(b: &Backup) -> String {
 impl GamutApp {
     pub(super) fn restore_window(&mut self, ctx: &egui::Context) {
         let Some(path) = self.confirm_restore.clone() else { return };
-        let (mut close, mut open) = (false, true);
-        theme::dialog(ctx, "Restore backup", false, |ui| {
-            ui.set_max_width(480.0);
-            dialog_header(ui, "Restore backup", &mut open);
-            let when = label(&Backup { path: path.clone(), time: std::time::SystemTime::now(), size: 0 });
-            ui.label(format!("Restore the backup from {when}?"));
-            ui.label(theme::hint(
-                "Gamut restarts and its library, settings and local achievements become the backup's. \
-                 Games added or changed since then are lost; the current files are kept as *.pre-restore-<time>. \
-                 Art that's missing is put back.",
-            ));
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(RichText::new("Restore and restart").color(Color32::WHITE)).fill(ACCENT())).clicked() {
-                    match backup::stage(&self.paths, &path) {
-                        Ok(()) => self.restart(ctx),
-                        Err(e) => self.toasts.error(format!("Can't restore: {e:#}")),
-                    }
-                    close = true;
-                }
-                if ui.button("Cancel").clicked() {
-                    close = true;
-                }
-            });
-        });
-        if close || !open {
+        let when = label(&Backup { path: path.clone(), time: std::time::SystemTime::now(), size: 0 });
+        let text = format!("Restore the backup from {when}?");
+        let note = "Gamut restarts and its library, settings and local achievements become the backup's. \
+                    Games added or changed since then are lost; the current files are kept as *.pre-restore-<time>. \
+                    Art that's missing is put back.";
+        let buttons = [("Restore and restart", Look::Main, ""), ("Cancel", Look::Plain, "")];
+        let a = dialog::ask(ctx, "Restore backup", "Restore backup", self.settings.is_some(), &text, note, |_| {}, &buttons);
+        if a.clicked == Some(0) {
+            match backup::stage(&self.paths, &path) {
+                Ok(()) => self.restart(ctx),
+                Err(e) => self.toasts.error(format!("Can't restore: {e:#}")),
+            }
+        }
+        if a.clicked.is_some() || a.closed {
             self.confirm_restore = None;
         }
     }

@@ -1,6 +1,7 @@
 //! Library health dialog: broken games and likely duplicates, checked off-thread.
-use crate::theme::{self, ACCENT, TEXT_DIM};
-use crate::ui::dialog_header;
+use crate::dialog;
+use crate::editor::gap;
+use crate::theme::{self, ACCENT, TEXT, TEXT_DIM};
 use crate::util;
 use crossbeam_channel::Receiver;
 use egui::{RichText, Ui};
@@ -56,16 +57,12 @@ impl HealthDialog {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         let (mut out, mut open) = (None, true);
-        let screen = ctx.content_rect();
-        let size = egui::vec2(820.0_f32.min(screen.width() - 80.0), 700.0_f32.min(screen.height() - 100.0));
-        let resp = theme::dialog(ctx, "library_health", false, |ui| {
-            ui.set_min_size(size);
-            ui.set_max_size(size);
-            dialog_header(ui, "Library health", &mut open);
+        let size = dialog::Size::Full(egui::vec2(860.0, 760.0));
+        let resp = dialog::show(ctx, "library_health", "Library health", size, false, &mut open, |ui| {
             let issues = self.issues.clone();
             let (dups, rest): (Vec<&Issue>, Vec<&Issue>) = issues.iter().partition(|i| i.problem == Problem::Duplicate);
             let (absent, broken): (Vec<&Issue>, Vec<&Issue>) = rest.into_iter().partition(|i| i.problem == Problem::NotInstalled);
-            ui.horizontal(|ui| {
+            dialog::bar(ui, |ui| theme::toolbar(ui, |ui| {
                 ui.label(if self.rx.is_some() {
                     "Checking…".to_string()
                 } else if self.issues.is_empty() {
@@ -76,121 +73,117 @@ impl HealthDialog {
                 if ui.add_enabled(self.rx.is_none(), egui::Button::new("Check again")).clicked() {
                     self.run(games);
                 }
-            });
-            ui.collapsing("Settings", |ui| {
-                ui.label("Don't check these platforms").on_hover_text("Games you play on the console itself, for example.");
-                let before = self.settings.skip_platforms.clone();
-                crate::editor::chips(ui, "health_skip", &mut self.settings.skip_platforms, &mut self.skip_input, platforms, "add a platform", false);
-                if self.settings.skip_platforms != before {
-                    out = Some(HealthOut::Save);
-                }
-                let n = self.settings.ignored.len();
-                if n > 0 && ui.button(format!("Show {n} ignored again")).clicked() {
-                    self.settings.ignored.clear();
-                    out = Some(HealthOut::Save);
-                }
-            });
-            ui.add_space(6.0);
+            }));
             let mut ignore: Vec<String> = Vec::new();
-            egui::ScrollArea::vertical().max_height(ui.available_height()).auto_shrink([false, false]).show(ui, |ui| {
+            dialog::body(ui, "health", true, false, |ui| {
+                theme::card(ui, "Settings", |ui| {
+                    ui.label(theme::note("Don't check these platforms (games you play on the console itself, for example):"));
+                    let before = self.settings.skip_platforms.clone();
+                    crate::editor::chips(ui, "health_skip", &mut self.settings.skip_platforms, &mut self.skip_input, platforms, "add a platform", true);
+                    if self.settings.skip_platforms != before {
+                        out = Some(HealthOut::Save);
+                    }
+                    let n = self.settings.ignored.len();
+                    if n > 0 && ui.button(format!("Show {n} ignored again")).clicked() {
+                        self.settings.ignored.clear();
+                        out = Some(HealthOut::Save);
+                    }
+                });
+                gap(ui);
                 let find = |id: i64| games.iter().find(|g| g.id == id);
                 let mut single = |ui: &mut Ui, list: &[&Issue]| {
                     for issue in list {
                         let Some(g) = issue.ids.first().and_then(|&id| find(id)) else { continue };
-                        card(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                title(ui, g);
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    // A disconnected drive fixes itself; nothing to dismiss.
-                                    if !matches!(issue.problem, Problem::DriveMissing(_))
-                                        && ui.button("Ignore").on_hover_text("It's fine, don't report it again").clicked()
-                                    {
-                                        ignore.push(issue.key.clone());
-                                    }
-                                    if ui.button("Remove…").clicked() {
-                                        out = Some(HealthOut::Remove(g.id));
-                                    }
-                                    if ui.button("Edit…").clicked() {
-                                        out = Some(HealthOut::Edit(g.id));
-                                    }
-                                });
+                        dialog::item(ui, |ui| {
+                            dialog::line(ui, |ui| title(ui, g), |ui| {
+                                // A disconnected drive fixes itself; nothing to dismiss.
+                                if !matches!(issue.problem, Problem::DriveMissing(_))
+                                    && ui.button("Ignore").on_hover_text("It's fine, don't report it again").clicked()
+                                {
+                                    ignore.push(issue.key.clone());
+                                }
+                                if ui.button("Remove…").clicked() {
+                                    out = Some(HealthOut::Remove(g.id));
+                                }
+                                if ui.button("Edit…").clicked() {
+                                    out = Some(HealthOut::Edit(g.id));
+                                }
                             });
-                            ui.label(theme::hint(&issue.problem.describe()));
+                            ui.label(theme::note(&issue.problem.describe()));
                         });
                     }
                 };
                 if !broken.is_empty() {
-                    theme::section(ui, &format!("CAN'T START ({})", broken.len()));
-                    ui.label(theme::hint("Nothing to launch, or the files moved. Edit to point at the new location, or Remove if it's gone for good."));
-                    single(ui, &broken);
-                    ui.add_space(8.0);
+                    theme::card(ui, &format!("Can't start ({})", broken.len()), |ui| {
+                        ui.label(theme::note("Nothing to launch, or the files moved. Edit to point at the new location, or Remove if it's gone for good."));
+                        single(ui, &broken);
+                    });
+                    gap(ui);
                 }
                 if !absent.is_empty() {
-                    egui::CollapsingHeader::new(theme::caption(&format!("NOT INSTALLED ({})", absent.len()))).id_salt("health_absent").show(ui, |ui| {
-                        ui.label(theme::hint(
+                    theme::card(ui, &format!("Not installed ({})", absent.len()), |ui| {
+                        ui.label(theme::note(
                             "Imported as not installed, with nothing to start. Edit to add the exe if you have it, Remove it, or Ignore it to keep it as a wishlist/owned entry.",
                         ));
-                        single(ui, &absent);
+                        egui::CollapsingHeader::new("Show them").id_salt("health_absent").show(ui, |ui| single(ui, &absent));
                     });
-                    ui.add_space(8.0);
+                    gap(ui);
                 }
                 if !dups.is_empty() {
-                    theme::section(ui, &format!("POSSIBLE DUPLICATES ({})", dups.len()));
-                    ui.label(theme::hint(
-                        "The same game was added more than once for one platform. Pick the copy to keep (the one marked \"suggested\" \
-                         it can start and has the most playtime and details). \"Not a duplicate\" hides the group.",
-                    ));
-                    for issue in &dups {
-                        let gs: Vec<&Game> = issue.ids.iter().filter_map(|&id| find(id)).collect();
-                        if gs.len() < 2 {
-                            continue;
-                        }
-                        let best = gs.iter().max_by_key(|g| keep_score(g)).map(|g| g.id);
-                        let mut cancel = false;
-                        card(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                title(ui, gs[0]);
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    theme::card(ui, &format!("Possible duplicates ({})", dups.len()), |ui| {
+                        ui.label(theme::note(
+                            "The same game was added more than once for one platform. Pick the copy to keep (the one marked \"suggested\" \
+                             can start and has the most playtime and details). \"Not a duplicate\" hides the group.",
+                        ));
+                        for issue in &dups {
+                            let gs: Vec<&Game> = issue.ids.iter().filter_map(|&id| find(id)).collect();
+                            if gs.len() < 2 {
+                                continue;
+                            }
+                            let best = gs.iter().max_by_key(|g| keep_score(g)).map(|g| g.id);
+                            let mut cancel = false;
+                            dialog::item(ui, |ui| {
+                                dialog::line(ui, |ui| title(ui, gs[0]), |ui| {
                                     if ui.button("Not a duplicate").on_hover_text("Keep all copies and don't report them again").clicked() {
                                         ignore.push(issue.key.clone());
                                     }
                                 });
+                                for g in &gs {
+                                    ui.separator();
+                                    copy_row(ui, g, best == Some(g.id), &mut out, &issue.key, &mut self.keep);
+                                }
+                                if let Some((_, keep, mv)) = self.keep.as_mut().filter(|(k, ..)| *k == issue.key) {
+                                    let others: Vec<&Game> = gs.iter().copied().filter(|g| g.id != *keep).collect();
+                                    let gone = |g: &&&Game| g.source != Source::Steam;
+                                    let mins: i64 = others.iter().filter(gone).map(|g| g.playtime_min).sum();
+                                    ui.separator();
+                                    ui.label(format!(
+                                        "Remove the other {} cop{} from the library? Their files aren't touched.",
+                                        others.len(),
+                                        if others.len() == 1 { "y" } else { "ies" }
+                                    ));
+                                    if others.iter().any(|g| g.source == Source::Steam) {
+                                        ui.label(theme::note("The Steam copy is hidden instead: Steam would add it back."));
+                                    }
+                                    if mins > 0 {
+                                        ui.checkbox(mv, format!("Add their playtime ({}) to the kept copy", util::playtime(mins)));
+                                    }
+                                    ui.horizontal(|ui| {
+                                        let remove = egui::Button::new(RichText::new("Remove the others").strong().color(egui::Color32::WHITE)).fill(theme::DANGER());
+                                        if ui.add(remove).clicked() {
+                                            out = Some(HealthOut::KeepOnly { keep: *keep, remove: others.iter().map(|g| g.id).collect(), move_playtime: *mv && mins > 0 });
+                                        }
+                                        if ui.button("Cancel").clicked() {
+                                            cancel = true;
+                                        }
+                                    });
+                                }
                             });
-                            for g in &gs {
-                                ui.separator();
-                                copy_row(ui, g, best == Some(g.id), &mut out, &issue.key, &mut self.keep);
-                            }
-                            if let Some((_, keep, mv)) = self.keep.as_mut().filter(|(k, ..)| *k == issue.key) {
-                                let others: Vec<&Game> = gs.iter().copied().filter(|g| g.id != *keep).collect();
-                                let gone = |g: &&&Game| g.source != Source::Steam;
-                                let mins: i64 = others.iter().filter(gone).map(|g| g.playtime_min).sum();
-                                ui.separator();
-                                ui.label(format!(
-                                    "Remove the other {} cop{} from the library? Their files aren't touched.",
-                                    others.len(),
-                                    if others.len() == 1 { "y" } else { "ies" }
-                                ));
-                                if others.iter().any(|g| g.source == Source::Steam) {
-                                    ui.label(theme::hint("The Steam copy is hidden instead: Steam would add it back."));
-                                }
-                                if mins > 0 {
-                                    ui.checkbox(mv, format!("Add their playtime ({}) to the kept copy", util::playtime(mins)));
-                                }
-                                ui.horizontal(|ui| {
-                                    if ui.button(RichText::new("Remove the others").color(ACCENT())).clicked() {
-                                        out = Some(HealthOut::KeepOnly { keep: *keep, remove: others.iter().map(|g| g.id).collect(), move_playtime: *mv && mins > 0 });
-                                    }
-                                    if ui.button("Cancel").clicked() {
-                                        cancel = true;
-                                    }
-                                });
-                            }
                             if cancel {
                                 self.keep = None;
                             }
-                        });
-                    }
-                    ui.add_space(8.0);
+                        }
+                    });
                 }
             });
             if !ignore.is_empty() {
@@ -209,36 +202,24 @@ impl HealthDialog {
     }
 }
 
-pub fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        add(ui);
-    });
-    ui.add_space(4.0);
-}
-
 fn title(ui: &mut Ui, g: &Game) {
-    ui.label(RichText::new(&g.name).strong().size(15.0));
+    ui.label(RichText::new(&g.name).font(theme::bold(theme::body() + 1.0)).color(TEXT()));
     ui.label(RichText::new(health::platform(g)).color(TEXT_DIM()));
 }
 
 /// One copy of a duplicate: how it starts on the first line, where it came from and what it has below.
 fn copy_row(ui: &mut Ui, g: &Game, suggested: bool, out: &mut Option<HealthOut>, key: &str, keep: &mut Option<(String, i64, bool)>) {
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            let head = if suggested { format!("{}  (suggested)", launcher(g)) } else { launcher(g) };
-            ui.label(if suggested { RichText::new(head).color(ACCENT()) } else { RichText::new(head) });
-            ui.label(theme::hint(&details(g)));
-        });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("Keep only this").clicked() {
-                *keep = Some((key.to_string(), g.id, true));
-            }
-            if ui.button("Edit…").clicked() {
-                *out = Some(HealthOut::Edit(g.id));
-            }
-        });
+    let head = if suggested { format!("{}  (suggested)", launcher(g)) } else { launcher(g) };
+    let head = if suggested { RichText::new(head).color(ACCENT()) } else { RichText::new(head) };
+    dialog::line(ui, |ui| _ = ui.label(head), |ui| {
+        if ui.button("Keep only this").clicked() {
+            *keep = Some((key.to_string(), g.id, true));
+        }
+        if ui.button("Edit…").clicked() {
+            *out = Some(HealthOut::Edit(g.id));
+        }
     });
+    ui.label(theme::note(&details(g)));
 }
 
 /// "Steam", "Azahar · Fire Emblem Awakening.3ds", "…\Game\game.exe", "No launcher (GOG)".
@@ -283,4 +264,72 @@ fn keep_score(g: &Game) -> (bool, i64, bool, bool, i64) {
 fn short(p: &str) -> String {
     let parts: Vec<&str> = p.split(['\\', '/']).filter(|s| !s.is_empty()).collect();
     if parts.len() <= 2 { p.to_string() } else { format!("…\\{}", parts[parts.len() - 2..].join("\\")) }
+}
+
+#[cfg(test)]
+fn sample() -> (HealthDialog, Vec<Game>) {
+    let games: Vec<Game> = (1..=12)
+        .map(|id| {
+            let mut g = Game::new_custom(if id % 2 == 0 { crate::dialog::testing::LONG.into() } else { format!("Game {id}") }, Some("D:\\Some folder\\A game's own folder\\Game.exe".into()));
+            (g.id, g.playtime_min) = (id, id * 100);
+            g
+        })
+        .collect();
+    let issue = |ids: Vec<i64>, problem: Problem| Issue { key: format!("{ids:?}"), ids, problem };
+    let issues = vec![
+        issue(vec![1], Problem::ExeMissing("D:\\Games\\A long folder name\\Another long folder name\\Yet another one\\Game.exe".into())),
+        issue(vec![2], Problem::DriveMissing("E:".into())),
+        issue(vec![3], Problem::NotInstalled),
+        issue(vec![4, 5, 6], Problem::Duplicate),
+        issue(vec![7, 8], Problem::Duplicate),
+    ];
+    let settings = health::Settings { ignored: vec!["x".into()], skip_platforms: vec!["Nintendo Switch".into()], ..Default::default() };
+    let keep = Some(("[4, 5, 6]".to_string(), 4, true));
+    (HealthDialog { settings, issues, rx: None, stale: false, skip_input: String::new(), keep }, games)
+}
+
+#[cfg(test)]
+pub fn samples() -> crate::dialog::testing::Samples {
+    let (mut d, games) = sample();
+    vec![("health", "library_health".into(), Box::new(move |ctx| _ = d.show(ctx, &games, &[])))]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dialog::testing::Run;
+
+    /// What clicking `text` returns, and the popup after it.
+    fn after(text: &str) -> (HealthOut, HealthDialog) {
+        let _colors = theme::COLORS.read();
+        let (mut d, games) = sample();
+        let mut out = Vec::new();
+        let mut run = Run::new(egui::vec2(1280.0, 900.0));
+        let duplicate = ["Remove the", "Not a", "Keep"].iter().any(|t| text.starts_with(t));
+        d.issues = if duplicate { vec![d.issues.remove(3)] } else { vec![d.issues.remove(0)] };
+        let mut draw = |ctx: &egui::Context| out.extend(d.show(ctx, &games, &[]));
+        run.frames(&mut draw);
+        if duplicate {
+            let at = egui::pos2(640.0, 450.0);
+            (0..5).for_each(|_| run.scroll(at, -200.0, &mut draw));
+            run.frames(&mut draw);
+        }
+        run.click(text, &mut draw);
+        assert!(out.len() <= 1);
+        (out.pop().unwrap_or(HealthOut::Close), d)
+    }
+
+    #[test]
+    fn buttons_ask_for_the_right_thing() {
+        assert!(matches!(after("Edit…").0, HealthOut::Edit(1)));
+        assert!(matches!(after("Remove…").0, HealthOut::Remove(1)));
+        let (out, d) = after("Ignore");
+        assert!(matches!(out, HealthOut::Save) && d.issues.is_empty() && d.settings.ignored.len() == 2);
+        assert!(matches!(after("Show 1 ignored again"), (HealthOut::Save, d) if d.settings.ignored.is_empty()));
+        assert!(matches!(after("Not a duplicate").0, HealthOut::Save));
+        let (out, d) = after("Remove the others");
+        assert!(matches!(out, HealthOut::KeepOnly { keep: 4, remove, move_playtime: true } if remove == [5, 6]));
+        assert!(d.keep.is_none());
+        assert!(matches!(after("Keep only this").1.keep, Some((_, 6, true))));
+    }
 }

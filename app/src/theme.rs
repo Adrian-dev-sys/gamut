@@ -431,13 +431,6 @@ pub fn note(t: &str) -> RichText {
     RichText::new(t).size(size).line_height(Some((size * 1.45).round())).color(TEXT_DIM())
 }
 
-/// Caption with consistent spacing around it.
-pub fn section(ui: &mut egui::Ui, title: &str) {
-    ui.add_space(6.0);
-    ui.label(caption(title));
-    ui.add_space(2.0);
-}
-
 /// Horizontal two-color gradient fill.
 pub fn hgradient(p: &egui::Painter, r: egui::Rect, left: Color32, right: Color32) {
     p.add(hmesh(r, left, right));
@@ -475,20 +468,8 @@ pub fn logo(ui: &mut egui::Ui) {
     ui.label(job);
 }
 
-/// Centered dialog; every popup uses this so they look and behave alike. The dim layer itself is
+/// Modal that fades and slides in when it opens; the frame is drawn inside so it fades too. The dim layer itself is
 /// [`paint_backdrop`], drawn outside the popup so it survives egui's invisible first (sizing) frame.
-pub fn dialog<R>(ctx: &Context, id: &str, stacked: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::ModalResponse<R> {
-    let frame = egui::Frame::new()
-        .fill(PANEL())
-        .stroke(Stroke::new(1.0, BORDER()))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::same(18))
-        .shadow(ctx.global_style().visuals.window_shadow);
-    let dim = if stacked { STACKED } else { Color32::TRANSPARENT };
-    popup(ctx, egui::Id::unique(id), frame, dim, add)
-}
-
-/// Modal that fades and slides in when it opens; the frame is drawn inside so it fades too.
 pub fn popup<R>(ctx: &Context, id: egui::Id, frame: egui::Frame, dim: Color32, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::ModalResponse<R> {
     let t = appear(ctx, id, 0.16);
     let area = no_fade(id).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 16.0 * (1.0 - t)));

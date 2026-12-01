@@ -1320,7 +1320,7 @@ fn short(ui: &mut Ui, v: &mut String, hint: &str) {
     field(ui, v, scaled(76.0), hint);
 }
 
-pub(crate) fn combo(ui: &mut Ui, id: &str, shown: &str, w: f32, add: impl FnOnce(&mut Ui)) {
+pub(crate) fn combo(ui: &mut Ui, id: &str, shown: impl Into<egui::WidgetText>, w: f32, add: impl FnOnce(&mut Ui)) {
     let list = |ui: &mut Ui| {
         // Accent on accent is hard to read.
         ui.visuals_mut().selection.stroke.color = TEXT();
@@ -1328,6 +1328,14 @@ pub(crate) fn combo(ui: &mut Ui, id: &str, shown: &str, w: f32, add: impl FnOnce
     };
     let r = field_ui(ui, |ui| egui::ComboBox::from_id_salt(id).selected_text(shown).width(w).truncate().show_ui(ui, list));
     r.response.on_hover_cursor(egui::CursorIcon::PointingHand);
+}
+
+/// A `combo`'s text, cut so it stays `w` wide (it grows for longer text).
+pub(crate) fn combo_text(ui: &Ui, text: &str, w: f32) -> std::sync::Arc<egui::Galley> {
+    let s = ui.spacing();
+    let mut job = egui::text::LayoutJob::simple_singleline(text.into(), egui::TextStyle::Button.resolve(ui.style()), egui::Color32::PLACEHOLDER);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(w - 2.0 * s.button_padding.x - s.icon_width - s.item_spacing.x - 2.0);
+    ui.painter().layout_job(job)
 }
 
 /// Text field with a dropdown of known values that match what's typed.
@@ -1380,7 +1388,7 @@ fn completion(ui: &mut Ui, v: &mut String, known: &[(String, usize)]) {
 }
 
 /// One removable chip; long text is cut with "…" (full text on hover). True when ✕ was clicked.
-fn chip(ui: &mut Ui, text: &str, id: egui::Id, on_card: bool) -> bool {
+pub(crate) fn chip(ui: &mut Ui, text: &str, id: egui::Id, on_card: bool) -> bool {
     let mut job = egui::text::LayoutJob::simple_singleline(text.into(), egui::FontId::proportional(13.0), TEXT());
     job.wrap = egui::text::TextWrapping::truncate_at_width(220.0);
     let galley = ui.painter().layout_job(job);

@@ -33,25 +33,11 @@ impl GamutApp {
         let Some((id, u, mut remove)) = self.confirm_uninstall.clone() else { return };
         let Uninstaller::App { name: app, command } = &u else { return };
         let name = self.game(id).map(|g| g.name.clone()).unwrap_or_default();
-        let (mut close, mut open, mut go) = (false, true, false);
-        theme::dialog(ctx, "Uninstall game", false, |ui| {
-            ui.set_max_width(520.0);
-            dialog_header(ui, "Uninstall game", &mut open);
-            ui.label(format!("Uninstall \"{name}\"? This runs \"{app}\"'s uninstaller from Windows' installed apps:"));
-            ui.label(theme::hint(command));
-            ui.checkbox(&mut remove, "Also remove it from the library");
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(RichText::new("Uninstall").color(Color32::WHITE)).fill(theme::DANGER())).clicked() {
-                    go = true;
-                }
-                if ui.button("Cancel").clicked() {
-                    close = true;
-                }
-            });
-        });
-        if go {
-            close = true;
+        let text = format!("Uninstall \"{name}\"?");
+        let note = format!("This runs \"{app}\"'s uninstaller from Windows' installed apps:\n{command}");
+        let extra = |ui: &mut Ui| _ = ui.checkbox(&mut remove, "Also remove it from the library");
+        let a = dialog::ask(ctx, "Uninstall game", "Uninstall game", false, &text, &note, extra, &[("Uninstall", Look::Danger, ""), ("Cancel", Look::Plain, "")]);
+        if a.clicked == Some(0) {
             match uninstall::run(&u) {
                 Ok(()) => {
                     self.toasts.info(format!("Started {app}'s uninstaller."));
@@ -64,7 +50,7 @@ impl GamutApp {
                 Err(e) => self.toasts.error(format!("Couldn't start the uninstaller: {e:#}")),
             }
         }
-        match close || !open {
+        match a.clicked.is_some() || a.closed {
             true => self.confirm_uninstall = None,
             false => self.confirm_uninstall = Some((id, u, remove)),
         }

@@ -1,8 +1,9 @@
 //! Folder scanners: manage saved scanners, run one off-thread, then review what it found before adding.
-use crate::theme::{self, ACCENT, TEXT_DIM};
-use crate::ui::dialog_header;
+use crate::dialog;
+use crate::editor::{self, field_ui, gap, row, scaled};
+use crate::theme::{self, TEXT_DIM};
 use crossbeam_channel::Receiver;
-use egui::{vec2, Color32, RichText, Ui};
+use egui::{vec2, RichText, Ui};
 use gamut_core::scanner::{self, Candidate, Scanner};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -80,14 +81,10 @@ impl ScanDialog {
         }
         let mut out = ScanOut::Open;
         let mut open = true;
-        let screen = ctx.content_rect();
-        let size = vec2(860.0_f32.min(screen.width() - 80.0), 620.0_f32.min(screen.height() - 100.0));
-        theme::dialog(ctx, "Scanners", false, |ui| {
-            ui.set_min_size(size);
-            ui.set_max_size(size);
+        let title = if self.review.is_some() { "Review found games" } else { "Scan folders for games" };
+        dialog::show(ctx, "Scanners", title, dialog::Size::Full(vec2(940.0, 800.0)), false, &mut open, |ui| {
             match self.review.as_mut() {
                 Some(r) => {
-                    dialog_header(ui, "Review found games", &mut open);
                     match review(ui, r) {
                         Some(true) => {
                             let picked = r.rows.iter().filter(|w| w.on && !w.c.existing && !w.name.trim().is_empty()).map(|w| (w.name.trim().to_string(), w.c.exes[w.exe].clone(), w.c.tags.clone())).collect();
@@ -109,7 +106,6 @@ impl ScanDialog {
                     }
                 }
                 None => {
-                    dialog_header(ui, "Scan folders for games", &mut open);
                     match self.editor(ui, known, platforms, tags) {
                         Some(o) => out = o,
                         None => {}
@@ -138,112 +134,32 @@ impl ScanDialog {
     /// Scanner list + the selected one's settings; returns Close or ApplyTags when clicked.
     fn editor(&mut self, ui: &mut Ui, known: impl FnOnce() -> HashSet<String>, platforms: &[(String, usize)], tags: &[(String, usize)]) -> Option<ScanOut> {
         let mut res = None;
-        let body_h = ui.available_height() - 52.0;
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width(190.0);
-                ui.set_min_height(body_h);
-                for (i, s) in self.scanners.iter().enumerate() {
-                    let label = if s.name.trim().is_empty() { "(unnamed)" } else { s.name.as_str() };
-                    if ui.selectable_label(self.sel == i, label).clicked() {
-                        self.sel = i;
-                        self.error = None;
-                    }
-                }
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui.button("+ New").clicked() {
-                        self.scanners.push(Scanner { name: format!("Scanner {}", self.scanners.len() + 1), ..Default::default() });
-                        self.sel = self.scanners.len() - 1;
-                    }
-                    if self.scanners.len() > 1 && ui.button("Delete").clicked() {
-                        self.scanners.remove(self.sel);
-                        self.sel = self.sel.min(self.scanners.len() - 1);
-                    }
+        if let Some(e) = &self.error {
+            dialog::bar(ui, |ui| ui.colored_label(theme::DANGER(), e));
+        }
+        dialog::body(ui, "scanner", true, true, |ui| {
+            ui.horizontal_top(|ui| {
+                let gap = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, 14.0);
+                let (all, side) = (ui.available_width(), scaled(200.0));
+                ui.vertical(|ui| {
+                    ui.set_width(side);
+                    ui.spacing_mut().item_spacing.x = gap;
+                    theme::card(ui, "Scanners", |ui| self.list(ui));
                 });
-            });
-            ui.separator();
-            ui.vertical(|ui| {
-                let s = &mut self.scanners[self.sel];
-                let w = 420.0;
-                egui::Grid::new("scanner_fields").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
-                    ui.label("Name");
-                    ui.add(egui::TextEdit::singleline(&mut s.name).desired_width(w));
-                    ui.end_row();
-                    ui.label("Folder");
-                    ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut s.dir).hint_text("D:\\Games").desired_width(w - 90.0));
-                        if ui.button("Browse…").clicked() {
-                            if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                                s.dir = p.display().to_string();
-                            }
-                        }
-                    });
-                    ui.end_row();
-                    ui.label("File types");
-                    ui.add(egui::TextEdit::singleline(&mut s.extensions).hint_text("exe").desired_width(160.0));
-                    ui.end_row();
-                    ui.label("Platform");
-                    platform_pick(ui, &mut s.platform, platforms, w);
-                    ui.end_row();
-                    ui.label("Tags");
-                    ui.vertical(|ui| {
-                        ui.set_max_width(w);
-                        let mut list: Vec<String> = s.tags.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
-                        crate::editor::chips(ui, "scan_tags", &mut list, &mut self.tag_input, tags, "Add tag…", false);
-                        s.tags = list.join(", ");
-                    });
-                    ui.end_row();
-                    ui.label("Tag rules").on_hover_text("Extra tags for games whose folder name contains a word.");
-                    ui.add(
-                        egui::TextEdit::multiline(&mut s.tag_rules)
-                            .hint_text("one per line: word in the folder name = tags\nrecomp = Recompilation\npc port = PC Port")
-                            .desired_rows(3)
-                            .desired_width(w),
-                    );
-                    ui.end_row();
-                    ui.label("Exclude");
-                    ui.add(
-                        egui::TextEdit::multiline(&mut s.exclude)
-                            .hint_text("one per line: a folder or file name, or a path\n*Demo*\nTools\\Mods")
-                            .desired_rows(4)
-                            .desired_width(w),
-                    );
-                    ui.end_row();
-                    ui.label("");
-                    let mut auto = !s.manual;
-                    if ui
-                        .checkbox(&mut auto, "Scan when Gamut starts")
-                        .on_hover_text("New games are added on their own, with the main file Gamut guesses. Games you left unticked here stay out.")
-                        .changed()
-                    {
-                        s.manual = !auto;
-                    }
-                    ui.end_row();
+                ui.vertical(|ui| {
+                    ui.set_width(all - side - 14.0);
+                    ui.spacing_mut().item_spacing.x = gap;
+                    self.fields(ui, platforms, tags);
                 });
-                ui.label(theme::hint(
-                    "Each folder inside counts as one game, however deep its files are; its main file is guessed \
-                     (installers, redistributables and crash reporters are skipped). You review everything before it's added.",
-                ));
-                let nested = scanner::nested_dirs(&self.scanners[self.sel].dir.clone(), &self.scanners);
-                if !nested.is_empty() {
-                    let names: Vec<&str> = self.scanners.iter().filter(|o| nested.contains(&scanner::key(std::path::Path::new(o.dir.trim())).trim_end_matches('\\').to_string())).map(|o| o.name.as_str()).collect();
-                    ui.label(theme::hint(&format!("Skips folders with their own scanner: {}.", names.join(", "))));
-                }
-                if let Some(e) = &self.error {
-                    ui.colored_label(theme::DANGER(), e);
-                }
             });
         });
-        ui.separator();
-        ui.horizontal(|ui| {
+        dialog::footer(ui, "", |ui| {
             let busy = self.busy.is_some();
             let (sel, mut s) = (self.sel, self.scanners[self.sel].clone());
             s.nested = scanner::nested_dirs(&s.dir, &self.scanners);
             let can_tag = !s.dir.trim().is_empty() && (!s.tags.trim().is_empty() || s.tag_rules.contains('='));
             let label = if busy { "Scanning…" } else { "Scan" };
-            let scan = egui::Button::new(RichText::new(label).color(Color32::WHITE)).fill(ACCENT());
-            if ui.add_enabled(!busy && !s.dir.trim().is_empty(), scan).clicked() {
+            if dialog::main_button(ui, !busy && !s.dir.trim().is_empty(), label).clicked() {
                 self.error = None;
                 self.commit_tag_input();
                 s = Scanner { nested: s.nested, ..self.scanners[sel].clone() };
@@ -258,11 +174,11 @@ impl ScanDialog {
             if busy {
                 ui.spinner();
             }
-            if ui.button("Close").clicked() {
+            if dialog::button(ui, true, "Close").clicked() {
                 self.commit_tag_input();
                 res = Some(ScanOut::Close);
             }
-            if ui.add_enabled(can_tag, egui::Button::new("Apply tags to added games")).on_hover_text("Give the games already added from this folder this scanner's tags and tag rules.").clicked() {
+            if dialog::button(ui, can_tag, "Apply tags to added games").on_hover_text("Give the games already added from this folder this scanner's tags and tag rules.").clicked() {
                 self.commit_tag_input();
                 res = Some(ScanOut::ApplyTags(self.scanners[sel].clone()));
             }
@@ -271,19 +187,138 @@ impl ScanDialog {
     }
 }
 
-/// Platform dropdown: none, the library's platforms, and PC (Windows).
-fn platform_pick(ui: &mut Ui, v: &mut String, platforms: &[(String, usize)], w: f32) {
-    let mut all: Vec<&str> = vec!["PC (Windows)"];
-    all.extend(platforms.iter().map(|(p, _)| p.as_str()).filter(|p| *p != "PC (Windows)"));
-    egui::ComboBox::from_id_salt("scan_platform")
-        .width(w)
-        .selected_text(if v.is_empty() { "— (none)" } else { v.as_str() })
-        .show_ui(ui, |ui| {
-            ui.selectable_value(v, String::new(), "— (none)");
-            for p in all {
-                ui.selectable_value(v, p.to_string(), p);
+impl ScanDialog {
+    /// The saved scanners, with New and Delete.
+    fn list(&mut self, ui: &mut Ui) {
+        ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+            // Accent on accent is hard to read.
+            ui.visuals_mut().selection.stroke.color = theme::TEXT();
+            for (i, s) in self.scanners.iter().enumerate() {
+                let label = if s.name.trim().is_empty() { "(unnamed)" } else { s.name.as_str() };
+                let text = (RichText::new(label), egui::Atom::grow());
+                if ui.add(egui::Button::selectable(self.sel == i, text).gap(0.0).truncate()).clicked() {
+                    self.sel = i;
+                    self.error = None;
+                }
             }
         });
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("+ New").clicked() {
+                self.scanners.push(Scanner { name: format!("Scanner {}", self.scanners.len() + 1), ..Default::default() });
+                self.sel = self.scanners.len() - 1;
+            }
+            if self.scanners.len() > 1 && ui.button("Delete").clicked() {
+                self.scanners.remove(self.sel);
+                self.sel = self.sel.min(self.scanners.len() - 1);
+            }
+        });
+    }
+
+    /// The selected scanner's settings.
+    fn fields(&mut self, ui: &mut Ui, platforms: &[(String, usize)], tags: &[(String, usize)]) {
+        let nested = scanner::nested_dirs(&self.scanners[self.sel].dir, &self.scanners);
+        let own = |o: &&Scanner| nested.contains(&scanner::key(std::path::Path::new(o.dir.trim())).trim_end_matches('\\').to_string());
+        let names: Vec<String> = self.scanners.iter().filter(own).map(|o| o.name.clone()).collect();
+        let s = &mut self.scanners[self.sel];
+        let line = |ui: &mut Ui, v: &mut String, hint: &str, room: f32| {
+            let w = (ui.available_width() - scaled(room)).max(90.0);
+            field_ui(ui, |ui| ui.add(egui::TextEdit::singleline(v).hint_text(hint).desired_width(w)));
+        };
+        let lines = |ui: &mut Ui, v: &mut String, hint: &str, rows: usize| {
+            let w = ui.available_width();
+            field_ui(ui, |ui| ui.add(egui::TextEdit::multiline(v).hint_text(hint).desired_rows(rows).desired_width(w)));
+        };
+        theme::card(ui, "Scanner", |ui| {
+            row(ui, "Name", |ui| line(ui, &mut s.name, "", 0.0));
+            row(ui, "Folder", |ui| {
+                line(ui, &mut s.dir, "D:\\Games", editor::BROWSE);
+                if ui.button("Browse…").clicked() {
+                    if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                        s.dir = p.display().to_string();
+                    }
+                }
+            });
+            row(ui, "File types", |ui| {
+                let w = scaled(160.0);
+                field_ui(ui, |ui| ui.add(egui::TextEdit::singleline(&mut s.extensions).hint_text("exe").desired_width(w)));
+            });
+            row(ui, "Platform", |ui| platform_pick(ui, &mut s.platform, platforms));
+        });
+        gap(ui);
+        theme::card(ui, "Tags", |ui| {
+            let mut list: Vec<String> = s.tags.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
+            editor::chips(ui, "scan_tags", &mut list, &mut self.tag_input, tags, "Add tag…", true);
+            s.tags = list.join(", ");
+            ui.label(theme::note("Tag rules: extra tags for games whose folder name contains a word."));
+            lines(ui, &mut s.tag_rules, "one per line: word in the folder name = tags\nrecomp = Recompilation\npc port = PC Port", 3);
+        });
+        gap(ui);
+        theme::card(ui, "Scanning", |ui| {
+            ui.label(theme::note("Exclude:"));
+            lines(ui, &mut s.exclude, "one per line: a folder or file name, or a path\n*Demo*\nTools\\Mods", 4);
+            let mut auto = !s.manual;
+            if ui
+                .checkbox(&mut auto, "Scan when Gamut starts")
+                .on_hover_text("New games are added on their own, with the main file Gamut guesses. Games you left unticked here stay out.")
+                .changed()
+            {
+                s.manual = !auto;
+            }
+            ui.label(theme::note(
+                "Each folder inside counts as one game, however deep its files are; its main file is guessed \
+                 (installers, redistributables and crash reporters are skipped). You review everything before it's added.",
+            ));
+            if !names.is_empty() {
+                ui.label(theme::note(&format!("Skips folders with their own scanner: {}.", names.join(", "))));
+            }
+        });
+    }
+}
+
+/// Platform dropdown: none, the library's platforms, and PC (Windows).
+fn platform_pick(ui: &mut Ui, v: &mut String, platforms: &[(String, usize)]) {
+    let mut all: Vec<&str> = vec!["PC (Windows)"];
+    all.extend(platforms.iter().map(|(p, _)| p.as_str()).filter(|p| *p != "PC (Windows)"));
+    let w = ui.available_width().min(scaled(260.0));
+    let shown = if v.is_empty() { "— (none)".to_string() } else { v.clone() };
+    editor::combo(ui, "scan_platform", &shown, w, |ui| {
+        ui.selectable_value(v, String::new(), "— (none)");
+        for p in all {
+            ui.selectable_value(v, p.to_string(), p);
+        }
+    });
+}
+
+/// One found game: its name, main file, and what else is known.
+fn found_row(ui: &mut Ui, i: usize, w: &mut Row) {
+    ui.horizontal(|ui| {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+        ui.add_enabled(!w.c.existing, egui::Checkbox::without_text(&mut w.on));
+        let all = ui.available_width();
+        let name = egui::TextEdit::singleline(&mut w.name).desired_width(all * 0.4);
+        ui.add_enabled_ui(!w.c.existing, |ui| field_ui(ui, |ui| ui.add(name)));
+        let rel = |p: &PathBuf| p.strip_prefix(&w.c.folder).ok().filter(|r| !r.as_os_str().is_empty()).unwrap_or(p).display().to_string();
+        let file = rel(&w.c.exes[w.exe]);
+        let file_w = all * 0.36;
+        if w.c.exes.len() > 1 && !w.c.existing {
+            editor::combo(ui, &format!("scan_exe {i}"), editor::combo_text(ui, &file, file_w), file_w, |ui| {
+                for (k, e) in w.c.exes.iter().enumerate() {
+                    ui.selectable_value(&mut w.exe, k, rel(e));
+                }
+            });
+        } else {
+            let size = vec2(file_w, ui.spacing().interact_size.y);
+            ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.set_width(file_w);
+                ui.label(RichText::new(file).color(TEXT_DIM()));
+            });
+        }
+        let state = if w.c.existing { "In library" } else if w.c.ignored { "Skipped before" } else { "" };
+        let more = [state, w.c.tags.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+        if !more.is_empty() {
+            ui.label(theme::note(&more));
+        }
+    });
 }
 
 /// The found-games table. Some(true) = add the ticked ones, Some(false) = back.
@@ -292,8 +327,9 @@ fn review(ui: &mut Ui, r: &mut Review) -> Option<bool> {
     let existing = r.rows.iter().filter(|w| w.c.existing).count();
     let ignored = r.rows.iter().filter(|w| w.c.ignored && !w.c.existing).count();
     let new = r.rows.len() - existing - ignored;
-    ui.label(RichText::new(format!("{new} new in {}", r.scanner.dir)).color(TEXT_DIM()));
-    ui.horizontal(|ui| {
+    dialog::bar(ui, |ui| theme::toolbar(ui, |ui| {
+        ui.label(RichText::new(format!("{new} new in {}", r.scanner.dir)).color(TEXT_DIM()));
+        ui.end_row();
         if ui.button("Select all").clicked() {
             r.rows.iter_mut().filter(|w| !w.c.existing).for_each(|w| w.on = true);
         }
@@ -307,58 +343,113 @@ fn review(ui: &mut Ui, r: &mut Review) -> Option<bool> {
             ui.checkbox(&mut r.show_ignored, format!("Show {ignored} skipped before"))
                 .on_hover_text("Games you left unticked last time. Tick one to add it after all.");
         }
-    });
-    ui.add_space(4.0);
-    let body_h = ui.available_height() - 52.0;
-    egui::ScrollArea::vertical().max_height(body_h).auto_shrink([false, false]).show(ui, |ui| {
+    }));
+    dialog::body(ui, "scan_review", true, true, |ui| theme::card(ui, "Games", |ui| {
         if new == 0 && !r.show_existing {
-            ui.label(theme::hint("Nothing new here. Everything found is already in the library."));
+            ui.label(theme::note("Nothing new here. Everything found is already in the library."));
         }
-        egui::Grid::new("scan_rows").num_columns(3).spacing([10.0, 6.0]).striped(true).show(ui, |ui| {
-            for (i, w) in r.rows.iter_mut().enumerate() {
-                if w.c.existing && !r.show_existing || w.c.ignored && !w.c.existing && !r.show_ignored {
-                    continue;
-                }
-                ui.add_enabled(!w.c.existing, egui::Checkbox::without_text(&mut w.on));
-                ui.add_enabled_ui(!w.c.existing, |ui| ui.add_sized([300.0, 22.0], egui::TextEdit::singleline(&mut w.name)));
-                ui.horizontal(|ui| {
-                    if w.c.existing {
-                        ui.label(theme::hint("In library"));
-                    } else if w.c.ignored {
-                        ui.label(theme::hint("Skipped before"));
-                    }
-                    let rel = |p: &PathBuf| p.strip_prefix(&w.c.folder).ok().filter(|r| !r.as_os_str().is_empty()).unwrap_or(p).display().to_string();
-                    if w.c.exes.len() > 1 && !w.c.existing {
-                        egui::ComboBox::from_id_salt(("scan_exe", i))
-                            .width(360.0)
-                            .selected_text(rel(&w.c.exes[w.exe]))
-                            .show_ui(ui, |ui| {
-                                for (k, e) in w.c.exes.iter().enumerate() {
-                                    ui.selectable_value(&mut w.exe, k, rel(e));
-                                }
-                            });
-                    } else {
-                        ui.label(RichText::new(rel(&w.c.exes[w.exe])).color(TEXT_DIM()));
-                    }
-                    if !w.c.tags.is_empty() {
-                        ui.label(theme::hint(&w.c.tags));
-                    }
-                });
-                ui.end_row();
+        for (i, w) in r.rows.iter_mut().enumerate() {
+            if w.c.existing && !r.show_existing || w.c.ignored && !w.c.existing && !r.show_ignored {
+                continue;
             }
-        });
-    });
-    ui.separator();
-    ui.horizontal(|ui| {
+            found_row(ui, i, w);
+        }
+    }));
+    dialog::footer(ui, "Unticked games won't be offered again. Details and covers are fetched after adding.", |ui| {
         let n = r.rows.iter().filter(|w| w.on && !w.c.existing && !w.name.trim().is_empty()).count();
-        let add = egui::Button::new(RichText::new(format!("Add {n} games")).color(Color32::WHITE)).fill(ACCENT());
-        if ui.add_enabled(n > 0, add).clicked() {
+        if dialog::main_button(ui, n > 0, &format!("Add {n} games")).clicked() {
             res = Some(true);
         }
-        if ui.button("Back").clicked() {
+        if dialog::button(ui, true, "Back").clicked() {
             res = Some(false);
         }
-        ui.label(theme::hint("Unticked games won't be offered again. Details and covers are fetched after adding."));
     });
     res
+}
+
+#[cfg(test)]
+fn sample() -> ScanDialog {
+    let one = Scanner { name: "My games".into(), dir: "D:\\Games".into(), tags: "PC, Recompilation, A longer tag than most".into(), tag_rules: "a = b".into(), ..Default::default() };
+    let two = Scanner { name: crate::dialog::testing::LONG.into(), dir: "D:\\Games\\Two".into(), ..Default::default() };
+    ScanDialog::new(vec![one, two])
+}
+
+#[cfg(test)]
+fn sample_review() -> ScanDialog {
+    let mut d = sample();
+    let found = |i: usize| {
+        let folder = PathBuf::from(format!("D:\\Games\\Folder {i}"));
+        let exes = (0..1 + i % 2).map(|k| folder.join(crate::dialog::testing::LONG).join(format!("Game{k}.exe"))).collect();
+        let tags = if i % 3 == 0 { "Recompilation, PC Port, A longer tag than most".into() } else { String::new() };
+        Candidate { folder, name: format!("Game {i}"), exes, existing: i == 1, ignored: i == 2, tags }
+    };
+    let rows = (0..30).map(found).map(|c| Row { on: !c.existing && !c.ignored, name: c.name.clone(), exe: 0, c }).collect();
+    d.review = Some(Review { idx: 0, scanner: d.scanners[0].clone(), rows, show_existing: true, show_ignored: true });
+    d
+}
+
+#[cfg(test)]
+pub fn samples() -> crate::dialog::testing::Samples {
+    let draw = |mut d: ScanDialog| Box::new(move |ctx: &egui::Context| _ = d.show(ctx, HashSet::new, &[], &[])) as Box<dyn FnMut(&egui::Context)>;
+    let mut failed = sample();
+    failed.error = Some("That folder can't be read, and the reason is long enough that it has to wrap onto a second line in a small window".into());
+    vec![("scanners", "Scanners".into(), draw(sample())), ("scanners error", "Scanners".into(), draw(failed)), ("found games", "Scanners".into(), draw(sample_review()))]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dialog::testing::Run;
+
+    /// What clicking `text` (or Esc) returns, and the popup after it.
+    fn after(mut d: ScanDialog, text: Option<&str>) -> (Vec<ScanOut>, ScanDialog) {
+        let _colors = theme::COLORS.read();
+        let mut out = Vec::new();
+        let mut run = Run::new(vec2(1280.0, 900.0));
+        let mut draw = |ctx: &egui::Context| match d.show(ctx, HashSet::new, &[], &[]) {
+            ScanOut::Open => {}
+            o => out.push(o),
+        };
+        run.frames(&mut draw);
+        match text {
+            Some(t) => run.click(t, &mut draw),
+            None => run.key(egui::Key::Escape, &mut draw),
+        }
+        (out, d)
+    }
+
+    #[test]
+    fn closing_keeps_a_typed_tag() {
+        for text in [Some("Close"), None] {
+            let mut d = sample();
+            d.tag_input = "Typed".into();
+            let (out, d) = after(d, text);
+            assert!(matches!(out[..], [ScanOut::Close]));
+            assert!(d.scanners[0].tags.ends_with(", Typed"));
+        }
+        let mut d = sample();
+        d.tag_input = "Typed".into();
+        let (out, _) = after(d, Some("Apply tags to added games"));
+        assert!(matches!(&out[..], [ScanOut::ApplyTags(s)] if s.tags.ends_with(", Typed")));
+    }
+
+    #[test]
+    fn list_buttons_pick_add_and_delete() {
+        assert_eq!(after(sample(), Some("+ New")).1.scanners.len(), 3);
+        assert_eq!(after(sample(), Some("Delete")).1.scanners.len(), 1);
+    }
+
+    #[test]
+    fn review_adds_ticked_games_and_skips_the_rest() {
+        let mut d = sample_review();
+        d.review.as_mut().unwrap().rows[3].on = false;
+        let (out, d) = after(d, Some("Add 27 games"));
+        let [ScanOut::Import(s, picked)] = &out[..] else { panic!() };
+        assert_eq!((s.name.as_str(), picked.len(), picked[0].0.as_str()), ("My games", 27, "Game 0"));
+        assert_eq!(d.scanners[0].ignored.len(), 2);
+        assert!(after(sample_review(), Some("Back")).1.review.is_none());
+        let on = |d: &ScanDialog| d.review.as_ref().unwrap().rows.iter().filter(|w| w.on).count();
+        assert_eq!(on(&after(sample_review(), Some("Select none")).1), 0);
+        assert_eq!(on(&after(sample_review(), Some("Select all")).1), 29);
+    }
 }

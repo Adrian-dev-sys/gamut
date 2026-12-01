@@ -4,6 +4,7 @@ mod ach_tab;
 mod achievements;
 mod avif;
 mod capture;
+mod dialog;
 mod dlc_view;
 mod editor;
 mod gray;

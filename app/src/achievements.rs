@@ -1,5 +1,6 @@
 //! Achievements section on the details page, drawn from the library's cache.
 use crate::theme::{self, ACCENT, ACCENT_2, CARD, GOOD, TEXT, TEXT_DIM};
+use crate::dialog;
 use crate::tint;
 use egui::{vec2, Color32, RichText, Sense, Ui};
 use gamut_core::achievements::{Achievement, State, PRIVATE};
@@ -336,51 +337,96 @@ impl RetroPick {
         RetroPick { game_id: g.id, name: g.name.clone(), query: g.name.clone(), list: None, rx }
     }
 
+    #[cfg(test)]
+    fn sample(list: Option<Result<Vec<(i64, String)>, String>>) -> Self {
+        RetroPick { game_id: 1, name: crate::dialog::testing::LONG.into(), query: String::new(), list, rx: crossbeam_channel::never() }
+    }
+
     pub fn show(&mut self, ctx: &egui::Context) -> PickOutcome {
         if let Ok(r) = self.rx.try_recv() {
             self.list = Some(r);
         }
         let (mut open, mut picked) = (true, None);
-        theme::dialog(ctx, "Pick RetroAchievements game", true, |ui| {
-            ui.set_width(560.0);
-            crate::ui::dialog_header(ui, "Pick RetroAchievements game", &mut open);
-            ui.label(RichText::new(format!("Which RetroAchievements game is \"{}\"?", self.name)).color(TEXT_DIM()));
-            ui.add_space(6.0);
-            ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search").desired_width(f32::INFINITY));
-            ui.add_space(6.0);
-            match &self.list {
-                None => {
-                    ui.add(egui::Spinner::new());
+        let size = dialog::Size::Full(vec2(620.0, 620.0));
+        dialog::show(ctx, "Pick RetroAchievements game", "Pick RetroAchievements game", size, true, &mut open, |ui| {
+            dialog::bar(ui, |ui| {
+                ui.label(theme::note(&format!("Which RetroAchievements game is \"{}\"?", self.name)));
+                let w = ui.available_width();
+                crate::editor::field_ui(ui, |ui| ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search").desired_width(w)));
+                match &self.list {
+                    None => _ = ui.add(egui::Spinner::new()),
+                    Some(Err(e)) => _ = ui.label(RichText::new(e).color(theme::DANGER())),
+                    Some(Ok(_)) => {}
                 }
-                Some(Err(e)) => {
-                    ui.label(RichText::new(e).color(theme::DANGER()));
-                }
-                Some(Ok(list)) => {
-                    let words: Vec<String> = gamut_core::retro::title_key(&self.query).split(' ').map(str::to_string).collect();
-                    let hits: Vec<&(i64, String)> = list
-                        .iter()
-                        .filter(|(_, t)| {
-                            let k = gamut_core::retro::title_key(t);
-                            words.iter().all(|w| k.contains(w.as_str()))
-                        })
-                        .collect();
-                    egui::ScrollArea::vertical().max_height(380.0).auto_shrink([false, true]).show_rows(ui, 22.0, hits.len(), |ui, rows| {
-                        for (id, title) in &hits[rows] {
-                            if ui.selectable_label(false, title.as_str()).clicked() {
-                                picked = Some(*id);
-                            }
+            });
+            let Some(Ok(list)) = &self.list else { return };
+            let words: Vec<String> = gamut_core::retro::title_key(&self.query).split(' ').map(str::to_string).collect();
+            let hits: Vec<&(i64, String)> = list
+                .iter()
+                .filter(|(_, t)| {
+                    let k = gamut_core::retro::title_key(t);
+                    words.iter().all(|w| k.contains(w.as_str()))
+                })
+                .collect();
+            if hits.is_empty() {
+                dialog::bar(ui, |ui| ui.label(theme::note("No games match.")));
+                return;
+            }
+            ui.add_space(10.0);
+            let h = theme::body() * 1.4 + 10.0;
+            ui.spacing_mut().item_spacing.y = 2.0;
+            dialog::area(ui, "ra_list", false).auto_shrink([false, false]).show_rows(ui, h, hits.len(), |ui, rows| {
+                for (id, title) in &hits[rows] {
+                    ui.horizontal(|ui| {
+                        ui.add_space(dialog::PAD);
+                        let size = vec2(ui.available_width() - dialog::PAD, h);
+                        ui.spacing_mut().interact_size.y = h;
+                        let text = (RichText::new(title.as_str()), egui::Atom::grow());
+                        if ui.add_sized(size, egui::Button::selectable(false, text).gap(0.0).truncate()).clicked() {
+                            picked = Some(*id);
                         }
                     });
-                    if hits.is_empty() {
-                        ui.label(RichText::new("No games match.").color(TEXT_DIM()));
-                    }
                 }
-            }
+                dialog::follow_focus(ui);
+            });
         });
         match (picked, open) {
             (Some(ra), _) => PickOutcome::Picked(self.game_id, ra),
             (None, false) => PickOutcome::Closed,
             _ => PickOutcome::Open,
         }
+    }
+}
+
+#[cfg(test)]
+pub fn samples() -> crate::dialog::testing::Samples {
+    let list = (0..500).map(|i| (i, if i % 5 == 0 { crate::dialog::testing::LONG.into() } else { format!("Game {i}") })).collect();
+    let error = "The server said no, and then it went on to explain at length why it said no, which has to wrap";
+    let sample = |list| {
+        let mut p = RetroPick::sample(list);
+        Box::new(move |ctx: &egui::Context| _ = p.show(ctx)) as Box<dyn FnMut(&egui::Context)>
+    };
+    let id = || "Pick RetroAchievements game".to_string();
+    vec![("ra", id(), sample(Some(Ok(list)))), ("ra error", id(), sample(Some(Err(error.into())))), ("ra loading", id(), sample(None))]
+}
+
+#[cfg(test)]
+mod pick_tests {
+    use super::*;
+
+    #[test]
+    fn picks_the_clicked_game() {
+        let _colors = theme::COLORS.read();
+        let mut p = RetroPick::sample(Some(Ok((0..500).map(|i| (i + 1000, format!("Game {i}"))).collect())));
+        let mut got = None;
+        let mut run = crate::dialog::testing::Run::new(vec2(1280.0, 720.0));
+        let mut draw = |ctx: &egui::Context| {
+            if let PickOutcome::Picked(game, ra) = p.show(ctx) {
+                got = Some((game, ra));
+            }
+        };
+        run.frames(&mut draw);
+        run.click("Game 7", &mut draw);
+        assert_eq!(got, Some((1, 1007)));
     }
 }

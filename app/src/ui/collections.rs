@@ -1,5 +1,6 @@
 //! Collections: Steam-style tiles for groups of games, filled by hand or by filters ("dynamic").
 use super::*;
+use crate::editor::{self, field_ui, gap, row};
 use crate::theme::TEXT;
 use egui::Align2;
 use gamut_core::model::{Collection, Rule};
@@ -315,142 +316,33 @@ impl GamutApp {
     pub(super) fn coll_window(&mut self, ctx: &egui::Context) {
         let Some(mut d) = self.coll_dialog.take() else { return };
         let (mut close, mut open) = (false, true);
-        let title = if d.id.is_some() { "Edit collection" } else { "New collection" };
         let probe = Collection { id: 0, name: String::new(), rule: Some(d.rule.clone()), games: Default::default(), steam: None, sort: None };
         let matching = self.games.iter().filter(|g| !g.hidden && contains(&probe, g)).count();
-        theme::dialog(ctx, "collection", false, |ui| {
-            ui.set_width(600.0);
-            dialog_header(ui, title, &mut open);
-            let name = ui.add(egui::TextEdit::singleline(&mut d.name).hint_text("Name").desired_width(f32::INFINITY));
-            if ui.memory(|m| m.focused().is_none()) && d.name.is_empty() {
-                name.request_focus();
-            }
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Sort by").color(TEXT_DIM()));
-                let label = |s: Option<Sort>| s.and_then(|s| SORT_LABELS.iter().find(|(x, _)| *x == s)).map_or("Library default", |(_, l)| *l);
-                egui::ComboBox::from_id_salt("coll_sort").width(180.0).height(400.0).selected_text(label(d.sort)).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut d.sort, None, "Library default");
-                    for (s, l) in SORT_LABELS {
-                        ui.selectable_value(&mut d.sort, Some(s), l);
+        let lists = [&self.stores, &self.platforms, &self.tags, &self.completions];
+        let mut save = false;
+        coll_popup(ctx, &mut d, matching, lists, &mut save, &mut close, &mut open);
+        if save {
+            let rule = d.dynamic.then_some(&d.rule);
+            let sort = d.sort.map(|s| key_of(&SORTS, s));
+            let r = match d.id {
+                Some(id) => self.lib.update_collection(id, d.name.trim(), rule).and_then(|_| self.lib.set_collection_sort(id, sort)),
+                None => self.lib.create_collection(d.name.trim(), rule).and_then(|id| {
+                    self.lib.set_collection_sort(id, sort)?;
+                    if !d.dynamic && !d.add.is_empty() {
+                        self.lib.set_in_collection(id, &d.add, true)?;
                     }
-                });
-            });
-            ui.add_space(8.0);
-            if d.id.is_none() || d.dynamic {
-                ui.radio_value(&mut d.dynamic, false, "Games I add (right-click a game → Add to collection)");
-                ui.radio_value(&mut d.dynamic, true, "Every game matching these filters (updates by itself)");
+                    Ok(())
+                }),
+            };
+            // The open collection picks up a new sort right away.
+            if d.id.is_some() && d.id == self.collection {
+                self.coll_seen = None;
             }
-            if d.dynamic {
-                ui.add_space(8.0);
-                egui::Grid::new("coll_rule").num_columns(2).spacing(vec2(14.0, 10.0)).show(ui, |ui| {
-                    ui.label(RichText::new("Show").color(TEXT_DIM()));
-                    let cur = from_key(&FILTERS, &d.rule.filter);
-                    egui::ComboBox::from_id_salt("coll_filter")
-                        .width(160.0)
-                        .selected_text(BIG_TABS.iter().find(|(f, _)| *f == cur).map_or("All games", |(_, l)| *l))
-                        .show_ui(ui, |ui| {
-                            for (f, l) in BIG_TABS {
-                                if ui.selectable_label(cur == f, l).clicked() {
-                                    d.rule.filter = key_of(&FILTERS, f).into();
-                                }
-                            }
-                        });
-                    ui.end_row();
-                    let [sq, pq, tq, cq] = &mut d.queries;
-                    ui.label(RichText::new("Store").color(TEXT_DIM()));
-                    ui.horizontal(|ui| {
-                        if let Some(s) = facet_picker(ui, "coll_store", "All stores", &d.rule.store, sq, &self.stores, 160.0) {
-                            d.rule.store = s;
-                        }
-                    });
-                    ui.end_row();
-                    ui.label(RichText::new("Platform").color(TEXT_DIM()));
-                    ui.horizontal(|ui| {
-                        if let Some(p) = facet_picker(ui, "coll_platform", "All platforms", &d.rule.platform, pq, &self.platforms, 160.0) {
-                            d.rule.platform = p;
-                        }
-                    });
-                    ui.end_row();
-                    ui.label(RichText::new("Tags").color(TEXT_DIM()));
-                    ui.vertical(|ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            let mut drop = None;
-                            for (i, t) in d.rule.tags.iter().enumerate() {
-                                egui::Frame::new().fill(CARD_HI()).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin { left: 8, right: 2, top: 2, bottom: 2 }).show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label(t);
-                                        if theme::x_button(ui, 18.0).on_hover_text("Remove").clicked() {
-                                            drop = Some(i);
-                                        }
-                                    });
-                                });
-                            }
-                            if let Some(i) = drop {
-                                d.rule.tags.remove(i);
-                            }
-                            let hint = if d.rule.tags.is_empty() { "Any tag (add one…)" } else { "Add a tag…" };
-                            if let Some(t) = facet_picker(ui, "coll_tag", hint, "", tq, &self.tags, 160.0).filter(|t| !t.is_empty()) {
-                                if !d.rule.tags.contains(&t) {
-                                    d.rule.tags.push(t);
-                                }
-                            }
-                        });
-                        if d.rule.tags.len() > 1 {
-                            ui.horizontal(|ui| {
-                                ui.radio_value(&mut d.rule.all_tags, false, "Any of these tags (OR)");
-                                ui.radio_value(&mut d.rule.all_tags, true, "All of these tags (AND)");
-                            });
-                        }
-                    });
-                    ui.end_row();
-                    ui.label(RichText::new("Status").color(TEXT_DIM()));
-                    ui.horizontal(|ui| {
-                        if let Some(c) = facet_picker(ui, "coll_status", "Any status", &d.rule.completion, cq, &self.completions, 160.0) {
-                            d.rule.completion = c;
-                        }
-                    });
-                    ui.end_row();
-                });
-                ui.add_space(4.0);
-                ui.label(RichText::new(format!("{matching} games match")).color(TEXT_DIM()));
-            } else if !d.add.is_empty() {
-                ui.label(RichText::new(format!("{} games will be added", d.add.len())).color(TEXT_DIM()));
+            if let Err(e) = r {
+                self.toasts.error(format!("{e:#}"));
             }
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                let ok = !d.name.trim().is_empty();
-                let enter = ok && name.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if ui.add_enabled(ok, egui::Button::new(if d.id.is_some() { "Save" } else { "Create" })).clicked() || enter {
-                    let rule = d.dynamic.then_some(&d.rule);
-                    let sort = d.sort.map(|s| key_of(&SORTS, s));
-                    let r = match d.id {
-                        Some(id) => self.lib.update_collection(id, d.name.trim(), rule).and_then(|_| self.lib.set_collection_sort(id, sort)),
-                        None => self.lib.create_collection(d.name.trim(), rule).and_then(|id| {
-                            self.lib.set_collection_sort(id, sort)?;
-                            if !d.dynamic && !d.add.is_empty() {
-                                self.lib.set_in_collection(id, &d.add, true)?;
-                            }
-                            Ok(())
-                        }),
-                    };
-                    // The open collection picks up a new sort right away.
-                    if d.id.is_some() && d.id == self.collection {
-                        self.coll_seen = None;
-                    }
-                    if let Err(e) = r {
-                        self.toasts.error(format!("{e:#}"));
-                    }
-                    close = true;
-                }
-                if ui.button("Cancel").clicked() {
-                    close = true;
-                }
-                if !ok {
-                    ui.label(theme::hint("Name it first"));
-                }
-            });
-        });
+            close = true;
+        }
         if close {
             self.load_collections();
         }
@@ -463,39 +355,148 @@ impl GamutApp {
         let Some(id) = self.confirm_coll_delete else { return };
         let name = self.collections.iter().find(|c| c.id == id).map(|c| c.name.clone()).unwrap_or_default();
         let synced = self.collections.iter().any(|c| c.id == id && c.steam.is_some());
-        let (mut close, mut open) = (false, true);
-        theme::dialog(ctx, "Delete collection", false, |ui| {
-            ui.set_max_width(460.0);
-            dialog_header(ui, "Delete collection", &mut open);
-            ui.label(format!("Delete \"{name}\"? Its games stay in the library."));
-            if synced {
-                ui.label(theme::hint("It's synced from Steam; it won't be synced again (Settings → Library can bring it back)."));
+        let text = format!("Delete \"{name}\"?");
+        let note = if synced {
+            "Its games stay in the library. It's synced from Steam; it won't be synced again (Settings → Library can bring it back)."
+        } else {
+            "Its games stay in the library."
+        };
+        let a = dialog::ask(ctx, "Delete collection", "Delete collection", false, &text, note, |_| {}, &[("Delete", Look::Danger, ""), ("Cancel", Look::Plain, "")]);
+        if a.clicked == Some(0) {
+            if let Err(e) = self.lib.delete_collection(id) {
+                self.toasts.error(format!("{e:#}"));
             }
-            ui.horizontal(|ui| {
-                if ui.button("Delete").clicked() {
-                    if let Err(e) = self.lib.delete_collection(id) {
-                        self.toasts.error(format!("{e:#}"));
-                    }
-                    // A synced one stays deleted: stop syncing it.
-                    if let Some(key) = self.collections.iter().find(|c| c.id == id).and_then(|c| c.steam.clone()) {
-                        let mut cfg = self.cfg.write().unwrap();
-                        cfg.steam_collections_ignored.push(key);
-                        if let Err(e) = cfg.save(&self.paths.config) {
-                            self.toasts.error(format!("Saving settings failed: {e:#}"));
-                        }
-                    }
-                    self.load_collections();
-                    close = true;
+            // A synced one stays deleted: stop syncing it.
+            if let Some(key) = self.collections.iter().find(|c| c.id == id).and_then(|c| c.steam.clone()) {
+                let mut cfg = self.cfg.write().unwrap();
+                cfg.steam_collections_ignored.push(key);
+                if let Err(e) = cfg.save(&self.paths.config) {
+                    self.toasts.error(format!("Saving settings failed: {e:#}"));
                 }
-                if ui.button("Cancel").clicked() {
-                    close = true;
-                }
-            });
-        });
-        if close || !open {
+            }
+            self.load_collections();
+        }
+        if a.clicked.is_some() || a.closed {
             self.confirm_coll_delete = None;
         }
     }
+}
+
+/// `lists`: the stores, platforms, tags and statuses to pick from, with how many games have each.
+fn coll_popup(ctx: &egui::Context, d: &mut CollDialog, matching: usize, lists: [&Vec<(String, usize)>; 4], save: &mut bool, close: &mut bool, open: &mut bool) {
+    let title = if d.id.is_some() { "Edit collection" } else { "New collection" };
+    let [stores, platforms, tags, statuses] = lists;
+    let count = |n: usize| format!("{n} game{}", if n == 1 { "" } else { "s" });
+    dialog::show(ctx, "collection", title, dialog::Size::Cards(660.0), false, open, |ui| {
+        let name = dialog::body(ui, "collection", false, true, |ui| {
+            let name = theme::card(ui, "Collection", |ui| {
+                let mut name = None;
+                row(ui, "Name", |ui| {
+                    let w = ui.available_width();
+                    name = Some(field_ui(ui, |ui| ui.add(egui::TextEdit::singleline(&mut d.name).hint_text("Name").desired_width(w))));
+                });
+                row(ui, "Sort by", |ui| {
+                    let cur = d.sort;
+                    let label = |s: Option<Sort>| s.and_then(|s| SORT_LABELS.iter().find(|(x, _)| *x == s)).map_or("Library default", |(_, l)| *l);
+                    let list = |ui: &mut Ui| {
+                        ui.selectable_value(&mut d.sort, None, "Library default");
+                        for (s, l) in SORT_LABELS {
+                            ui.selectable_value(&mut d.sort, Some(s), l);
+                        }
+                    };
+                    let shown = label(cur);
+                    field_ui(ui, |ui| egui::ComboBox::from_id_salt("coll_sort").width(220.0).height(400.0).selected_text(shown).show_ui(ui, list));
+                });
+                name.unwrap()
+            });
+            if ui.memory(|m| m.focused().is_none()) && d.name.is_empty() {
+                name.request_focus();
+            }
+            if d.id.is_none() || d.dynamic {
+                gap(ui);
+                theme::card(ui, "Games", |ui| {
+                    ui.radio_value(&mut d.dynamic, false, "Games I add (right-click a game → Add to collection)");
+                    ui.radio_value(&mut d.dynamic, true, "Every game matching these filters (updates by itself)");
+                    if d.dynamic {
+                        ui.add_space(4.0);
+                        coll_rule(ui, d, stores, platforms, tags, statuses);
+                        ui.label(theme::note(&format!("{} match{}", count(matching), if matching == 1 { "es" } else { "" })));
+                    } else if !d.add.is_empty() {
+                        ui.label(theme::note(&format!("{} will be added", count(d.add.len()))));
+                    }
+                });
+            }
+            name
+        });
+        let ok = !d.name.trim().is_empty();
+        dialog::footer(ui, if ok { "" } else { "Name it first" }, |ui| {
+            let enter = ok && name.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            *save = dialog::main_button(ui, ok, if d.id.is_some() { "Save" } else { "Create" }).clicked() || enter;
+            if dialog::button(ui, true, "Cancel").clicked() {
+                *close = true;
+            }
+        });
+    });
+}
+
+/// A dynamic collection's filters.
+fn coll_rule(ui: &mut Ui, d: &mut CollDialog, stores: &[(String, usize)], platforms: &[(String, usize)], tags: &[(String, usize)], statuses: &[(String, usize)]) {
+    const W: f32 = 220.0;
+    row(ui, "Show", |ui| {
+        let cur = from_key(&FILTERS, &d.rule.filter);
+        let shown = BIG_TABS.iter().find(|(f, _)| *f == cur).map_or("All games", |(_, l)| *l);
+        editor::combo(ui, "coll_filter", shown, W, |ui| {
+            for (f, l) in BIG_TABS {
+                if ui.selectable_label(cur == f, l).clicked() {
+                    d.rule.filter = key_of(&FILTERS, f).into();
+                }
+            }
+        });
+    });
+    let [sq, pq, tq, cq] = &mut d.queries;
+    let r = &mut d.rule;
+    for (label, id, all, value, q, items) in [
+        ("Store", "coll_store", "All stores", &mut r.store, sq, stores),
+        ("Platform", "coll_platform", "All platforms", &mut r.platform, pq, platforms),
+    ] {
+        row(ui, label, |ui| {
+            if let Some(v) = field_ui(ui, |ui| facet_picker(ui, id, all, value, q, items, W)) {
+                *value = v;
+            }
+        });
+    }
+    row(ui, "Tags", |ui| {
+        ui.vertical(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                let mut drop = None;
+                for (i, t) in r.tags.iter().enumerate() {
+                    if editor::chip(ui, t, ui.make_persistent_id(("coll_chip", i)), true) {
+                        drop = Some(i);
+                    }
+                }
+                if let Some(i) = drop {
+                    r.tags.remove(i);
+                }
+                let hint = if r.tags.is_empty() { "Any tag (add one…)" } else { "Add a tag…" };
+                if let Some(t) = field_ui(ui, |ui| facet_picker(ui, "coll_tag", hint, "", tq, tags, W)).filter(|t| !t.is_empty()) {
+                    if !r.tags.contains(&t) {
+                        r.tags.push(t);
+                    }
+                }
+            });
+            if r.tags.len() > 1 {
+                ui.horizontal_wrapped(|ui| {
+                    ui.radio_value(&mut r.all_tags, false, "Any of these tags (OR)");
+                    ui.radio_value(&mut r.all_tags, true, "All of these tags (AND)");
+                });
+            }
+        });
+    });
+    row(ui, "Status", |ui| {
+        if let Some(c) = field_ui(ui, |ui| facet_picker(ui, "coll_status", "Any status", &r.completion, cq, statuses, W)) {
+            r.completion = c;
+        }
+    });
 }
 
 enum Click {
@@ -798,5 +799,52 @@ mod tests {
         // The first version's single tag still counts.
         let old = Collection { rule: Some(Rule { tag: "3D".into(), ..Default::default() }), ..rule(false, &[]) };
         assert!(!contains(&old, &g));
+    }
+}
+
+#[cfg(test)]
+pub(super) fn samples() -> dialog::testing::Samples {
+    let sample = |mut d: CollDialog| {
+        let lists: Vec<(String, usize)> = (0..20).map(|i| (format!("Value {i}"), i)).collect();
+        Box::new(move |ctx: &egui::Context| coll_popup(ctx, &mut d, 12, [&lists; 4], &mut false, &mut false, &mut true)) as Box<dyn FnMut(&egui::Context)>
+    };
+    let tags = (0..9).map(|i| format!("A tag, number {i}")).collect();
+    let rule = Rule { tags, store: "Steam".into(), ..Default::default() };
+    let mut edit = CollDialog::new(Vec::new(), None);
+    (edit.id, edit.name) = (Some(1), dialog::testing::LONG.into());
+    [("new collection", CollDialog::new(Vec::new(), None)), ("with games", CollDialog::new(vec![1, 2], None)), ("dynamic", CollDialog::new(Vec::new(), Some(rule))), ("edit collection", edit)]
+        .map(|(name, d)| (name, "collection".to_string(), sample(d)))
+        .into()
+}
+
+#[cfg(test)]
+mod popup_tests {
+    use super::*;
+    use dialog::testing::Run;
+
+    #[test]
+    fn name_comes_first_and_enter_creates() {
+        let _colors = theme::COLORS.read();
+        let (mut d, lists) = (CollDialog::new(vec![1], None), Vec::new());
+        let (mut saves, mut closes, mut open) = (0, 0, true);
+        let mut run = Run::new(vec2(1280.0, 720.0));
+        let mut draw = |ctx: &egui::Context| {
+            let (mut save, mut close) = (false, false);
+            coll_popup(ctx, &mut d, 0, [&lists; 4], &mut save, &mut close, &mut open);
+            (saves, closes) = (saves + save as i32, closes + close as i32);
+        };
+        run.frames(&mut draw);
+        assert!(run.texts().iter().any(|t| t.0 == "Name it first") && run.texts().iter().any(|t| t.0 == "1 game will be added"));
+        // Nothing to save without a name; Enter leaves the field, and it gets the focus back.
+        run.click("Create", &mut draw);
+        run.frames(&mut draw);
+        run.frame(vec![egui::Event::Text("Mine".into())], &mut draw);
+        run.frames(&mut draw);
+        assert!(!run.texts().iter().any(|t| t.0 == "Name it first"));
+        run.key(Key::Enter, &mut draw);
+        run.click("Create", &mut draw);
+        run.click("Cancel", &mut draw);
+        run.key(Key::Escape, &mut draw);
+        assert_eq!((saves, closes, open, d.name.as_str()), (2, 1, false, "Mine"));
     }
 }

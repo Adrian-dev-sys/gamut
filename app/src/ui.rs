@@ -1,3 +1,4 @@
+use crate::dialog::{self, Look};
 use crate::editor::{Editor, EditorOutcome, Lists};
 use crate::notify::Toasts;
 use crate::picker::{ArtKind, Outcome, Picker};
@@ -1859,25 +1860,16 @@ impl GamutApp {
     fn confirm_window(&mut self, ctx: &egui::Context) {
         let Some(id) = self.confirm_remove else { return };
         let name = self.game(id).map(|g| g.name.clone()).unwrap_or_default();
-        let (mut close, mut open) = (false, true);
-        theme::dialog(ctx, "Remove game", false, |ui| {
-                ui.set_max_width(460.0);
-                dialog_header(ui, "Remove game", &mut open);
-                ui.label(format!("Remove \"{name}\" from the library? The game's files aren't touched."));
-                ui.horizontal(|ui| {
-                    if ui.button("Remove").clicked() {
-                        match self.remove_games(&[id]) {
-                            Ok(()) => self.toasts.success(format!("Removed {name}.")),
-                            Err(e) => self.toasts.error(format!("{e:#}")),
-                        }
-                        close = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        close = true;
-                    }
-                });
-            });
-        if close || !open {
+        let text = format!("Remove \"{name}\" from the library?");
+        // Health can be behind it.
+        let a = dialog::ask(ctx, "Remove game", "Remove game", self.health.is_some(), &text, "The game's files aren't touched.", |_| {}, &[("Remove", Look::Danger, ""), ("Cancel", Look::Plain, "")]);
+        if a.clicked == Some(0) {
+            match self.remove_games(&[id]) {
+                Ok(()) => self.toasts.success(format!("Removed {name}.")),
+                Err(e) => self.toasts.error(format!("{e:#}")),
+            }
+        }
+        if a.clicked.is_some() || a.closed {
             self.confirm_remove = None;
         }
     }
@@ -1902,33 +1894,20 @@ impl GamutApp {
     /// Confirms "Refresh metadata" for the selected games (it replaces their fetched fields).
     fn refresh_window(&mut self, ctx: &egui::Context) {
         let Some(ids) = self.confirm_refresh.clone() else { return };
-        let (mut close, mut open) = (false, true);
-        theme::dialog(ctx, "Refresh metadata", false, |ui| {
-            ui.set_max_width(480.0);
-            dialog_header(ui, "Refresh metadata", &mut open);
-            ui.label(format!(
-                "Fetch covers and metadata again for {} games? Their description, developer, publisher, \
-                 release date and genres are replaced, including edits you made to those.",
-                ids.len()
-            ));
-            ui.horizontal(|ui| {
-                if ui.button("Refresh").clicked() {
-                    let r = ids.iter().try_for_each(|&id| self.lib.requeue(id, true));
-                    match r {
-                        Ok(()) => self.toasts.success(format!("Refreshing {} games.", ids.len())),
-                        Err(e) => self.toasts.error(format!("{e:#}")),
-                    }
-                    self.hero = None;
-                    self.reload_all();
-                    self.workers.kick();
-                    close = true;
-                }
-                if ui.button("Cancel").clicked() {
-                    close = true;
-                }
-            });
-        });
-        if close || !open {
+        let text = format!("Fetch covers and metadata again for {} games?", ids.len());
+        let note = "Their description, developer, publisher, release date and genres are replaced, including edits you made to those.";
+        let a = dialog::ask(ctx, "Refresh metadata", "Refresh metadata", false, &text, note, |_| {}, &[("Refresh", Look::Main, ""), ("Cancel", Look::Plain, "")]);
+        if a.clicked == Some(0) {
+            let r = ids.iter().try_for_each(|&id| self.lib.requeue(id, true));
+            match r {
+                Ok(()) => self.toasts.success(format!("Refreshing {} games.", ids.len())),
+                Err(e) => self.toasts.error(format!("{e:#}")),
+            }
+            self.hero = None;
+            self.reload_all();
+            self.workers.kick();
+        }
+        if a.clicked.is_some() || a.closed {
             self.confirm_refresh = None;
         }
     }
@@ -2086,16 +2065,17 @@ impl GamutApp {
         let bulk = self.multi.len() > 1 && self.multi.contains(&id) && self.selected.is_none();
         let before = actions.len();
         let mut open = true;
-        let resp = theme::dialog(ctx, "game_menu", self.selected.is_some(), |ui| {
-            ui.set_width(300.0);
-            dialog_header(ui, if bulk { "Selected games" } else { &g.name }, &mut open);
-            ui.with_layout(Layout::top_down_justified(Align::Min), |ui| {
-                ui.spacing_mut().button_padding = vec2(14.0, 9.0);
-                if bulk {
-                    bulk_menu(ui, self.multi.len(), &self.collections, collections::active(&self.collections, self.collection), actions);
-                } else {
-                    context_menu(ui, &g, &self.collections, actions);
-                }
+        let title = if bulk { "Selected games" } else { &g.name };
+        let resp = dialog::show(ctx, "game_menu", title, dialog::Size::Text(336.0), self.selected.is_some(), &mut open, |ui| {
+            dialog::body(ui, "game_menu", false, false, |ui| {
+                ui.with_layout(Layout::top_down_justified(Align::Min), |ui| {
+                    ui.spacing_mut().button_padding = vec2(14.0, 9.0);
+                    if bulk {
+                        bulk_menu(ui, self.multi.len(), &self.collections, collections::active(&self.collections, self.collection), actions);
+                    } else {
+                        context_menu(ui, &g, &self.collections, actions);
+                    }
+                });
             });
         });
         if !open || actions.len() > before || resp.should_close() {
@@ -2110,24 +2090,16 @@ impl GamutApp {
             self.confirm_play = None;
             return;
         };
-        let (mut close, mut open) = (false, true);
-        let resp = theme::dialog(ctx, "confirm_play", self.selected.is_some(), |ui| {
-            ui.set_max_width(480.0);
-            dialog_header(ui, "Another game is running", &mut open);
-            ui.label(format!("\"{}\" is running. Steam runs one game at a time, so starting \"{}\" may close it.", o.name, g.name));
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                // Cancel first: it gets the controller focus, so a double press doesn't close the game.
-                if ui.button("Cancel").clicked() {
-                    close = true;
-                }
-                if ui.button(format!("Start {}", g.name)).clicked() {
-                    actions.push(Action::PlayAnyway(id));
-                    close = true;
-                }
-            });
-        });
-        if close || !open || resp.should_close() {
+        let text = format!("\"{}\" is running.", o.name);
+        let note = format!("Steam runs one game at a time, so starting \"{}\" may close it.", g.name);
+        let start = format!("Start {}", g.name);
+        // Cancel first: it gets the controller focus, so a double press doesn't close the game.
+        let buttons = [("Cancel", Look::Plain, ""), (start.as_str(), Look::Main, "")];
+        let a = dialog::ask(ctx, "confirm_play", "Another game is running", self.selected.is_some(), &text, &note, |_| {}, &buttons);
+        if a.clicked == Some(1) {
+            actions.push(Action::PlayAnyway(id));
+        }
+        if a.clicked.is_some() || a.closed || a.should_close {
             self.confirm_play = None;
         }
     }
@@ -2139,31 +2111,16 @@ impl GamutApp {
             self.confirm_hooks = None;
             return;
         };
-        let (mut close, mut open, mut pick) = (false, true, None);
-        let resp = theme::dialog(ctx, "confirm_hooks", self.selected.is_some(), |ui| {
-            ui.set_max_width(500.0);
-            dialog_header(ui, "Special K and ReShade", &mut open);
-            ui.label(format!(
-                "\"{}\" is a Vulkan game. Special K and ReShade together can crash Vulkan games. \
-                 Your choice is kept for this game (Edit → Launch changes it).",
-                g.name
-            ));
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if ui.button("Cancel").clicked() {
-                    close = true;
-                }
-                if ui.button("Special K only").clicked() {
-                    pick = Some((true, false));
-                }
-                if ui.button("ReShade only").clicked() {
-                    pick = Some((false, true));
-                }
-                if ui.button("Keep both").clicked() {
-                    pick = Some((true, true));
-                }
-            });
-        });
+        let text = format!("\"{}\" is a Vulkan game. Special K and ReShade together can crash Vulkan games.", g.name);
+        let note = "Your choice is kept for this game (Edit → Launch changes it).";
+        let buttons = ["Cancel", "Special K only", "ReShade only", "Keep both"].map(|t| (t, Look::Plain, ""));
+        let a = dialog::ask(ctx, "confirm_hooks", "Special K and ReShade", self.selected.is_some(), &text, note, |_| {}, &buttons);
+        let pick = match a.clicked {
+            Some(1) => Some((true, false)),
+            Some(2) => Some((false, true)),
+            Some(3) => Some((true, true)),
+            _ => None,
+        };
         if let Some((sk, rs)) = pick {
             let r = self.lib.set_hooks(id, Some(sk), Some(rs)).and_then(|_| {
                 // ReShade's Vulkan layer stays active while its files are there.
@@ -2181,9 +2138,8 @@ impl GamutApp {
                 }
                 Err(e) => self.toasts.error(format!("Saving the choice failed: {e:#}")),
             }
-            close = true;
         }
-        if close || !open || resp.should_close() {
+        if a.clicked.is_some() || a.closed || a.should_close {
             self.confirm_hooks = None;
         }
     }
@@ -2195,29 +2151,17 @@ impl GamutApp {
             self.confirm_stop = None;
             return;
         };
-        let (mut close, mut open) = (false, true);
-        let mut act: Option<bool> = None;
-        theme::dialog(ctx, "Close game", false, |ui| {
-            ui.set_max_width(460.0);
-            dialog_header(ui, "Close game", &mut open);
-            ui.label(format!("Close \"{}\"? Unsaved progress may be lost.", g.name));
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if ui.button("Close game").on_hover_text("Asks the game to quit, like clicking its X").clicked() {
-                    act = Some(false);
-                }
-                if ui
-                    .add(egui::Button::new(RichText::new("Force close").color(Color32::WHITE)).fill(theme::DANGER()))
-                    .on_hover_text("Ends the game's processes immediately")
-                    .clicked()
-                {
-                    act = Some(true);
-                }
-                if ui.button("Cancel").clicked() {
-                    close = true;
-                }
-            });
-        });
+        let buttons = [
+            ("Close game", Look::Plain, "Asks the game to quit, like clicking its X"),
+            ("Force close", Look::Danger, "Ends the game's processes immediately"),
+            ("Cancel", Look::Plain, ""),
+        ];
+        let a = dialog::ask(ctx, "Close game", "Close game", false, &format!("Close \"{}\"?", g.name), "Unsaved progress may be lost.", |_| {}, &buttons);
+        let act = match a.clicked {
+            Some(0) => Some(false),
+            Some(1) => Some(true),
+            _ => None,
+        };
         if let Some(force) = act {
             let session = self.workers.sessions.lock().unwrap().get(&id).cloned();
             let mut pids: Vec<u32> = gamut_core::procs::under(&gamut_core::procs::game_dirs(&g)).into_iter().map(|(p, _)| p).collect();
@@ -2255,85 +2199,15 @@ impl GamutApp {
             } else {
                 log::info!("asked {} to close", g.name);
             }
-            close = true;
         }
-        if close || !open {
+        if a.clicked.is_some() || a.closed {
             self.confirm_stop = None;
         }
     }
 
     fn playnite_window(&mut self, ctx: &egui::Context) {
         let Some((dir, sum)) = self.playnite.as_ref() else { return };
-        let mut open = true;
-        let (mut go, mut cancel, mut ask, mut back) = (false, false, false, false);
-        let sure = self.playnite_sure;
-        theme::dialog(ctx, "Import from Playnite", false, |ui| {
-                ui.set_width(520.0);
-                dialog_header(ui, "Import from Playnite", &mut open);
-                ui.label(theme::hint(&dir.display().to_string()));
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    theme::tile(ui, "Games", &sum.games.to_string(), None);
-                    theme::tile(ui, "Covers", &sum.covers.to_string(), None);
-                    theme::tile(ui, "Backgrounds", &sum.backgrounds.to_string(), None);
-                });
-                ui.add_space(6.0);
-                ScrollArea::vertical().max_height(380.0).auto_shrink([false, true]).show(ui, |ui| {
-                    let table = |ui: &mut Ui, title: &str, rows: &[(String, usize)]| {
-                        if rows.is_empty() {
-                            return;
-                        }
-                        theme::section(ui, title);
-                        egui::Grid::new(title).num_columns(2).striped(true).spacing([24.0, 6.0]).show(ui, |ui| {
-                            for (k, n) in rows {
-                                ui.add(egui::Label::new(k).wrap());
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new(n.to_string()).strong()));
-                                ui.end_row();
-                            }
-                        });
-                        ui.add_space(8.0);
-                    };
-                    table(ui, "Can be started", &sum.playable);
-                    table(ui, "Imported without a way to start", &sum.unplayable);
-                    table(ui, "Why some can't start", &sum.reasons);
-                });
-                ui.add_space(6.0);
-                ui.label(theme::hint(
-                    "Steam games merge into your existing ones (playtime and last played keep the higher value, \
-                     favorites and hidden are added). Playnite's covers and backgrounds replace Gamut's. \
-                     Importing again later updates the same games instead of duplicating them.",
-                ));
-                ui.add_space(10.0);
-                if sure {
-                    ui.label(
-                        RichText::new(
-                            "Are you sure? For every matching game, Playnite's description, tags, genres, developer, \
-                             publisher, release date, series, scores and completion replace Gamut's, including \
-                             anything you edited here. Covers and backgrounds are replaced too, and so are launch \
-                             settings for non-Steam games. This can't be undone.",
-                        )
-                        .color(theme::DANGER()),
-                    );
-                    ui.add_space(8.0);
-                }
-                ui.horizontal(|ui| {
-                    if sure {
-                        if ui.add(egui::Button::new(RichText::new("Yes, overwrite").color(Color32::WHITE)).fill(theme::DANGER())).clicked() {
-                            go = true;
-                        }
-                        if ui.button("Back").clicked() {
-                            back = true;
-                        }
-                    } else {
-                        if ui.add(egui::Button::new(RichText::new("Import").color(Color32::WHITE)).fill(ACCENT())).clicked() {
-                            ask = true;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            cancel = true;
-                        }
-                    }
-                });
-            });
+        let PlayniteDo { go, cancel, ask, back } = playnite_popup(ctx, dir, sum, self.playnite_sure, self.settings.is_some());
         if ask {
             self.playnite_sure = true;
         } else if back {
@@ -2344,11 +2218,81 @@ impl GamutApp {
             self.playnite = None;
             self.playnite_sure = false;
             self.settings = None;
-        } else if cancel || !open {
+        } else if cancel {
             self.playnite = None;
             self.playnite_sure = false;
         }
     }
+}
+
+/// What was clicked in the Playnite import popup.
+#[derive(Debug, Default, PartialEq)]
+struct PlayniteDo {
+    go: bool,
+    cancel: bool,
+    ask: bool,
+    back: bool,
+}
+
+/// What a Playnite import would bring in; `sure` is its second step.
+fn playnite_popup(ctx: &egui::Context, dir: &std::path::Path, sum: &gamut_core::playnite::Summary, sure: bool, stacked: bool) -> PlayniteDo {
+    let (mut out, mut open) = (PlayniteDo::default(), true);
+    dialog::show(ctx, "Import from Playnite", "Import from Playnite", dialog::Size::Cards(640.0), stacked, &mut open, |ui| {
+        if sure {
+            dialog::bar(ui, |ui| {
+                let fill = tint::blend(CARD(), theme::DANGER(), 0.2);
+                let frame = egui::Frame::new().fill(fill).stroke(Stroke::new(1.0, theme::DANGER())).corner_radius(8).inner_margin(12);
+                frame.show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new("Are you sure? This can't be undone.").font(theme::bold(theme::body() + 1.0)).color(theme::TEXT()));
+                    ui.label(theme::note(
+                        "For every matching game, Playnite's description, tags, genres, developer, publisher, release date, series, \
+                         scores and completion replace Gamut's, including anything you edited here. Covers and backgrounds are \
+                         replaced too, and so are launch settings for non-Steam games.",
+                    ).color(theme::TEXT()));
+                });
+            });
+        }
+        dialog::body(ui, "playnite", false, true, |ui| {
+            ui.add(egui::Label::new(theme::note(&dir.display().to_string())).truncate());
+            ui.horizontal_wrapped(|ui| {
+                theme::tile(ui, "Games", &sum.games.to_string(), None);
+                theme::tile(ui, "Covers", &sum.covers.to_string(), None);
+                theme::tile(ui, "Backgrounds", &sum.backgrounds.to_string(), None);
+            });
+            crate::editor::gap(ui);
+            let table = |ui: &mut Ui, title: &str, rows: &[(String, usize)]| {
+                if rows.is_empty() {
+                    return;
+                }
+                theme::card(ui, title, |ui| {
+                    for (k, n) in rows {
+                        dialog::line(ui, |ui| _ = ui.label(k), |ui| _ = ui.label(RichText::new(n.to_string()).font(theme::bold(theme::body()))));
+                    }
+                });
+                crate::editor::gap(ui);
+            };
+            table(ui, "Can be started", &sum.playable);
+            table(ui, "Imported without a way to start", &sum.unplayable);
+            table(ui, "Why some can't start", &sum.reasons);
+            ui.label(theme::note(
+                "Steam games merge into your existing ones (playtime and last played keep the higher value, \
+                 favorites and hidden are added). Playnite's covers and backgrounds replace Gamut's. \
+                 Importing again later updates the same games instead of duplicating them.",
+            ));
+        });
+        dialog::footer(ui, "", |ui| {
+            if sure {
+                out.go = dialog::danger_button(ui, "Yes, overwrite").clicked();
+                out.back = dialog::button(ui, true, "Back").clicked();
+            } else {
+                out.ask = dialog::main_button(ui, true, "Import").clicked();
+                out.cancel = dialog::button(ui, true, "Cancel").clicked();
+            }
+        });
+    });
+    out.cancel |= !open;
+    out
 }
 
 impl GamutApp {
@@ -2509,19 +2453,6 @@ fn art_pill(ui: &mut Ui, c: egui::Pos2, text: &str, salt: &str) -> bool {
 }
 
 /// Dialog title row with a close button (also Esc); clears `open` when used.
-pub(crate) fn dialog_header(ui: &mut Ui, title: &str, open: &mut bool) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(title).size(17.0).color(Color32::WHITE));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let r = theme::x_button(ui, 28.0).on_hover_text("Close (Esc)");
-            if r.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                *open = false;
-            }
-        });
-    });
-    ui.add_space(4.0);
-}
-
 /// Round close "X" button; clears `selected` when clicked.
 fn close_button(ui: &mut Ui, c: egui::Pos2, selected: &mut Option<i64>) {
     let rect = Rect::from_center_size(c, vec2(32.0, 32.0));
@@ -3561,5 +3492,68 @@ mod tests {
         for t in ["The ultimate hunting experience awaits you in Monster Hunter Wilds.", "- Online co-op", "and thrive", "Play cards in ascending mana order to land devastating combos!"] {
             assert!(!super::is_heading(t), "{t}");
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn popup_samples() -> dialog::testing::Samples {
+    use dialog::testing::LONG;
+    let sum = gamut_core::playnite::Summary {
+        games: 1234,
+        covers: 1200,
+        backgrounds: 987,
+        playable: vec![("Steam".into(), 500), (LONG.into(), 20)],
+        unplayable: vec![("GOG".into(), 30)],
+        reasons: (0..12).map(|i| (format!("Reason {i}: {LONG}"), i)).collect(),
+    };
+    let playnite = |sure| {
+        let sum = sum.clone();
+        let dir = std::path::PathBuf::from("C:\\Users\\Someone\\AppData\\Roaming\\A long folder name\\Another long folder name\\Playnite");
+        Box::new(move |ctx: &egui::Context| _ = playnite_popup(ctx, &dir, &sum, sure, true)) as Box<dyn FnMut(&egui::Context)>
+    };
+    let question = |ctx: &egui::Context| {
+        let start = format!("Start {LONG}");
+        let text = format!("\"{LONG}\" is running.");
+        dialog::ask(ctx, "question", "Another game is running", true, &text, LONG, |_| {}, &[("Cancel", Look::Plain, ""), (&start, Look::Main, "")]);
+    };
+    let hooks = |ctx: &egui::Context| {
+        let buttons = ["Cancel", "Special K only", "ReShade only", "Keep both"].map(|t| (t, Look::Plain, ""));
+        dialog::ask(ctx, "hooks", "Special K and ReShade", true, LONG, LONG, |_| {}, &buttons);
+    };
+    let mut all: dialog::testing::Samples = vec![
+        ("playnite", "Import from Playnite".into(), playnite(false)),
+        ("playnite sure", "Import from Playnite".into(), playnite(true)),
+        ("question", "question".into(), Box::new(question)),
+        ("hooks", "hooks".into(), Box::new(hooks)),
+    ];
+    all.extend(collections::samples());
+    all.extend(stores::samples());
+    all
+}
+
+#[cfg(test)]
+mod playnite_tests {
+    use super::*;
+
+    #[test]
+    fn asks_twice() {
+        let _colors = theme::COLORS.read();
+        let click = |sure, text: Option<&str>| {
+            let mut got = PlayniteDo::default();
+            let mut run = dialog::testing::Run::new(vec2(1280.0, 720.0));
+            let mut draw = |ctx: &egui::Context| got = playnite_popup(ctx, std::path::Path::new("x"), &Default::default(), sure, false);
+            run.frames(&mut draw);
+            match text {
+                Some(t) => run.click(t, &mut draw),
+                None => run.key(Key::Escape, &mut draw),
+            }
+            got
+        };
+        let none = PlayniteDo::default;
+        assert_eq!(click(false, Some("Import")), PlayniteDo { ask: true, ..none() });
+        assert_eq!(click(false, Some("Cancel")), PlayniteDo { cancel: true, ..none() });
+        assert_eq!(click(true, Some("Yes, overwrite")), PlayniteDo { go: true, ..none() });
+        assert_eq!(click(true, Some("Back")), PlayniteDo { back: true, ..none() });
+        assert_eq!(click(true, None), PlayniteDo { cancel: true, ..none() });
     }
 }

@@ -1,17 +1,14 @@
 //! The Settings popup: tabs of cards like Edit game, on a copy of the settings that Save applies.
 use super::*;
+use crate::dialog::{self, FOOTER, HEADER, PAD};
 use crate::editor::{self, gap, row, scaled};
 use crate::keycheck::{self, KeyChecks};
-use crate::theme::{ACCENT_2, TEXT};
 use egui::{UiBuilder, Vec2};
 use crate::workers::Latest;
 use gamut_core::specialk::update::{newer, Status};
 use std::path::PathBuf;
 
 const TABS: [&str; 6] = ["Library", "Stores", "Special K", "ReShade", "Backups", "General"];
-const PAD: f32 = 18.0;
-const HEADER: f32 = 56.0;
-const FOOTER: f32 = 60.0;
 
 /// What the tabs show besides the settings.
 struct Info {
@@ -52,18 +49,13 @@ fn popup_size(screen: Vec2) -> Vec2 {
 fn frame(ctx: &egui::Context, tab: &mut usize, changed: bool, body: impl FnOnce(&mut Ui, usize)) -> (bool, bool) {
     let size = popup_size(ctx.content_rect().size());
     let (mut save, mut open) = (false, true);
-    let frame = egui::Frame::new()
-        .fill(theme::BG())
-        .stroke(Stroke::new(1.0, theme::BORDER()))
-        .corner_radius(12)
-        .shadow(ctx.global_style().visuals.window_shadow);
-    theme::popup(ctx, egui::Id::unique("Settings"), frame, Color32::TRANSPARENT, |ui| {
+    theme::popup(ctx, egui::Id::unique("Settings"), dialog::frame(ctx, theme::BG()), Color32::TRANSPARENT, |ui| {
         ui.set_min_size(size);
         ui.set_max_size(size);
         let all = Rect::from_min_size(ui.cursor().min, size);
         let (head, rest) = all.split_top_bottom_at_y(all.top() + HEADER);
         let (mid, foot) = rest.split_top_bottom_at_y(rest.bottom() - FOOTER);
-        header(ui, head, &mut open);
+        dialog::header(ui, head, "Settings", "Close without saving (Esc)", &mut open);
         let tabs = Rect::from_min_max(mid.min + vec2(PAD, 12.0), mid.max - vec2(PAD, 0.0));
         let tabs = ui.scope_builder(UiBuilder::new().max_rect(tabs), |ui| tabs_ui(ui, tab)).response.rect;
         let mid = mid.with_min_y(tabs.bottom() + 12.0);
@@ -73,24 +65,12 @@ fn frame(ctx: &egui::Context, tab: &mut usize, changed: bool, body: impl FnOnce(
             area.show(ui, |ui| {
                 let margin = egui::Margin { left: PAD as i8, right: PAD as i8, top: 2, bottom: 14 };
                 egui::Frame::new().inner_margin(margin).show(ui, |ui| body(ui, *tab));
+                dialog::follow_focus(ui);
             });
         });
         save = footer(ui, foot, changed, &mut open);
     });
     (save, open)
-}
-
-fn header(ui: &mut Ui, rect: Rect, open: &mut bool) {
-    let top = CornerRadius { nw: 11, ne: 11, sw: 0, se: 0 };
-    ui.painter().add(tint::strip(ui.ctx(), rect, top));
-    let title = ui.painter().layout_no_wrap("Settings".into(), theme::bold(theme::body() + 6.0), TEXT());
-    let at = pos2(rect.left() + PAD, rect.center().y - title.size().y / 2.0);
-    ui.painter().galley(at, title, TEXT());
-    let x = Rect::from_center_size(pos2(rect.right() - PAD - 14.0, rect.center().y), Vec2::splat(28.0));
-    let r = ui.scope_builder(UiBuilder::new().max_rect(x), |ui| theme::x_button(ui, 28.0)).inner;
-    if r.on_hover_text("Close without saving (Esc)").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
-        *open = false;
-    }
 }
 
 fn tabs_ui(ui: &mut Ui, tab: &mut usize) {
@@ -106,17 +86,14 @@ fn tabs_ui(ui: &mut Ui, tab: &mut usize) {
 
 /// Cancel and Save, always visible. True when Save was clicked.
 fn footer(ui: &mut Ui, rect: Rect, changed: bool, open: &mut bool) -> bool {
-    let bottom = CornerRadius { nw: 0, ne: 0, sw: 11, se: 11 };
-    ui.painter().rect_filled(rect, bottom, theme::PANEL());
-    ui.painter().hline(rect.x_range(), rect.top(), Stroke::new(1.0, theme::edge()));
+    dialog::paint_footer(ui, rect);
     let inner = UiBuilder::new().max_rect(rect.shrink2(vec2(PAD, 0.0))).layout(Layout::right_to_left(Align::Center));
     ui.scope_builder(inner, |ui| {
         theme::raised_widgets(ui);
-        if ui.add(egui::Button::new("Cancel").min_size(vec2(90.0, 36.0))).clicked() {
+        if dialog::button(ui, true, "Cancel").clicked() {
             *open = false;
         }
-        let text = RichText::new("Save").size(theme::body() + 1.0);
-        let save = tint::sized_button(ui, true, text, vec2(120.0, 36.0), ACCENT(), ACCENT_2()).clicked();
+        let save = dialog::main_button(ui, true, "Save").clicked();
         if changed {
             ui.add_space(6.0);
             ui.label(RichText::new("Unsaved changes").color(TEXT_DIM()));

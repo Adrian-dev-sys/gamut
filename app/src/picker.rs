@@ -1,4 +1,5 @@
 //! Cover/banner/icon picker: SteamGridDB, IGDB, VNDB and official Steam art for a game, or a local file.
+use crate::dialog;
 use crate::theme::{self, ACCENT, CARD, TEXT_DIM};
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use egui::{vec2, ColorImage, CornerRadius, RichText, Sense, Stroke, TextureHandle, TextureOptions};
@@ -459,29 +460,21 @@ impl Picker {
         }
         let screen = ctx.content_rect();
         let size = vec2((screen.width() * 0.8).min(1100.0), (screen.height() * 0.88).min(980.0));
-        let mut close = false;
-        let what = self.kind.name();
-        let resp = theme::dialog(ctx, "art_picker", true, |ui| {
-            ui.set_width(size.x);
-            let top = ui.cursor().top();
-            ui.horizontal(|ui| {
-                ui.heading(format!("Choose a {what}"));
-                ui.label(theme::hint(&self.game_name));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Close").clicked() {
-                        close = true;
-                    }
-                    if ui.add_enabled(!self.applying, egui::Button::new("From file…")).clicked() {
-                        if let Some(p) = rfd::FileDialog::new().add_filter("Images", &["jpg", "jpeg", "png", "webp"]).pick_file() {
-                            self.apply(ctx, Err(p));
-                        }
-                    }
+        let (mut close, mut open) = (false, true);
+        let title = format!("Choose a {} · {}", self.kind.name(), self.game_name);
+        let resp = dialog::show(ctx, "art_picker", &title, dialog::Size::Full(size), true, &mut open, |ui| {
+            dialog::bar(ui, |ui| {
+                // First, for controllers.
+                let mut file = false;
+                dialog::line(ui, |_| {}, |ui| {
+                    close = ui.button("Close").clicked();
+                    file = ui.add_enabled(!self.applying, egui::Button::new("From file…")).clicked();
                 });
-            });
-            ui.add_space(4.0);
-            {
-                ui.horizontal(|ui| {
-                    let r = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search by name").desired_width(320.0));
+                if file && let Some(p) = rfd::FileDialog::new().add_filter("Images", &["jpg", "jpeg", "png", "webp"]).pick_file() {
+                    self.apply(ctx, Err(p));
+                }
+                theme::toolbar(ui, |ui| {
+                    let r = crate::editor::field_ui(ui, |ui| ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search by name").desired_width(320.0)));
                     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if (ui.button("Search").clicked() || enter) && !self.query.trim().is_empty() {
                         self.chosen = None;
@@ -494,12 +487,20 @@ impl Picker {
                         ui.spinner();
                     }
                 });
-            }
-            {
+                if let Some(n) = &self.note {
+                    ui.label(theme::note(n));
+                }
+            });
+            let tile = match self.kind {
+                ArtKind::Cover => vec2(150.0, 225.0),
+                ArtKind::Banner => vec2(330.0, 107.0),
+                ArtKind::Icon => vec2(96.0, 96.0),
+            };
+            let mut picked = None;
+            dialog::body(ui, "art", true, false, |ui| {
                 if !self.matches.is_empty() {
-                    ui.add_space(2.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(theme::caption("Game"));
+                    theme::toolbar(ui, |ui| {
+                        ui.label(RichText::new("Game").color(TEXT_DIM()));
                         let mut pick = None;
                         for (i, m) in self.matches.iter().enumerate().take(12) {
                             let label = match m.year {
@@ -515,23 +516,8 @@ impl Picker {
                             self.choose(ctx, i);
                         }
                     });
+                    ui.add_space(6.0);
                 }
-            }
-            if let Some(n) = &self.note {
-                ui.add_space(4.0);
-                ui.label(theme::hint(n));
-            }
-            ui.add_space(6.0);
-            ui.separator();
-            let tile = match self.kind {
-                ArtKind::Cover => vec2(150.0, 225.0),
-                ArtKind::Banner => vec2(330.0, 107.0),
-                ArtKind::Icon => vec2(96.0, 96.0),
-            };
-            let mut picked = None;
-            // The grid fills whatever height the header left over.
-            let grid_h = (size.y - (ui.cursor().top() - top)).max(240.0);
-            egui::ScrollArea::vertical().min_scrolled_height(grid_h).max_height(grid_h).auto_shrink([false, false]).show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
                     for (i, t) in self.tiles.iter().enumerate().filter(|(_, t)| !t.failed) {
@@ -577,7 +563,9 @@ impl Picker {
                 self.apply(ctx, Ok(url));
             }
         });
-        if close || resp.should_close() {
+        // Always called: it uses up Esc, which would also close Edit game behind it.
+        let outside = resp.should_close();
+        if close || !open || outside {
             self.search_round.fetch_add(1, Ordering::SeqCst);
             self.art_round.fetch_add(1, Ordering::SeqCst);
             Outcome::Closed
@@ -585,4 +573,47 @@ impl Picker {
             Outcome::Open
         }
     }
+}
+
+#[cfg(test)]
+pub fn samples() -> crate::dialog::testing::Samples {
+    let sample = |kind| {
+        let (tx, rx) = unbounded();
+        let found = |i: usize| SgdbMatch { path: format!("game/{i}"), name: if i % 2 == 0 { crate::dialog::testing::LONG[..60].into() } else { format!("Game {i}") }, year: Some(2000 + i as i32) };
+        let tile = |i: u32| Tile { art: SgdbArt { url: String::new(), thumb: String::new(), width: 600 + i, height: 900, source: None }, tex: None, failed: false };
+        let empty = std::path::PathBuf::new;
+        let mut p = Picker {
+            id: 1,
+            kind,
+            game_name: crate::dialog::testing::LONG.into(),
+            has_cover: false,
+            cover_state: 0,
+            nsfw: false,
+            key: String::new(),
+            paths: Paths { root: empty(), db: empty(), config: empty(), covers: empty(), thumbs: empty(), heroes: empty(), icons: empty() },
+            query: "Game".into(),
+            matches: (0..12).map(found).collect(),
+            pinned: Vec::new(),
+            sgdb: Vec::new(),
+            igdb: Vec::new(),
+            vndb: Vec::new(),
+            sgdb_done: true,
+            igdb_done: true,
+            vndb_done: true,
+            igdb_cfg: None,
+            vn: false,
+            chosen: Some(1),
+            tiles: (0..40).map(tile).collect(),
+            busy: true,
+            applying: false,
+            note: Some("SteamGridDB has no covers for this game. Try another match or search.".into()),
+            search_round: Default::default(),
+            art_round: Default::default(),
+            auto: false,
+            tx,
+            rx,
+        };
+        Box::new(move |ctx: &egui::Context| _ = p.show(ctx)) as Box<dyn FnMut(&egui::Context)>
+    };
+    [("covers", ArtKind::Cover), ("banners", ArtKind::Banner), ("icons", ArtKind::Icon)].map(|(name, kind)| (name, "art_picker".to_string(), sample(kind))).into()
 }

@@ -48,4 +48,4 @@ series`) are added by `Library::migrate` on open. `user_version` 2 requeued game
 tables, and `playnite::report` formats it as text for the CLI.
 
 ## Confirmation
-The import dialog asks twice: **Import** shows what will be overwritten (metadata including Gamut edits, covers, backgrounds, launch settings of non-Steam games), and **Yes, overwrite** runs it. "Update descriptions only" is separate and keeps edited descriptions.
+The import dialog asks twice: **Import** shows a warning on top with what will be overwritten (metadata including Gamut edits, covers, backgrounds, launch settings of non-Steam games), and **Yes, overwrite** runs it. "Update descriptions only" is separate and keeps edited descriptions.

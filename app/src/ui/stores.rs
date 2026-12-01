@@ -6,6 +6,8 @@ use gamut_core::stores::{battlenet, ea, epic, playstation, xbox_account, Account
 use gamut_core::health;
 use std::collections::HashMap;
 
+const REVIEW: dialog::Size = dialog::Size::Full(vec2(800.0, 720.0));
+
 pub(super) struct Review {
     store: Store,
     plan: Vec<Planned>,
@@ -378,76 +380,7 @@ fn pasted_sign_in(ui: &mut Ui, store: Store, i: &Info, pasted: &mut String, out:
 impl GamutApp {
     pub(super) fn several_window(&mut self, ctx: &egui::Context) {
         let Some(w) = self.several.as_mut() else { return };
-        let (mut open, mut hide) = (true, None::<Vec<i64>>);
-        let find = |id: &i64| self.games.iter().find(|g| g.id == *id);
-        let groups: Vec<Vec<&Game>> = w.groups.iter().map(|ids| ids.iter().filter_map(find).collect::<Vec<_>>()).filter(|gs| gs.len() > 1).collect();
-        let others = |gs: &[&Game], keep: &str| -> Vec<i64> { gs.iter().filter(|g| health::store(g) != keep).map(|g| g.id).collect() };
-        let screen = ctx.content_rect();
-        let size = vec2(720.0_f32.min(screen.width() - 80.0), 620.0_f32.min(screen.height() - 120.0));
-        let resp = theme::dialog(ctx, "several_stores", false, |ui| {
-            ui.set_min_size(size);
-            ui.set_max_size(size);
-            dialog_header(ui, "Games on several stores", &mut open);
-            if groups.is_empty() {
-                ui.label("No game has visible copies on more than one store.");
-                return;
-            }
-            ui.label(theme::hint(
-                "Sometimes a different edition. Hidden copies stay in the library (Hidden filter) and nothing is uninstalled. \
-                 Games you leave alone keep all their copies.",
-            ));
-            let mut names: Vec<&str> = groups.iter().flatten().map(|g| health::store(g)).collect();
-            names.sort_unstable();
-            names.dedup();
-            ui.horizontal_wrapped(|ui| {
-                ui.label(format!("For all {} games:", groups.len()));
-                for s in names {
-                    if ui.button(format!("Keep {s}")).on_hover_text(format!("Hide the other copies of games that have a {s} one")).clicked() {
-                        w.keep = Some(s.to_string());
-                    }
-                }
-            });
-            if let Some(s) = w.keep.clone() {
-                let ids: Vec<i64> = groups.iter().filter(|gs| gs.iter().any(|g| health::store(g) == s)).flat_map(|gs| others(gs, &s)).collect();
-                let installed = ids.iter().filter_map(find).filter(|g| g.installed).count();
-                ui.horizontal(|ui| {
-                    let note = if installed > 0 { format!(" ({installed} installed)") } else { String::new() };
-                    ui.label(format!("Hide {} copies{note} that aren't from {s}?", ids.len()));
-                    if ui.add_enabled(!ids.is_empty(), egui::Button::new(RichText::new("Hide them").color(ACCENT()))).clicked() {
-                        hide = Some(ids);
-                    }
-                    if ui.button("Cancel").clicked() {
-                        w.keep = None;
-                    }
-                });
-            }
-            ui.add_space(6.0);
-            ScrollArea::vertical().max_height(ui.available_height()).auto_shrink([false, false]).show(ui, |ui| {
-                for gs in &groups {
-                    crate::health_ui::card(ui, |ui| {
-                        for g in gs {
-                            ui.horizontal(|ui| {
-                                let s = health::store(g);
-                                ui.label(&g.name);
-                                let mut info = s.to_string();
-                                if g.installed {
-                                    info += " · installed";
-                                }
-                                if g.playtime_min > 0 {
-                                    info += &format!(" · {} played", util::playtime(g.playtime_min));
-                                }
-                                ui.label(theme::hint(&info));
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ui.button(format!("Keep {s}")).on_hover_text("Hide the copies from other stores").clicked() {
-                                        hide = Some(others(gs, s));
-                                    }
-                                });
-                            });
-                        }
-                    });
-                }
-            });
-        });
+        let (hide, close) = several_popup(ctx, w, &self.games, self.settings.is_some());
         if let Some(ids) = hide {
             let r = ids.iter().try_for_each(|&id| self.lib.set_hidden(id, true));
             self.reload_all();
@@ -456,7 +389,7 @@ impl GamutApp {
                 Ok(()) => self.toasts.success(format!("Hid {} {}. The Hidden filter shows them.", ids.len(), if ids.len() == 1 { "game" } else { "games" })),
                 Err(e) => self.toasts.error(format!("Hiding games failed: {e:#}")),
             }
-        } else if !open || resp.should_close() {
+        } else if close {
             self.several = None;
         }
     }
@@ -494,157 +427,7 @@ impl GamutApp {
 
     pub(super) fn review_window(&mut self, ctx: &egui::Context) {
         let Some(r) = self.store_review.as_mut() else { return };
-        let (mut close, mut open, mut apply) = (false, true, false);
-        let name = |id: i64| self.games.iter().find(|g| g.id == id).map_or(format!("#{id}"), |g| match &g.platform {
-            Some(p) if !p.starts_with("PC") => format!("{} ({p})", g.name),
-            _ => g.name.clone(),
-        });
-        let full = |p: &Planned| p.game.platform.as_ref().map_or(p.game.name.clone(), |c| format!("{} ({c})", p.game.name));
-        let (mut known, mut doubts, mut new, mut also) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        let (left_out, shown): (Vec<&Planned>, Vec<&Planned>) = r.plan.iter().partition(|p| !r.plus && p.can_leave_out());
-        let plus_games = r.plan.iter().filter(|p| p.can_leave_out()).count();
-        let mut leave_out = !r.plus;
-        for p in shown.iter().copied() {
-            match &p.m {
-                Match::Linked(id) | Match::Exact(id) => known.push((p, *id)),
-                Match::Doubt(_) => doubts.push(p),
-                Match::New if p.is_clear() => new.push(p),
-                Match::New => also.push(p),
-            }
-        }
-        let screen = ctx.content_rect();
-        let size = vec2(720.0_f32.min(screen.width() - 80.0), 620.0_f32.min(screen.height() - 120.0));
-        let title = format!("Import from {}", r.store.name());
-        theme::dialog(ctx, &title, false, |ui| {
-            ui.set_min_size(size);
-            ui.set_max_size(size);
-            dialog_header(ui, &title, &mut open);
-            ui.label(format!(
-                "{} games: {} already in your library, {} to check, {} you may have elsewhere, {} new.",
-                shown.len(),
-                known.len(),
-                doubts.len(),
-                also.len(),
-                new.len()
-            ));
-            if let Some(s) = r.store.subscription() {
-                ui.checkbox(&mut leave_out, format!("Leave out {s} games ({plus_games})"))
-                    .on_hover_text(format!("Games you only have with {s}, not bought. Also applies to syncs. Games already in your library stay."));
-            }
-            ui.add_space(6.0);
-            ScrollArea::vertical().max_height(ui.available_height() - 52.0).auto_shrink([false, false]).show(ui, |ui| {
-                if !doubts.is_empty() {
-                    theme::section(ui, "May already be in your library");
-                    ui.label(theme::hint("Same name or folder as a game you have. Pick what each one is."));
-                    egui::Grid::new("doubts").num_columns(2).spacing([14.0, 6.0]).show(ui, |ui| {
-                        for p in &doubts {
-                            let Match::Doubt(cands) = &p.m else { continue };
-                            ui.label(full(p));
-                            let c = r.choice.entry(p.game.id.clone()).or_insert(Decision::Link(cands[0]));
-                            let text = |d: &Decision| match d {
-                                Decision::Link(id) => format!("Same as {}", name(*id)),
-                                Decision::Import => "Import as a new game".into(),
-                                Decision::Skip => "Don't import".into(),
-                            };
-                            egui::ComboBox::from_id_salt(("doubt", &p.game.id)).width(340.0).selected_text(text(c)).show_ui(ui, |ui| {
-                                for d in cands.iter().map(|id| Decision::Link(*id)).chain([Decision::Import, Decision::Skip]) {
-                                    let t = text(&d);
-                                    ui.selectable_value(c, d, t);
-                                }
-                            });
-                            ui.end_row();
-                        }
-                    });
-                    ui.add_space(10.0);
-                }
-                if !also.is_empty() {
-                    ui.horizontal(|ui| {
-                        theme::section(ui, "You may have these elsewhere");
-                        if ui.small_button("All").clicked() {
-                            also.iter().for_each(|p| _ = r.choice.insert(p.game.id.clone(), Decision::Import));
-                        }
-                        if ui.small_button("None").clicked() {
-                            also.iter().for_each(|p| _ = r.choice.insert(p.game.id.clone(), Decision::Skip));
-                        }
-                    });
-                    ui.label(theme::hint("Same game on another store, or another edition or version. Tick the ones you also want from this store."));
-                    for p in &also {
-                        let c = r.choice.entry(p.game.id.clone()).or_insert(Decision::Skip);
-                        let mut on = *c == Decision::Import;
-                        let rows: Vec<String> = p.also.iter().filter_map(|id| self.games.iter().find(|g| g.id == *id)).map(|g| format!("{} ({})", g.name, store_of(g))).collect();
-                        let state = if p.game.installed { "  (installed)" } else { "" };
-                        let why = if rows.is_empty() { "another version is in this list".into() } else { format!("you have {}", rows.join(", ")) };
-                        if ui.checkbox(&mut on, format!("{}{state}  ·  {why}", full(p))).changed() {
-                            *c = if on { Decision::Import } else { Decision::Skip };
-                        }
-                    }
-                    ui.add_space(10.0);
-                }
-                // PC games, then each console's.
-                let mut groups: Vec<Option<&str>> = new.iter().map(|p| p.game.platform.as_deref()).collect();
-                groups.sort();
-                groups.dedup();
-                for c in &groups {
-                    let new: Vec<&&Planned> = new.iter().filter(|p| p.game.platform.as_deref() == *c).collect();
-                    ui.horizontal(|ui| {
-                        theme::section(ui, &c.map_or("New".to_string(), |c| format!("New: {c} ({})", new.len())));
-                        if ui.small_button("All").clicked() {
-                            new.iter().for_each(|p| _ = r.choice.insert(p.game.id.clone(), Decision::Import));
-                        }
-                        if ui.small_button("None").clicked() {
-                            new.iter().for_each(|p| _ = r.choice.insert(p.game.id.clone(), Decision::Skip));
-                        }
-                    });
-                    if c.is_some() {
-                        ui.label(theme::hint("These can't be started or installed on this PC; they're added with their playtime."));
-                    }
-                    for p in &new {
-                        let c = r.choice.entry(p.game.id.clone()).or_insert(Decision::Import);
-                        let mut on = *c == Decision::Import;
-                        let label = if p.game.installed { format!("{}  (installed)", p.game.name) } else { p.game.name.clone() };
-                        if ui.checkbox(&mut on, label).changed() {
-                            *c = if on { Decision::Import } else { Decision::Skip };
-                        }
-                    }
-                    ui.add_space(6.0);
-                }
-                if !new.is_empty() {
-                    ui.label(theme::hint("Unticked games aren't imported or offered again (Settings → Stores can bring them back)."));
-                    ui.add_space(10.0);
-                }
-                if !left_out.is_empty() {
-                    egui::CollapsingHeader::new(format!("Left out: {} ({})", r.store.subscription().unwrap_or("Subscription"), left_out.len())).show(ui, |ui| {
-                        ui.label(theme::hint("If you own one of these (on disc, say), untick the option above and pick it from the list."));
-                        left_out.iter().for_each(|p| _ = ui.label(full(p)));
-                    });
-                }
-                if !known.is_empty() {
-                    egui::CollapsingHeader::new(format!("Already in your library ({})", known.len())).show(ui, |ui| {
-                        ui.label(theme::hint("Linked by their store id: their installed state and launch follow the store from now on."));
-                        for (p, id) in &known {
-                            let lib_name = name(*id);
-                            let same = sync::norm(&lib_name) == sync::norm(&p.game.name);
-                            let label = if same { p.game.name.clone() } else { format!("{}  →  {lib_name}", p.game.name) };
-                            ui.label(match r.store.subscription().filter(|_| p.game.subscription) {
-                                Some(s) => format!("{label}  ·  {s}"),
-                                None => label,
-                            });
-                        }
-                    });
-                }
-            });
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(RichText::new("Import").color(Color32::WHITE)).fill(ACCENT())).clicked() {
-                    apply = true;
-                }
-                if ui.button("Cancel").clicked() {
-                    close = true;
-                }
-                ui.label(theme::hint("Then kept in sync on start, hourly and with Refresh."));
-            });
-        });
-        r.plus = !leave_out;
+        let (apply, close) = review_popup(ctx, r, &self.games, self.settings.is_some());
         if apply {
             let mut r = self.store_review.take().unwrap();
             if !r.plus {
@@ -681,13 +464,242 @@ impl GamutApp {
                 }
                 Err(e) => self.toasts.error(format!("{} import failed: {e:#}", r.store.name())),
             }
-        } else if close || !open {
+        } else if close {
             self.store_review = None;
         }
         if self.store_review.is_none() && !self.reviews_next.is_empty() {
             self.workers.store_review(self.reviews_next.remove(0));
         }
     }
+}
+
+/// Games with copies on several stores. Returns the copies to hide, and whether to close.
+fn several_popup(ctx: &egui::Context, w: &mut Several, games: &[Game], stacked: bool) -> (Option<Vec<i64>>, bool) {
+    let (mut open, mut hide) = (true, None::<Vec<i64>>);
+    let find = |id: &i64| games.iter().find(|g| g.id == *id);
+    let groups: Vec<Vec<&Game>> = w.groups.iter().map(|ids| ids.iter().filter_map(find).collect::<Vec<_>>()).filter(|gs| gs.len() > 1).collect();
+    let others = |gs: &[&Game], keep: &str| -> Vec<i64> { gs.iter().filter(|g| health::store(g) != keep).map(|g| g.id).collect() };
+    let size = if groups.is_empty() { dialog::Size::Text(540.0) } else { REVIEW };
+    let resp = dialog::show(ctx, "several_stores", "Games on several stores", size, stacked, &mut open, |ui| {
+        if groups.is_empty() {
+            dialog::body(ui, "several", false, false, |ui| ui.label("No game has visible copies on more than one store."));
+            return;
+        }
+        let mut names: Vec<&str> = groups.iter().flatten().map(|g| health::store(g)).collect();
+        names.sort_unstable();
+        names.dedup();
+        dialog::bar(ui, |ui| {
+            theme::toolbar(ui, |ui| {
+                ui.label(format!("For all {} games:", groups.len()));
+                for s in names {
+                    if ui.button(format!("Keep {s}")).on_hover_text(format!("Hide the other copies of games that have a {s} one")).clicked() {
+                        w.keep = Some(s.to_string());
+                    }
+                }
+            });
+            let Some(s) = w.keep.clone() else { return };
+            theme::toolbar(ui, |ui| {
+                let ids: Vec<i64> = groups.iter().filter(|gs| gs.iter().any(|g| health::store(g) == s)).flat_map(|gs| others(gs, &s)).collect();
+                let installed = ids.iter().filter_map(find).filter(|g| g.installed).count();
+                let note = if installed > 0 { format!(" ({installed} installed)") } else { String::new() };
+                ui.label(format!("Hide {} copies{note} that aren't from {s}?", ids.len()));
+                if tint::sized_button(ui, !ids.is_empty(), RichText::new("Hide them"), vec2(100.0, 28.0), ACCENT(), theme::ACCENT_2()).clicked() {
+                    hide = Some(ids);
+                }
+                if ui.button("Cancel").clicked() {
+                    w.keep = None;
+                }
+            });
+        });
+        dialog::body(ui, "several", true, false, |ui| {
+            theme::card(ui, "Choose copies", |ui| {
+                ui.label(theme::note(
+                    "Sometimes a different edition. Hidden copies stay in the library (Hidden filter) and nothing is uninstalled. \
+                     Games you leave alone keep all their copies.",
+                ));
+                for gs in &groups {
+                    dialog::item(ui, |ui| {
+                        for g in gs {
+                            let s = health::store(g);
+                            let mut info = s.to_string();
+                            if g.installed {
+                                info += " · installed";
+                            }
+                            if g.playtime_min > 0 {
+                                info += &format!(" · {} played", util::playtime(g.playtime_min));
+                            }
+                            let text = |ui: &mut Ui| {
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    ui.label(RichText::new(&g.name).color(theme::TEXT()));
+                                    ui.label(theme::note(&info));
+                                });
+                            };
+                            dialog::line(ui, text, |ui| {
+                                if ui.button(format!("Keep {s}")).on_hover_text("Hide the copies from other stores").clicked() {
+                                    hide = Some(others(gs, s));
+                                }
+                            });
+                        }
+                    });
+                }
+            });
+        });
+    });
+    (hide, !open || resp.should_close())
+}
+
+/// What a store's import would do. Returns whether to import, and whether to close.
+fn review_popup(ctx: &egui::Context, r: &mut Review, games: &[Game], stacked: bool) -> (bool, bool) {
+    let (mut close, mut open, mut apply) = (false, true, false);
+    let name = |id: i64| games.iter().find(|g| g.id == id).map_or(format!("#{id}"), |g| match &g.platform {
+        Some(p) if !p.starts_with("PC") => format!("{} ({p})", g.name),
+        _ => g.name.clone(),
+    });
+    let full = |p: &Planned| p.game.platform.as_ref().map_or(p.game.name.clone(), |c| format!("{} ({c})", p.game.name));
+    let (mut known, mut doubts, mut new, mut also) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (left_out, shown): (Vec<&Planned>, Vec<&Planned>) = r.plan.iter().partition(|p| !r.plus && p.can_leave_out());
+    let plus_games = r.plan.iter().filter(|p| p.can_leave_out()).count();
+    let mut leave_out = !r.plus;
+    for p in shown.iter().copied() {
+        match &p.m {
+            Match::Linked(id) | Match::Exact(id) => known.push((p, *id)),
+            Match::Doubt(_) => doubts.push(p),
+            Match::New if p.is_clear() => new.push(p),
+            Match::New => also.push(p),
+        }
+    }
+    let choice = &mut r.choice;
+    let title = format!("Import from {}", r.store.name());
+    dialog::show(ctx, &title, &title, REVIEW, stacked, &mut open, |ui| {
+        dialog::bar(ui, |ui| {
+            theme::toolbar(ui, |ui| {
+                ui.label(format!(
+                    "{} games: {} already in your library, {} to check, {} you may have elsewhere, {} new.",
+                    shown.len(),
+                    known.len(),
+                    doubts.len(),
+                    also.len(),
+                    new.len()
+                ));
+                if let Some(s) = r.store.subscription() {
+                    ui.end_row();
+                    ui.checkbox(&mut leave_out, format!("Leave out {s} games ({plus_games})"))
+                        .on_hover_text(format!("Games you only have with {s}, not bought. Also applies to syncs. Games already in your library stay."));
+                }
+            });
+        });
+        dialog::body(ui, "review", true, true, |ui| {
+            if !doubts.is_empty() {
+                theme::card(ui, "May already be in your library", |ui| {
+                    ui.label(theme::note("Same name or folder as a game you have. Pick what each one is."));
+                    for p in &doubts {
+                        let Match::Doubt(cands) = &p.m else { continue };
+                        let c = choice.entry(p.game.id.clone()).or_insert(Decision::Link(cands[0]));
+                        let text = |d: &Decision| match d {
+                            Decision::Link(id) => format!("Same as {}", name(*id)),
+                            Decision::Import => "Import as a new game".into(),
+                            Decision::Skip => "Don't import".into(),
+                        };
+                        let w = (ui.available_width() * 0.5).min(editor::scaled(340.0));
+                        dialog::line(ui, |ui| _ = ui.label(full(p)), |ui| {
+                            editor::combo(ui, &format!("doubt {}", p.game.id), editor::combo_text(ui, &text(c), w), w, |ui| {
+                                for d in cands.iter().map(|id| Decision::Link(*id)).chain([Decision::Import, Decision::Skip]) {
+                                    let t = text(&d);
+                                    ui.selectable_value(c, d, t);
+                                }
+                            });
+                        });
+                    }
+                });
+                gap(ui);
+            }
+            let all_or_none = |ui: &mut Ui, choice: &mut HashMap<String, Decision>, list: &[&Planned]| {
+                ui.horizontal(|ui| {
+                    for (text, d) in [("All", Decision::Import), ("None", Decision::Skip)] {
+                        if ui.button(text).clicked() {
+                            list.iter().for_each(|p| _ = choice.insert(p.game.id.clone(), d.clone()));
+                        }
+                    }
+                });
+            };
+            if !also.is_empty() {
+                theme::card(ui, &format!("You may have these elsewhere ({})", also.len()), |ui| {
+                    ui.label(theme::note("Same game on another store, or another edition or version. Tick the ones you also want from this store."));
+                    all_or_none(ui, choice, &also);
+                    for p in &also {
+                        let c = choice.entry(p.game.id.clone()).or_insert(Decision::Skip);
+                        let mut on = *c == Decision::Import;
+                        let rows: Vec<String> = p.also.iter().filter_map(|id| games.iter().find(|g| g.id == *id)).map(|g| format!("{} ({})", g.name, store_of(g))).collect();
+                        let state = if p.game.installed { "  (installed)" } else { "" };
+                        let why = if rows.is_empty() { "another version is in this list".into() } else { format!("you have {}", rows.join(", ")) };
+                        if ui.checkbox(&mut on, format!("{}{state}  ·  {why}", full(p))).changed() {
+                            *c = if on { Decision::Import } else { Decision::Skip };
+                        }
+                    }
+                });
+                gap(ui);
+            }
+            // PC games, then each console's.
+            let mut groups: Vec<Option<&str>> = new.iter().map(|p| p.game.platform.as_deref()).collect();
+            groups.sort();
+            groups.dedup();
+            for c in &groups {
+                let new: Vec<&Planned> = new.iter().copied().filter(|p| p.game.platform.as_deref() == *c).collect();
+                let title = c.map_or("New".to_string(), |c| format!("New: {c}"));
+                theme::card(ui, &format!("{title} ({})", new.len()), |ui| {
+                    if c.is_some() {
+                        ui.label(theme::note("These can't be started or installed on this PC; they're added with their playtime."));
+                    }
+                    all_or_none(ui, choice, &new);
+                    for p in &new {
+                        let c = choice.entry(p.game.id.clone()).or_insert(Decision::Import);
+                        let mut on = *c == Decision::Import;
+                        let label = if p.game.installed { format!("{}  (installed)", p.game.name) } else { p.game.name.clone() };
+                        if ui.checkbox(&mut on, label).changed() {
+                            *c = if on { Decision::Import } else { Decision::Skip };
+                        }
+                    }
+                });
+                gap(ui);
+            }
+            if !new.is_empty() {
+                ui.label(theme::note("Unticked games aren't imported or offered again (Settings → Stores can bring them back)."));
+                gap(ui);
+            }
+            if left_out.is_empty() && known.is_empty() {
+                return;
+            }
+            theme::card(ui, "Other games", |ui| {
+                if !left_out.is_empty() {
+                    egui::CollapsingHeader::new(format!("Left out: {} ({})", r.store.subscription().unwrap_or("Subscription"), left_out.len())).show(ui, |ui| {
+                        ui.label(theme::note("If you own one of these (on disc, say), untick the option above and pick it from the list."));
+                        left_out.iter().for_each(|p| _ = ui.label(full(p)));
+                    });
+                }
+                if !known.is_empty() {
+                    egui::CollapsingHeader::new(format!("Already in your library ({})", known.len())).show(ui, |ui| {
+                        ui.label(theme::note("Linked by their store id: their installed state and launch follow the store from now on."));
+                        for (p, id) in &known {
+                            let lib_name = name(*id);
+                            let same = sync::norm(&lib_name) == sync::norm(&p.game.name);
+                            let label = if same { p.game.name.clone() } else { format!("{}  →  {lib_name}", p.game.name) };
+                            ui.label(match r.store.subscription().filter(|_| p.game.subscription) {
+                                Some(s) => format!("{label}  ·  {s}"),
+                                None => label,
+                            });
+                        }
+                    });
+                }
+            });
+        });
+        dialog::footer(ui, "Then kept in sync on start, hourly and with Refresh.", |ui| {
+            apply = dialog::main_button(ui, true, "Import").clicked();
+            close = dialog::button(ui, true, "Cancel").clicked();
+        });
+    });
+    r.plus = !leave_out;
+    (apply, close || !open)
 }
 
 /// Every store: `full` is signed in (some expired) with everything showing, otherwise new.
@@ -702,6 +714,94 @@ pub(super) fn sample(ui: &mut Ui, full: bool) {
         gap(ui);
     }
     let _ = several_card(ui);
+}
+
+#[cfg(test)]
+fn sample_review() -> (Review, Vec<Game>) {
+    use dialog::testing::LONG;
+    let games: Vec<Game> = (1..=6)
+        .map(|id| {
+            let mut g = Game::new_custom(if id % 2 == 0 { LONG.into() } else { format!("Mine {id}") }, None);
+            (g.id, g.playtime_min, g.store) = (id, 500, Some(["GOG", "Epic", "Steam"][id as usize % 3].into()));
+            g
+        })
+        .collect();
+    let planned = |n: usize, m: Match| Planned {
+        game: gamut_core::stores::StoreGame {
+            id: format!("id{n}"),
+            name: if n % 4 == 0 { format!("{LONG} {n}") } else { format!("Game {n}") },
+            installed: n % 3 == 0,
+            platform: (n >= 30).then(|| "PlayStation 5".into()),
+            ..Default::default()
+        },
+        m,
+        also: Vec::new(),
+        twin: false,
+    };
+    let mut plan: Vec<Planned> = vec![planned(1, Match::Doubt(vec![1, 2])), planned(4, Match::Doubt(vec![2])), planned(5, Match::Linked(5))];
+    plan.extend([6, 8].map(|n| Planned { also: vec![2, 3], ..planned(n, Match::New) }));
+    plan.extend((20..40).map(|n| planned(n, Match::New)));
+    (Review::new(Store::PlayStation, plan, true), games)
+}
+
+#[cfg(test)]
+pub(super) fn samples() -> dialog::testing::Samples {
+    let (mut r, games) = sample_review();
+    let copies = games.clone();
+    let mut several = Several { groups: vec![vec![1, 2, 3], vec![4, 5]], keep: Some("GOG".into()) };
+    vec![
+        ("review", "Import from PlayStation".into(), Box::new(move |ctx| _ = review_popup(ctx, &mut r, &games, true))),
+        ("several", "several_stores".into(), Box::new(move |ctx| _ = several_popup(ctx, &mut several, &copies, true))),
+        ("several none", "several_stores".into(), Box::new(|ctx| _ = several_popup(ctx, &mut Several::new(&[]), &[], true))),
+    ]
+}
+
+#[cfg(test)]
+mod popup_tests {
+    use super::*;
+    use dialog::testing::Run;
+
+    #[test]
+    fn review_changes_only_what_is_clicked() {
+        let _colors = theme::COLORS.read();
+        let click = |text: &str| {
+            let (mut r, games) = sample_review();
+            if text == "None" {
+                // Only the last console's card, so its button is the one on screen.
+                r.plan.drain(..21);
+            }
+            let mut got = (false, false);
+            let mut run = Run::new(vec2(1280.0, 800.0));
+            let mut draw = |ctx: &egui::Context| got = review_popup(ctx, &mut r, &games, false);
+            run.frames(&mut draw);
+            run.click(text, &mut draw);
+            let n = |d: Decision| r.choice.values().filter(|x| **x == d).count();
+            (got, n(Decision::Import), n(Decision::Skip), r.plus)
+        };
+        assert_eq!(click("Import"), ((true, false), 20, 2, true));
+        assert_eq!(click("Cancel"), ((false, true), 20, 2, true));
+        assert_eq!(click("None"), ((false, false), 16, 6, true));
+        assert!(!click("Leave out PlayStation Plus games (0)").3);
+    }
+
+    #[test]
+    fn several_hides_the_other_copies() {
+        let _colors = theme::COLORS.read();
+        let games = sample_review().1;
+        let click = |keep: Option<&str>, text: &str| {
+            let mut w = Several { groups: vec![vec![1, 2, 3]], keep: keep.map(Into::into) };
+            let mut got = (None, false);
+            let mut run = Run::new(vec2(1280.0, 800.0));
+            let mut draw = |ctx: &egui::Context| got = several_popup(ctx, &mut w, &games, false);
+            run.frames(&mut draw);
+            run.click(text, &mut draw);
+            (got, w.keep)
+        };
+        // Game 1 is Epic's, 2 Steam's and 3 GOG's; the last button with the text is the game's own.
+        assert_eq!(click(None, "Keep GOG"), ((Some(vec![1, 2]), false), None));
+        assert_eq!(click(Some("Epic"), "Hide them").0, (Some(vec![2, 3]), false));
+        assert_eq!(click(Some("Epic"), "Cancel"), ((None, false), None));
+    }
 }
 
 #[cfg(test)]
