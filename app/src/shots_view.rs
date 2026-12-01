@@ -5,7 +5,8 @@ use crate::stats_tab::fit;
 use crate::theme::{self, CARD, CARD_HI, TEXT, TEXT_DIM};
 use crate::thumbs::ThumbCache;
 use crate::gallery::{Family, Gallery};
-use crate::{editor, sharp, tint};
+use crate::sharp::{self, Look};
+use crate::{editor, tint};
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use egui::{vec2, Align2, Color32, ColorImage, CornerRadius, FontId, Key, Rect, RichText, Sense, TextureHandle, Ui};
 use gamut_core::gallery::List;
@@ -34,6 +35,8 @@ pub struct ShotsView {
     pub viewer: Option<Viewer>,
     pub gallery: Gallery,
     sharp: crate::sharp::Sharp,
+    /// The Gallery row's images.
+    tiles: crate::sharp::Sharp,
     controls: Controls,
     /// Whether the window was in full screen before the viewer changed that (undone when it closes).
     pub was_full: Option<bool>,
@@ -107,7 +110,7 @@ impl ShotsView {
                 }
             });
         }
-        ShotsView { all: Arc::new(Vec::new()), tex: HashMap::new(), req, done, frame: 0, viewer: None, gallery: Default::default(), sharp: Default::default(), controls: Default::default(), was_full: None, filter: Filter::default(), to_top: false }
+        ShotsView { all: Arc::new(Vec::new()), tex: HashMap::new(), req, done, frame: 0, viewer: None, gallery: Default::default(), sharp: Default::default(), tiles: Default::default(), controls: Default::default(), was_full: None, filter: Filter::default(), to_top: false }
     }
 
     /// New index; an open viewer keeps its shots (found by path).
@@ -203,6 +206,7 @@ fn paint_thumb(ui: &Ui, rect: Rect, r: &egui::Response, picture: Option<TextureH
 pub fn gallery(ui: &mut Ui, v: &mut ShotsView, family: &Family) {
     if v.gallery.show(family) {
         // Only one game's images stay in memory.
+        v.tiles.clear();
         v.tex.retain(|(path, _), _| path.extension().is_none_or(|x| x != "img"));
     }
     let list = v.gallery.list();
@@ -219,10 +223,13 @@ pub fn gallery(ui: &mut Ui, v: &mut ShotsView, family: &Family) {
     let mut all = v.gallery.all;
     let label = if all { "Show less".to_string() } else { format!("Show all {n}") };
     let more = (n > cols).then_some(|ui: &mut Ui| all ^= ui.button(label).clicked());
+    let (mut seen, mut tile) = (Vec::new(), None);
     theme::card_with(ui, "Gallery", more, |ui| {
+        let ppp = ui.ctx().pixels_per_point();
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
         let w = (ui.available_width() - 8.0 * (cols - 1) as f32) / cols as f32;
-        let size = vec2(w, (w * 9.0 / 16.0).round());
+        // Whole pixels: the images are made for exactly this many.
+        let size = (vec2(w, w * 9.0 / 16.0) * ppp).floor() / ppp;
         for row in (0..shown).collect::<Vec<_>>().chunks(cols) {
             ui.horizontal(|ui| {
                 for &pos in row {
@@ -236,7 +243,11 @@ pub fn gallery(ui: &mut Ui, v: &mut ShotsView, family: &Family) {
                         ui.painter().rect_filled(rect, 6.0, CARD_HI());
                         continue;
                     };
-                    let picture = v.gallery.file(&image.thumb).and_then(|f| v.texture(&f, THUMB_W, None));
+                    let rect = sharp::place(rect, sharp::pixels(rect, ppp), ppp);
+                    tile = Some(rect);
+                    let file = v.gallery.file(&image.thumb);
+                    let picture = file.as_ref().and_then(|f| v.tiles.get(f)).cloned();
+                    seen.extend(file);
                     paint_thumb(ui, rect, &r, picture);
                     if r.clicked() {
                         v.viewer = Some(Viewer { list: Vec::new(), pos, gallery: list.clone().map(|l| (family.name.clone(), l)) });
@@ -246,6 +257,12 @@ pub fn gallery(ui: &mut Ui, v: &mut ShotsView, family: &Family) {
         }
     });
     v.gallery.all = all;
+    if let Some(tile) = tile {
+        // Scrolling back doesn't load them again.
+        let rest: Vec<PathBuf> = images.iter().filter_map(|i| v.gallery.ready(&i.thumb)).filter(|f| !seen.contains(f)).collect();
+        seen.extend(rest);
+        v.tiles.want(ui.ctx(), &seen, tile, Look::Tile);
+    }
     ui.add_space(8.0);
 }
 
@@ -618,7 +635,7 @@ pub fn viewer(ctx: &egui::Context, v: &mut ShotsView, games: &[Game]) {
                 v.texture(f, THUMB_W, None);
             }
         }
-        v.sharp.want(ui.ctx(), &paths, area);
+        v.sharp.want(ui.ctx(), &paths, area, if gallery.is_some() { Look::Gallery } else { Look::Plain });
         // Until it's ready: the image made for the last size, else the thumbnail.
         let thumb = small.and_then(|p| v.tex.get(&(p, THUMB_W))).and_then(|x| x.0.as_ref());
         let sharp = if gallery.is_some() { paths.first() } else { shot.as_ref().map(|s| &s.path) };
@@ -1156,35 +1173,53 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("gamut-gallery-tex-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         // As downloaded: a JPEG, whatever its name says.
-        let file = dir.join("0.img");
-        image::RgbImage::new(600, 338).save_with_format(&file, image::ImageFormat::Jpeg).unwrap();
+        let files: Vec<PathBuf> = (0..4).map(|i| dir.join(format!("{i}.img"))).collect();
+        for f in &files {
+            image::RgbImage::new(600, 338).save_with_format(f, image::ImageFormat::Jpeg).unwrap();
+        }
+        let file = files[0].clone();
         let mut v = ShotsView::new();
-        let (fam, image) = (family(), pictures(1).remove(0).0);
-        v.gallery = Gallery::sample(&fam, &[(image, Some([file.clone(), file.clone()]))], false);
+        let fam = family();
+        let images: Vec<_> = pictures(4).into_iter().zip(&files).map(|(p, f)| (p.0, Some([f.clone(), f.clone()]))).collect();
         let shot = (dir.join("own.png"), THUMB_W);
         v.tex.insert(shot.clone(), (None, 0));
+        // The viewer's preview of a gallery image.
+        let preview = (file.clone(), THUMB_W);
+        v.tex.insert(preview.clone(), (None, 0));
         let mut run = crate::dialog::testing::Run::new(vec2(1000.0, 400.0));
-        let key = (file, THUMB_W);
         let mut draw = |v: &mut ShotsView, fam: &Family| {
             run.frames(&mut |ctx: &egui::Context| {
                 v.begin_frame(ctx);
-                egui::Area::new(egui::Id::unique("gallery")).show(ctx, |ui| gallery(ui, v, fam));
+                egui::Area::new(egui::Id::unique("gallery")).show(ctx, |ui| {
+                    ui.set_width(1000.0);
+                    // Only the first row is in view.
+                    ui.set_clip_rect(Rect::from_min_size(ui.min_rect().min, vec2(1000.0, 150.0)));
+                    gallery(ui, v, fam);
+                });
             });
         };
+        // A change to the same game keeps the preview.
+        v.gallery = Gallery::sample(&fam, &images, false);
+        v.gallery.reset();
+        draw(&mut v, &fam);
+        assert!(v.tex.contains_key(&preview));
+
+        v.gallery = Gallery::sample(&fam, &images, false);
+        v.gallery.all = true;
         for _ in 0..1000 {
             draw(&mut v, &fam);
-            if v.tex.get(&key).is_some_and(|t| t.0.is_some()) {
+            if files.iter().all(|f| v.tiles.get(f).is_some()) {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert!(v.tex[&key].0.is_some());
-        // A change to the same game keeps them.
-        v.gallery.reset();
-        draw(&mut v, &fam);
-        assert!(v.tex[&key].0.is_some());
+        // Made for exactly the pixels it covers: a third of the row.
+        let [w, h] = v.tiles.get(&file).unwrap().size();
+        assert!((300..330).contains(&w) && h.abs_diff(w * 9 / 16) <= 1, "{w} x {h}");
+        assert!(v.tiles.get(&files[3]).is_some(), "out of view, but already downloaded");
+        assert_eq!(v.tiles.asked, Some(Look::Tile));
         draw(&mut v, &Family::new([&Game { id: 7, ..Game::new_custom("Bar".into(), None) }]).unwrap());
-        assert!(!v.tex.contains_key(&key) && v.tex.contains_key(&shot), "screenshots stay");
+        assert!(v.tiles.get(&file).is_none() && !v.tex.contains_key(&preview) && v.tex.contains_key(&shot), "screenshots stay");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1199,6 +1234,7 @@ mod tests {
         (0..5).for_each(|_| o.frame(0.1, vec![]));
         // Only this image, not its neighbours.
         assert_eq!(o.v.gallery.wanted(), ["f0", "t0"]);
+        assert_eq!(o.v.sharp.asked, Some(Look::Gallery));
         assert!(o.button("Foo  ·  1 / 3  ·  from Steam").is_some() && o.image().is_none());
         for label in ["Delete", "Open", "Show in folder"] {
             assert!(o.button(label).is_none(), "{label}");

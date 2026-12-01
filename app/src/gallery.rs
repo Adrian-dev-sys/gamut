@@ -180,6 +180,11 @@ impl Gallery {
         }
     }
 
+    /// An image's file if it's there already; asks for nothing.
+    pub fn ready(&self, url: &str) -> Option<PathBuf> {
+        self.loaded.get(url).cloned().flatten()
+    }
+
     pub fn failed(&self, url: &str) -> bool {
         self.loaded.get(url).is_some_and(Option::is_none)
     }

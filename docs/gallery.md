@@ -21,9 +21,11 @@ Store screenshots on a game's About tab (not the user's own: those are in `scree
 ## Loading (`app/src/gallery.rs`)
 - One thread for lists and three for images, started by the first game opened. Only the latest game counts. Saved lists show at once; a search starts after the game was open for 400 ms.
 - Images are asked for again each frame and dropped otherwise, so only those in view are downloaded: small ones (about 600 px) in the row, the full size only for the one open in the viewer (not its neighbours).
-- Opening another game drops the last one's textures (the `.img` ones in `ShotsView::tex`).
+- Opening another game drops the last one's textures (`ShotsView::tiles`, and the `.img` ones in `tex`).
 - A failed image is tried again when the game is opened again.
 
 ## Views (`app/src/shots_view.rs`)
 - `gallery`: one row (2–6 images by width) above the description, "Show all N" in the title for the rest. While searching, empty boxes of the same size keep the page from moving. No images: no card.
+- Row images are cropped and resized (Lanczos3) to exactly the pixels they cover, without mipmaps, as in the viewer (`sharp::Look::Tile`, a `Sharp` of their own). Downloaded ones stay loaded while scrolled away.
+- All gallery images are then sharpened a bit (`sharpen`, contrast adaptive): `TILE` in the row, more in the viewer (`VIEWER`), where 1080p images are often enlarged and IGDB's are strongly compressed. More than that shows jagged edges and compression marks. The user's screenshots are never sharpened.
 - The screenshot viewer shows them (`Viewer::gallery`), without Delete, Open or Show in folder. `set_all` leaves it alone.

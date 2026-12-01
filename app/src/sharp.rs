@@ -1,6 +1,7 @@
-//! The screenshot viewer's images: each is resized off-thread to exactly the physical pixels it covers.
+//! The screenshot viewer's and the Gallery row's images: each is resized off-thread to exactly the physical pixels it covers.
 //! The shot on screen goes first, so browsing quickly skips the ones passed over.
 use egui::{pos2, vec2, Color32, ColorImage, Context, Rect, Shape, TextureHandle, TextureOptions};
+use image::{imageops::FilterType, RgbImage};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
@@ -8,8 +9,22 @@ use std::time::Instant;
 
 /// Width and height in physical pixels.
 pub type Size = [u32; 2];
-/// An image, and the box it must fit.
-type Job = (PathBuf, Size);
+/// An image, its box, and how it's made.
+type Job = (PathBuf, Size, Look);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Look {
+    /// The user's screenshots: never changed, only resized.
+    Plain,
+    /// A gallery image in the viewer: often enlarged, and saved with strong compression.
+    Gallery,
+    /// A gallery image in the row: cropped to fill its box.
+    Tile,
+}
+
+/// How much gallery images are sharpened, 0 (a little) to 1.
+const VIEWER: f32 = 0.5;
+const TILE: f32 = 0.0;
 
 /// How long the window must keep its size before images are resized for it.
 const SETTLE: f64 = 0.15;
@@ -101,11 +116,15 @@ pub struct Sharp {
     /// The box each image was made for, and its texture (None = couldn't be read).
     tex: HashMap<PathBuf, (Size, Option<TextureHandle>)>,
     settle: Settle,
+    #[cfg(test)]
+    pub asked: Option<Look>,
 }
 
 impl Sharp {
-    /// Loads `paths`, the most urgent first, to fit `area`; drops every other image.
-    pub fn want(&mut self, ctx: &Context, paths: &[PathBuf], area: Rect) {
+    /// Loads `paths`, the most urgent first, for `area`; drops every other image.
+    pub fn want(&mut self, ctx: &Context, paths: &[PathBuf], area: Rect, look: Look) {
+        #[cfg(test)]
+        (self.asked = Some(look));
         let (now, max) = ctx.input(|i| (i.time, i.max_texture_side as u32));
         let live = pixels(area, ctx.pixels_per_point()).map(|v| v.min(max));
         // A minimized window has no size.
@@ -124,7 +143,7 @@ impl Sharp {
         }
         let mut q = queue.0.lock().unwrap();
         q.ctx = Some(ctx.clone());
-        q.todo = self.missing(paths, size);
+        q.todo = self.missing(paths, size, look);
         let (busy, done): (Vec<Job>, Vec<Job>) = (q.busy.clone(), q.done.iter().map(|d| d.0.clone()).collect());
         q.todo.retain(|j| !busy.contains(j) && !done.contains(j));
         if !q.todo.is_empty() {
@@ -133,17 +152,19 @@ impl Sharp {
     }
 
     /// Keeps a finished image, unless it's unwanted or a better one is already here.
-    fn take(&mut self, ctx: &Context, ((path, made_for), img): (Job, Option<ColorImage>), paths: &[PathBuf], size: Size) {
+    fn take(&mut self, ctx: &Context, ((path, made_for, _), img): (Job, Option<ColorImage>), paths: &[PathBuf], size: Size) {
         if !paths.contains(&path) || (made_for != size && self.tex.contains_key(&path)) {
             return;
         }
         let t = img.map(|i| ctx.load_texture("sharp shot", i, OPTIONS));
         self.tex.insert(path, (made_for, t));
+        // The row is drawn before this.
+        ctx.request_repaint();
     }
 
-    fn missing(&self, paths: &[PathBuf], size: Size) -> Vec<Job> {
+    fn missing(&self, paths: &[PathBuf], size: Size, look: Look) -> Vec<Job> {
         let ready = |p: &PathBuf| self.tex.get(p).is_some_and(|t| t.0 == size);
-        paths.iter().filter(|p| !ready(p)).map(|p| (p.clone(), size)).collect()
+        paths.iter().filter(|p| !ready(p)).map(|p| (p.clone(), size, look)).collect()
     }
 
     pub fn get(&self, path: &Path) -> Option<&TextureHandle> {
@@ -185,7 +206,7 @@ fn start() -> Arc<(Mutex<Queue>, Condvar)> {
                     continue;
                 };
                 drop(q);
-                let img = load(&job.0, job.1);
+                let img = load(&job);
                 q = lock.lock().unwrap();
                 q.finish(job, img);
                 let ctx = q.ctx.clone();
@@ -200,19 +221,44 @@ fn start() -> Arc<(Mutex<Queue>, Condvar)> {
     queue
 }
 
-fn load(path: &Path, bx: Size) -> Option<ColorImage> {
+fn load((path, bx, look): &Job) -> Option<ColorImage> {
+    let (bx, look) = (*bx, *look);
     let start = Instant::now();
     // Only the file name is logged: Steam's folders are named after the account.
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let read = || anyhow::Ok(image::load_from_memory(&std::fs::read(path)?)?.into_rgb8());
     let img = read().inspect_err(|e| log::warn!("screenshot {name}: {e:#}")).ok()?;
     let (from, decoded) = ([img.width(), img.height()], start.elapsed());
+    if look == Look::Tile {
+        let img = image::DynamicImage::from(img).resize_to_fill(bx[0], bx[1], FilterType::Lanczos3).into_rgb8();
+        return Some(ColorImage::from_rgb([bx[0] as usize, bx[1] as usize], &sharpen(&img, TILE)));
+    }
     let [w, h] = fit(from, bx);
-    let img = if from == [w, h] { img } else { image::imageops::resize(&img, w, h, image::imageops::FilterType::Lanczos3) };
+    let img = if from == [w, h] { img } else { image::imageops::resize(&img, w, h, FilterType::Lanczos3) };
+    let img = if look == Look::Gallery { sharpen(&img, VIEWER) } else { img };
     let out = ColorImage::from_rgb([w as usize, h as usize], &img);
     let rest = start.elapsed() - decoded;
     log::info!("screenshot {name}: {from:?} shown at {:?} in {bx:?}, decoded in {decoded:.0?}, resized in {rest:.0?}", [w, h]);
     Some(out)
+}
+
+/// Contrast adaptive sharpening (as in AMD's CAS) of the brightness only: less where it would turn black or white.
+fn sharpen(img: &RgbImage, amount: f32) -> RgbImage {
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    let light: Vec<f32> = img.pixels().map(|p| (0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32) / 255.0).collect();
+    let peak = -1.0 / (8.0 - 3.0 * amount);
+    let mut out = img.clone();
+    for (i, p) in out.pixels_mut().enumerate() {
+        let (x, y, c) = (i % w, i / w, light[i]);
+        // At the borders, the pixel itself.
+        let near = |inside: bool, at: usize| if inside { light[at] } else { c };
+        let n = [near(x > 0, i.wrapping_sub(1)), near(x + 1 < w, i + 1), near(y > 0, i.wrapping_sub(w)), near(y + 1 < h, i + w)];
+        let (min, max) = n.iter().fold((c, c), |(a, b), v| (a.min(*v), b.max(*v)));
+        let k = peak * (min.min(1.0 - max) / max.max(1e-4)).clamp(0.0, 1.0).sqrt();
+        let change = ((c + k * n.iter().sum::<f32>()) / (1.0 + 4.0 * k) - c) * 255.0;
+        p.0 = p.0.map(|v| (v as f32 + change).round().clamp(0.0, 255.0) as u8);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -270,15 +316,65 @@ mod tests {
     }
 
     #[test]
+    fn sharpening_steepens_soft_edges_only() {
+        let gray = |v: u8| image::Rgb([v, v, v]);
+        // Flat, then a soft step up, then flat again.
+        let steps = [80, 80, 80, 100, 140, 160, 160, 160];
+        let img = RgbImage::from_fn(8, 5, |x, _| gray(steps[x as usize]));
+        let row = |i: &RgbImage| (0..8).map(|x| i.get_pixel(x, 2)[0] as i32).collect::<Vec<_>>();
+        let (little, much) = (row(&sharpen(&img, 0.0)), row(&sharpen(&img, 1.0)));
+        for r in [&little, &much] {
+            assert!(r[0] == 80 && r[1] == 80 && r[6] == 160 && r[7] == 160, "{r:?}");
+            assert!(r[4] - r[3] > 40, "{r:?}");
+        }
+        assert!(much[4] - much[3] > little[4] - little[3]);
+        // Next to something bright, dark gray doesn't turn black.
+        let dark = RgbImage::from_fn(8, 5, |x, _| gray(if x < 4 { 20 } else { 100 }));
+        let r = row(&sharpen(&dark, 1.0));
+        assert!(r[3] > 0 && r[3] < 20, "{r:?}");
+        // Black to white is as sharp as it gets; colors keep their differences.
+        let hard = RgbImage::from_fn(8, 5, |x, _| gray(if x < 4 { 0 } else { 255 }));
+        assert_eq!(sharpen(&hard, 1.0), hard);
+        let tinted = RgbImage::from_fn(8, 5, |x, _| image::Rgb([steps[x as usize] + 20, steps[x as usize], steps[x as usize] - 20]));
+        assert!(sharpen(&tinted, 1.0).pixels().all(|p| p[0] - p[1] == 20 && p[1] - p[2] == 20));
+        for (w, h) in [(1, 1), (1, 9), (9, 1)] {
+            let one = RgbImage::from_pixel(w, h, gray(90));
+            assert_eq!(sharpen(&one, 1.0), one);
+        }
+    }
+
+    #[test]
+    fn only_gallery_images_are_sharpened_and_tiles_fill_their_box() {
+        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let file = std::env::temp_dir().join(format!("gamut-sharp-{}-{n}.img", std::process::id()));
+        // Red sides, which a 16:9 box cuts off; stripes between them.
+        let img = RgbImage::from_fn(400, 180, |x, _| if !(40..360).contains(&x) { image::Rgb([255, 0, 0]) } else if x / 8 % 2 == 0 { image::Rgb([90, 90, 90]) } else { image::Rgb([140, 140, 140]) });
+        img.save_with_format(&file, image::ImageFormat::Png).unwrap();
+        let load = |bx, look| load(&(file.clone(), bx, look)).unwrap();
+        let resized = |i: &RgbImage, w: usize, h: usize| ColorImage::from_rgb([w, h], i);
+        let big = image::imageops::resize(&img, 600, 270, FilterType::Lanczos3);
+        assert!(load([400, 180], Look::Plain) == resized(&img, 400, 180));
+        assert!(load([600, 900], Look::Plain) == resized(&big, 600, 270));
+        assert!(load([600, 900], Look::Gallery) == resized(&sharpen(&big, VIEWER), 600, 270));
+        let tile = load([160, 90], Look::Tile);
+        assert_eq!(tile.size, [160, 90]);
+        assert!(tile.pixels.iter().all(|p| p.r() < p.g() + 60), "the middle, without the sides");
+        let small = image::DynamicImage::from(img).resize_to_fill(160, 90, FilterType::Lanczos3).into_rgb8();
+        assert!(tile == resized(&sharpen(&small, TILE), 160, 90) && tile != resized(&small, 160, 90));
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
     fn only_wanted_images_are_loaded_once() {
         let ctx = Context::default();
         let paths: Vec<PathBuf> = ["now", "before", "after"].map(PathBuf::from).to_vec();
         let (small, big) = ([10, 10], [20, 20]);
         let img = |n| Some(ColorImage::filled([n, n], Color32::RED));
         let mut s = Sharp::default();
-        assert_eq!(s.missing(&paths, small), paths.iter().map(|p| (p.clone(), small)).collect::<Vec<_>>());
+        let plain = Look::Plain;
+        assert_eq!(s.missing(&paths, small, plain), paths.iter().map(|p| (p.clone(), small, plain)).collect::<Vec<_>>());
         // The first one goes first, and isn't picked twice.
-        let mut q = Queue { todo: s.missing(&paths, small), ctx: Some(ctx.clone()), ..Default::default() };
+        let mut q = Queue { todo: s.missing(&paths, small, plain), ctx: Some(ctx.clone()), ..Default::default() };
         let job = q.next().unwrap();
         assert!(job.0 == paths[0] && q.busy == [job.clone()] && q.next().unwrap().0 == paths[1]);
         q.finish(job, None);
@@ -290,17 +386,17 @@ mod tests {
         assert!(q.busy.is_empty() && q.done.len() == 1);
 
         // Unreadable: not tried again at this size.
-        s.take(&ctx, ((paths[1].clone(), small), None), &paths, small);
+        s.take(&ctx, ((paths[1].clone(), small, plain), None), &paths, small);
         // No longer wanted: dropped.
-        s.take(&ctx, (("gone".into(), small), img(10)), &paths, small);
-        s.take(&ctx, ((paths[0].clone(), small), img(10)), &paths, small);
-        assert_eq!(s.missing(&paths, small), [(paths[2].clone(), small)]);
+        s.take(&ctx, (("gone".into(), small, plain), img(10)), &paths, small);
+        s.take(&ctx, ((paths[0].clone(), small, plain), img(10)), &paths, small);
+        assert_eq!(s.missing(&paths, small, plain), [(paths[2].clone(), small, plain)]);
         assert!(s.get(Path::new("gone")).is_none() && s.get(&paths[1]).is_none());
         // A new size: the old image stays until the new one is here, then can't come back.
-        assert_eq!(s.missing(&paths, big).len(), 3);
+        assert_eq!(s.missing(&paths, big, plain).len(), 3);
         assert_eq!(s.get(&paths[0]).unwrap().size(), [10, 10]);
-        s.take(&ctx, ((paths[0].clone(), big), img(20)), &paths, big);
-        s.take(&ctx, ((paths[0].clone(), small), img(10)), &paths, big);
+        s.take(&ctx, ((paths[0].clone(), big, plain), img(20)), &paths, big);
+        s.take(&ctx, ((paths[0].clone(), small, plain), img(10)), &paths, big);
         assert_eq!(s.get(&paths[0]).unwrap().size(), [20, 20]);
         s.clear();
         assert!(s.get(&paths[0]).is_none() && s.settle.used.is_none());
