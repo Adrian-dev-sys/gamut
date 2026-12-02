@@ -70,6 +70,7 @@ pub(super) fn contains(c: &Collection, g: &Game) -> bool {
             let has = |t: &&str| split_list(&g.tags).any(|x| x == *t);
             matches(g, from_key(&FILTERS, &r.filter), &r.store, &r.platform, "", &r.completion)
                 && (tags.is_empty() || if r.all_tags { tags.iter().all(has) } else { tags.iter().any(has) })
+                && r.more.matches(g, g.playtime_min)
         }
     }
 }
@@ -187,11 +188,13 @@ impl GamutApp {
             platform: self.platform.clone(),
             tags: if self.tag.is_empty() { Vec::new() } else { vec![self.tag.clone()] },
             completion: self.completion.clone(),
+            more: self.extra.more.clone(),
             ..Default::default()
         };
         let mut d = CollDialog::new(Vec::new(), Some(rule));
         d.dynamic = true;
-        d.name = [&self.tag, &self.store, &self.platform, &self.completion].into_iter().find(|s| !s.is_empty()).cloned().unwrap_or_default();
+        let first = self.extra.more.active().first().and_then(|a| a.split_once(": ")).map(|a| a.1.to_string());
+        d.name = [&self.tag, &self.store, &self.platform, &self.completion].into_iter().find(|s| !s.is_empty()).cloned().or(first).unwrap_or_default();
         self.coll_dialog = Some(d);
     }
 
@@ -218,6 +221,7 @@ impl GamutApp {
         self.filter = Filter::All;
         self.store.clear();
         (self.platform, self.tag, self.completion) = (String::new(), String::new(), String::new());
+        self.extra.more = Default::default();
         self.search.clear();
         (self.selected, self.cursor) = (None, None);
         self.multi.clear();
@@ -509,6 +513,15 @@ fn coll_rule(ui: &mut Ui, d: &mut CollDialog, stores: &[(String, usize)], platfo
             r.completion = c;
         }
     });
+    // Set from the library's Filters panel; only shown and cleared here.
+    if !r.more.is_empty() {
+        row(ui, "Also", |ui| {
+            ui.label(RichText::new(r.more.active().join(" · ")).color(TEXT_DIM()));
+            if theme::x_button(ui, 22.0).on_hover_text("Remove these filters").clicked() {
+                r.more = Default::default();
+            }
+        });
+    }
 }
 
 enum Click {
@@ -704,6 +717,18 @@ fn paint_bolt(p: &egui::Painter, c: egui::Pos2) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rules_keep_and_use_the_extra_filters() {
+        let more = gamut_core::filters::More { genres: vec!["RPG".into()], year_from: Some(2015), ..Default::default() };
+        let rule = Rule { filter: "all".into(), more, ..Default::default() };
+        let coll = Collection { id: 1, name: String::new(), rule: Some(rule), games: Default::default(), steam: None, sort: None };
+        let mut g = Game::new_custom("A game".into(), None);
+        (g.genres, g.release_date) = (Some("RPG".into()), Some("2019".into()));
+        assert!(contains(&coll, &g));
+        g.release_date = Some("2010".into());
+        assert!(!contains(&coll, &g));
+    }
 
     #[test]
     fn covers_stay_inside_their_tile() {

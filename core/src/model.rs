@@ -283,6 +283,9 @@ pub struct Rule {
     /// A game needs every tag (AND) instead of any one of them (OR).
     pub all_tags: bool,
     pub completion: String,
+    /// Genre, developer, publisher, series, year, playtime and score.
+    #[serde(flatten)]
+    pub more: crate::filters::More,
 }
 
 impl Rule {
@@ -306,4 +309,19 @@ pub struct Collection {
     pub steam: Option<String>,
     /// Sort used while it's open (the app's sort keys); None = the library's.
     pub sort: Option<String>,
+}
+
+#[cfg(test)]
+mod rule_tests {
+    use super::*;
+
+    #[test]
+    fn rules_keep_the_extra_filters_and_old_ones_load() {
+        let more = crate::filters::More { genres: vec!["RPG".into()], year_from: Some(2015), playtime: vec![2], ..Default::default() };
+        let rule = Rule { filter: "all".into(), more: more.clone(), ..Default::default() };
+        let json = serde_json::to_string(&rule).unwrap();
+        assert_eq!(serde_json::from_str::<Rule>(&json).unwrap(), rule);
+        let old: Rule = serde_json::from_str(r#"{"filter":"all","platform":"","tags":[],"all_tags":false,"completion":""}"#).unwrap();
+        assert!(old.more.is_empty());
+    }
 }

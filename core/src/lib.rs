@@ -7,6 +7,7 @@ pub mod storage;
 pub mod stores;
 pub mod uninstall;
 pub mod config;
+pub mod filters;
 pub mod playing;
 pub mod signer;
 pub mod db;

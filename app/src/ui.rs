@@ -19,8 +19,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
 mod backups;
+mod bulk_edit;
 mod big;
 mod collections;
+mod groups;
 pub(crate) mod details;
 mod list;
 mod pages;
@@ -54,6 +56,7 @@ enum Sort {
     CommunityScore,
     PlayCount,
     Completion,
+    InstallSize,
 }
 
 // Stable names used in config.toml.
@@ -65,7 +68,7 @@ const FILTERS: [(Filter, &str); 6] = [
     (Filter::Custom, "custom"),
     (Filter::Hidden, "hidden"),
 ];
-const SORTS: [(Sort, &str); 9] = [
+const SORTS: [(Sort, &str); 10] = [
     (Sort::Name, "name"),
     (Sort::LastPlayed, "last_played"),
     (Sort::Playtime, "playtime"),
@@ -75,10 +78,11 @@ const SORTS: [(Sort, &str); 9] = [
     (Sort::CommunityScore, "community_score"),
     (Sort::PlayCount, "play_count"),
     (Sort::Completion, "completion"),
+    (Sort::InstallSize, "install_size"),
 ];
 
 /// Menu labels, in menu order.
-const SORT_LABELS: [(Sort, &str); 9] = [
+const SORT_LABELS: [(Sort, &str); 10] = [
     (Sort::Name, "Name"),
     (Sort::LastPlayed, "Last played"),
     (Sort::Playtime, "Playtime"),
@@ -88,6 +92,7 @@ const SORT_LABELS: [(Sort, &str); 9] = [
     (Sort::CriticScore, "Critic score"),
     (Sort::CommunityScore, "User score"),
     (Sort::Completion, "Completion status"),
+    (Sort::InstallSize, "Install size"),
 ];
 
 /// Grid order for completion statuses; anything unknown sorts after these.
@@ -102,6 +107,16 @@ struct Shown {
     /// Store, platform, tag and status.
     picked: [String; 4],
     collection: Option<i64>,
+    extra: Extra,
+}
+
+/// The sort direction, the Filters panel's extra filters and the grid's groups.
+#[derive(Clone, PartialEq, Default)]
+struct Extra {
+    /// The other way round from each sort's usual order.
+    desc: bool,
+    more: gamut_core::filters::More,
+    group: groups::Group,
 }
 
 impl Shown {
@@ -126,7 +141,8 @@ fn random() -> u64 {
 }
 
 /// Plus the number of games, so new ones show up.
-type ViewKey = (Shown, usize);
+/// Plus the folded groups, which don't jump to the top.
+type ViewKey = (Shown, usize, Vec<String>);
 
 /// The library filters (hidden games only under Hidden); empty strings mean any.
 fn matches(g: &Game, filter: Filter, store: &str, platform: &str, tag: &str, completion: &str) -> bool {
@@ -159,6 +175,10 @@ fn tiles_for(gs: &[Game], folds: &gamut_core::versions::Folds, s: &Shown, coll: 
         .collect();
     let mut v = folds.fold(gs, found, unplayed(completion) || coll.is_some_and(collections::unplayed_only));
     let total = |i: usize| folds.total(&gs[i]);
+    // On the folded tile, so all versions' playtime counts.
+    if !s.extra.more.is_empty() {
+        v.retain(|&i| s.extra.more.matches(&gs[i], total(i).playtime_min));
+    }
     match s.sort {
         Sort::Name => v.sort_by_cached_key(|&i| util::nat_key(sort_name(&gs[i]))),
         Sort::LastPlayed => v.sort_by_key(|&i| std::cmp::Reverse(total(i).last_played)),
@@ -177,6 +197,19 @@ fn tiles_for(gs: &[Game], folds: &gamut_core::versions::Folds, s: &Shown, coll: 
             let rank = COMPLETION_ORDER.iter().position(|s| *s == c).unwrap_or(COMPLETION_ORDER.len());
             (rank, c.to_string(), util::nat_key(sort_name(&gs[i])))
         }),
+        Sort::InstallSize => v.sort_by_cached_key(|&i| (gs[i].install_size.is_none(), std::cmp::Reverse(gs[i].install_size), util::nat_key(sort_name(&gs[i])))),
+    }
+    if s.extra.desc {
+        // Games without a value stay last.
+        let missing = |g: &Game| match s.sort {
+            Sort::Released => g.release_date.as_deref().map(sortable_date).unwrap_or_default().is_empty(),
+            Sort::CriticScore => g.critic_score.is_none(),
+            Sort::CommunityScore => g.community_score.is_none(),
+            Sort::InstallSize => g.install_size.is_none(),
+            _ => false,
+        };
+        let cut = v.iter().position(|&i| missing(&gs[i])).unwrap_or(v.len());
+        v[..cut].reverse();
     }
     v
 }
@@ -265,6 +298,7 @@ enum Bulk {
     Fav(bool),
     Hide(bool),
     Refresh,
+    Edit,
 }
 
 /// Space above the first grid row and below the last.
@@ -311,6 +345,14 @@ pub struct GamutApp {
     search: String,
     filter: Filter,
     sort: Sort,
+    extra: Extra,
+    /// Folded group headers, and the groups of the view.
+    folded: HashSet<String>,
+    folded_for: groups::Group,
+    sections: Vec<groups::Section>,
+    /// The Filters panel's genre/developer/publisher/series lists and years, counted when it opens.
+    more_items: Option<([Vec<(String, usize)>; 4], Vec<i32>)>,
+    more_query: [String; 4],
     /// Platform / tag narrowing ("" = any), with the values present in the library and their counts.
     platform: String,
     /// Store the grid is narrowed to ("" = any), stores in the library, and the picker's text.
@@ -338,12 +380,13 @@ pub struct GamutApp {
     anchor: Option<i64>,
     /// Grid layout from the last frame, for cursor moves: columns, rows per page, row pitch,
     /// (scroll offset, viewport height), and a pending scroll.
-    grid_cols: usize,
+    /// The grid's (or list's) rows as last drawn, for the cursor and scrolling.
+    grid_rows: groups::Rows,
     grid_page: usize,
-    grid_pitch: f32,
     grid_scroll: (f32, f32),
     scroll_to: Option<f32>,
     confirm_refresh: Option<Vec<i64>>,
+    bulk_edit: Option<bulk_edit::BulkEdit>,
     pad: Receiver<crate::gamepad::Pad>,
     /// Controller input left for `handle_pad` (some becomes arrow/Enter keys in `raw_input_hook`).
     pad_buf: Vec<crate::gamepad::Pad>,
@@ -424,7 +467,7 @@ pub struct GamutApp {
     /// Latest un-maximized placement + maximized flag, saved on exit.
     window: Option<gamut_core::config::WindowState>,
     /// Sort/filter as last written to config.
-    saved_view: (Sort, Filter, [String; 4], Option<i64>),
+    saved_view: (Sort, Filter, [String; 4], Option<i64>, Extra),
     /// Achievements of the game on the details page.
     ach: Option<crate::achievements::GameAch>,
     dlc: HashMap<i64, Vec<gamut_core::dlc::Dlc>>,
@@ -483,6 +526,7 @@ impl GamutApp {
         let window = loaded.window;
         let (store, platform, tag, completion) = (gamut_core::health::store_name(&loaded.store).to_string(), loaded.platform.clone(), gamut_core::health::ea_name(&loaded.tag).to_string(), loaded.completion.clone());
         let saved_coll = loaded.collection;
+        let extra = Extra { desc: loaded.sort_desc, more: loaded.more.clone(), group: groups::group_of_key(&loaded.group) };
         let cfg = Arc::new(RwLock::new(loaded));
         let (lib, repair_notice) = Library::open_checked(&paths.db)?;
         crate::workers::recover_playtime(&paths, &lib);
@@ -517,6 +561,12 @@ impl GamutApp {
             search: String::new(),
             filter,
             sort,
+            extra: extra.clone(),
+            folded: HashSet::new(),
+            folded_for: groups::Group::None,
+            sections: Vec::new(),
+            more_items: None,
+            more_query: Default::default(),
             store: store.clone(),
             stores,
             store_query: String::new(),
@@ -536,12 +586,12 @@ impl GamutApp {
             kb_focus: false,
             multi: HashSet::new(),
             anchor: None,
-            grid_cols: 1,
+            grid_rows: groups::Rows::default(),
             grid_page: 1,
-            grid_pitch: 1.0,
             grid_scroll: (0.0, 0.0),
             scroll_to: None,
             confirm_refresh: None,
+            bulk_edit: None,
             pad: crate::gamepad::start(cc.egui_ctx.clone()),
             pad_buf: Vec::new(),
             focus_play: false,
@@ -594,7 +644,7 @@ impl GamutApp {
             opened_at: 0.0,
             startup: window.as_ref().filter(|w| w.maximized).and_then(|_| crate::startup::Startup::maximize_hidden(cc)),
             window,
-            saved_view: (sort, filter, [store, platform, tag, completion], saved_coll),
+            saved_view: (sort, filter, [store, platform, tag, completion], saved_coll, extra),
             ach: None,
             ach_store: None,
             dlc: HashMap::new(),
@@ -797,19 +847,29 @@ impl GamutApp {
             sort: self.sort,
             picked: [&self.store, &self.platform, &self.tag, &self.completion].map(String::clone),
             collection: self.collection,
+            // Groups only in the cover grid, not the list or big screen.
+            extra: Extra { group: if self.cfg.read().unwrap().list_view || self.big.is_some() { groups::Group::None } else { self.extra.group }, ..self.extra.clone() },
         };
         // Not over a place something else just picked.
         if shown.replaces(&mut self.view_shown) && self.scroll_to.is_none() {
             self.scroll_to = Some(0.0);
             (self.cursor, self.anchor) = (None, None);
         }
-        let key = (shown, self.games.len());
+        let mut folded: Vec<String> = self.folded.iter().cloned().collect();
+        folded.sort();
+        let key = (shown, self.games.len(), folded);
         if self.view_key.as_ref() == Some(&key) {
             return;
         }
         self.vers.update(&self.games);
         let coll = self.collection.and_then(|id| self.collections.iter().find(|c| c.id == id));
         let v = tiles_for(&self.games, &self.vers.folds, &key.0, coll);
+        // Folds are by name, so another kind of group starts unfolded.
+        if self.folded_for != key.0.extra.group {
+            (self.folded, self.folded_for) = (HashSet::new(), key.0.extra.group);
+        }
+        let (v, sections) = groups::split(&self.games, v, key.0.extra.group, &self.folded);
+        self.sections = sections;
         let gs = &self.games;
         // Selected games that left the view (filtered, hidden) drop out of the selection.
         let ids: HashSet<i64> = v.iter().map(|&i| gs[i].id).collect();
@@ -941,6 +1001,10 @@ impl GamutApp {
                         Bulk::Hide(on) => self.lib.atomic(|| ids.iter().try_for_each(|&id| self.lib.set_hidden(id, on)))?,
                         Bulk::Refresh => {
                             self.confirm_refresh = Some(ids);
+                            return Ok(());
+                        }
+                        Bulk::Edit => {
+                            self.bulk_edit = Some(bulk_edit::BulkEdit::new(ids, &self.games));
                             return Ok(());
                         }
                     }
@@ -1186,6 +1250,7 @@ impl GamutApp {
             || self.confirm_uninstall.is_some()
             || self.confirm_remove.is_some()
             || self.confirm_refresh.is_some()
+            || self.bulk_edit.is_some()
             || self.confirm_stop.is_some()
             || self.playnite.is_some()
             || self.picker.is_some()
@@ -1283,8 +1348,7 @@ impl GamutApp {
         let id = self.games[self.view[i]].id;
         (self.ach_tab, self.stats_tab, self.shots_tab, self.coll_tab) = (None, None, false, false);
         (self.cursor, self.anchor) = (Some(id), Some(id));
-        let cols = self.grid_cols.max(1);
-        self.scroll_to = Some((i / cols as usize) as f32 * self.grid_pitch.max(1.0));
+        self.scroll_to = Some(self.grid_rows.top_of(i));
         self.selected = Some(id);
         self.opened_at = ctx.input(|i| i.time);
         self.focus_play = true;
@@ -1295,23 +1359,22 @@ impl GamutApp {
         if n == 0 {
             return;
         }
-        let cols = self.grid_cols.max(1) as isize;
-        let page = self.grid_page.max(1) as isize * cols;
+        let (rows, page) = (&self.grid_rows, self.grid_page.max(1) as isize);
         let pos = self.cursor.and_then(|c| self.view_pos(c));
         let new = match (pos, nav) {
             (None, _) => 0,
             (Some(_), Nav::Home) => 0,
             (Some(_), Nav::End) => n - 1,
             (Some(p), _) => {
-                let d = match nav {
-                    Nav::Left => -1,
-                    Nav::Right => 1,
-                    Nav::Up => -cols,
-                    Nav::Down => cols,
-                    Nav::PageUp => -page,
-                    _ => page,
-                };
-                (p as isize + d).clamp(0, n as isize - 1) as usize
+                match nav {
+                    Nav::Left => p.saturating_sub(1),
+                    Nav::Right => (p + 1).min(n - 1),
+                    Nav::Up => rows.step(p, -1),
+                    Nav::Down => rows.step(p, 1),
+                    Nav::PageUp => rows.step(p, -page),
+                    _ => rows.step(p, page),
+                }
+                .min(n - 1)
             }
         };
         let id = self.games[self.view[new]].id;
@@ -1326,13 +1389,12 @@ impl GamutApp {
         } else {
             self.anchor = Some(id);
         }
-        let pitch = self.grid_pitch.max(1.0);
-        let top = (new / cols as usize) as f32 * pitch;
+        let (top, bottom) = (self.grid_rows.top_of(new), self.grid_rows.bottom_of(new));
         let (off, h) = self.grid_scroll;
         if top < off {
             self.scroll_to = Some(top);
-        } else if top + pitch + GRID_MARGIN > off + h {
-            self.scroll_to = Some(top + pitch + GRID_MARGIN - h);
+        } else if bottom + GRID_MARGIN > off + h {
+            self.scroll_to = Some(bottom + GRID_MARGIN - h);
         }
     }
 
@@ -1395,14 +1457,13 @@ impl GamutApp {
         let row_h = card_h + title_h;
         let avail = ui.available_width() - 8.0;
         let cols = (((avail + gap) / (card_w + gap)).floor() as usize).max(1);
-        let rows = self.view.len().div_ceil(cols);
         let used = cols as f32 * card_w + (cols - 1) as f32 * gap;
         let pad = ((avail - used) / 2.0).max(0.0);
-        self.grid_cols = cols;
-        self.grid_pitch = row_h + gap;
+        self.grid_rows = groups::rows(&self.sections, self.view.len(), cols, row_h + gap, groups::HEAD_H);
         self.grid_page = ((ui.available_height() / (row_h + gap)).floor() as usize).max(1);
 
-        if self.view.is_empty() {
+        // All groups folded still shows their headers.
+        if self.view.is_empty() && self.sections.is_empty() {
             self.no_games(ui);
             return;
         }
@@ -1412,6 +1473,8 @@ impl GamutApp {
         let games = &self.games;
         let vers = &self.vers;
         let view = &self.view;
+        let (layout, sections) = (&self.grid_rows, &self.sections);
+        let mut fold = None;
         let thumbs = &mut self.thumbs;
         let shine = &self.shine;
         let multi = &self.multi;
@@ -1422,14 +1485,25 @@ impl GamutApp {
         if let Some(y) = self.scroll_to.take() {
             area = area.vertical_scroll_offset(y);
         }
-        let out = area.show_rows(ui, row_h, rows, |ui, range| {
+        // Rows (and group headers) are placed by `layout`; only the visible ones are drawn.
+        let out = area.show_viewport(ui, |ui, vp| {
             // Room for the cursor outline, glow and hover lift above the first row and below the last.
-            ui.add_space(GRID_MARGIN);
-            let last = range.end == rows;
-            for row in range {
-                let (row_rect, _) = ui.allocate_exact_size(vec2(avail, row_h), Sense::hover());
-                for c in 0..cols {
-                    let Some(&gi) = view.get(row * cols + c) else { break };
+            ui.set_height(layout.height - gap + 2.0 * GRID_MARGIN);
+            let (left, top) = (ui.max_rect().left(), ui.max_rect().top() + GRID_MARGIN);
+            for (ri, y) in layout.visible(vp.min.y - GRID_MARGIN, vp.max.y) {
+                let (a, b) = match layout.rows[ri] {
+                    groups::Row::Head(s) => {
+                        let rect = Rect::from_min_size(pos2(left + pad, top + y), vec2(used, groups::HEAD_H - 10.0));
+                        if groups::header(ui, rect, &sections[s]) {
+                            fold = Some(sections[s].label.clone());
+                        }
+                        continue;
+                    }
+                    groups::Row::Tiles(a, b) => (a, b),
+                };
+                let row_rect = Rect::from_min_size(pos2(left, top + y), vec2(avail, row_h));
+                for c in 0..b - a {
+                    let Some(&gi) = view.get(a + c) else { break };
                     let g = &games[gi];
                     let x = row_rect.left() + pad + c as f32 * (card_w + gap);
                     let cover = Rect::from_min_size(pos2(x, row_rect.top()), vec2(card_w, card_h));
@@ -1533,10 +1607,12 @@ impl GamutApp {
                     }
                 }
             }
-            if last {
-                ui.add_space(GRID_MARGIN);
-            }
         });
+        if let Some(label) = fold.map(|l| l.to_lowercase()) {
+            if !self.folded.remove(&label) {
+                self.folded.insert(label);
+            }
+        }
         self.grid_scroll = (out.state.clamped_offset().y, out.inner_rect.height());
         if theme::to_top_button(ui, out.inner_rect, out.state.clamped_offset().y) {
             self.scroll_to = Some(0.0);
@@ -2126,6 +2202,7 @@ impl GamutApp {
     /// Shows just-added games: newest first, nothing filtered out.
     fn show_added(&mut self) {
         (self.sort, self.filter, self.ach_tab, self.stats_tab, self.shots_tab, self.coll_tab) = (Sort::Added, Filter::All, None, None, false, false);
+        (self.extra.desc, self.extra.more) = (false, Default::default());
         self.collection = None;
         self.store.clear();
         (self.platform, self.tag, self.completion) = (String::new(), String::new(), String::new());
@@ -2532,6 +2609,9 @@ impl GamutApp {
         c.tag = self.tag.clone();
         c.completion = self.completion.clone();
         c.collection = self.collection;
+        c.sort_desc = self.extra.desc;
+        c.more = self.extra.more.clone();
+        c.group = groups::key_of_group(self.extra.group).into();
         c.window = self.window;
         let _ = c.save_ui_prefs(&self.paths.config);
     }
@@ -2594,6 +2674,7 @@ fn bulk_menu(ui: &mut Ui, n: usize, colls: &[Collection], active: Option<&Collec
         ("Hide", Bulk::Hide(true)),
         ("Unhide", Bulk::Hide(false)),
         ("Refresh metadata…", Bulk::Refresh),
+        ("Edit status, tags, platform…", Bulk::Edit),
     ] {
         if ui.button(label).clicked() {
             actions.push(Action::Bulk(op));
@@ -2792,6 +2873,70 @@ fn facet_picker(ui: &mut Ui, id: &str, all: &str, current: &str, query: &mut Str
         query.clear();
     }
     pick
+}
+
+/// Like `facet_picker`, but several values can be picked; the list stays open while picking.
+/// `free`: Enter adds what was typed when it isn't in `items`.
+#[allow(clippy::too_many_arguments)]
+fn multi_picker(ui: &mut Ui, id: &str, all: &str, picked: &mut Vec<String>, query: &mut String, items: &[(String, usize)], w: f32, free: bool) -> egui::Response {
+    use egui::containers::{Popup, PopupCloseBehavior, SetOpenCommand};
+    let te_id = ui.make_persistent_id(("multi", id));
+    let pid = te_id.with("popup");
+    let editing = ui.memory(|m| m.has_focus(te_id)) || Popup::is_id_open(ui.ctx(), pid);
+    let mut text = if editing { query.clone() } else { String::new() };
+    let hint = if picked.is_empty() { all.to_string() } else { picked.join(", ") };
+    let w = if picked.is_empty() { w } else { w - 26.0 };
+    let r = ui.add(egui::TextEdit::singleline(&mut text).id(te_id).hint_text(hint).desired_width(w));
+    toolbar::arrow(ui, r.rect);
+    *query = text;
+    let q = query.trim().to_lowercase();
+    let mut hits: Vec<&(String, usize)> = items.iter().filter(|(t, _)| t.to_lowercase().contains(&q)).collect();
+    hits.sort_by_key(|(t, _)| !t.to_lowercase().starts_with(&q));
+    let toggle = |picked: &mut Vec<String>, t: &str| match picked.iter().position(|p| p.eq_ignore_ascii_case(t)) {
+        Some(i) => drop(picked.remove(i)),
+        None => picked.push(t.to_string()),
+    };
+    let typed = query.trim().to_string();
+    let known = items.iter().any(|(t, _)| t.eq_ignore_ascii_case(&typed));
+    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !q.is_empty() {
+        let exact = hits.iter().find(|(t, _)| t.eq_ignore_ascii_case(&typed));
+        match exact.or(if free { None } else { hits.first() }) {
+            Some((t, _)) => toggle(picked, t),
+            None if free => toggle(picked, &typed),
+            None => {}
+        }
+        query.clear();
+        // Ready for the next one.
+        r.request_focus();
+    }
+    let open = (r.gained_focus() || r.changed() || r.clicked()).then_some(SetOpenCommand::Bool(true));
+    Popup::from_response(&r)
+        .id(pid)
+        .open_memory(open)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .width(r.rect.width().max(260.0))
+        .show(|ui| {
+            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                for (t, n) in hits.iter().take(300) {
+                    let on = picked.iter().any(|p| p.eq_ignore_ascii_case(t));
+                    if ui.selectable_label(on, format!("{t}  ·  {n}")).clicked() {
+                        toggle(picked, t);
+                    }
+                }
+                if free && !typed.is_empty() && !known {
+                    ui.label(theme::hint(&format!("Enter adds \"{typed}\"")));
+                } else if hits.is_empty() {
+                    ui.label(theme::hint("No matches"));
+                }
+            });
+        });
+    if Popup::is_id_open(ui.ctx(), pid) {
+        ui.ctx().move_to_top(egui::LayerId::new(egui::Order::Foreground, pid));
+    }
+    if !picked.is_empty() && theme::x_button(ui, 22.0).on_hover_text("Clear these").clicked() {
+        picked.clear();
+    }
+    r
 }
 
 /// Consoles with both emulator and store copies: there the platform alone doesn't tell them apart.
@@ -3122,7 +3267,6 @@ impl eframe::App for GamutApp {
         let ctx = ui.ctx().clone();
         dialog::esc_once(&ctx);
         self.handle_events();
-        self.dlc_view.free(&ctx);
         crate::page_images::open(&ctx, "game", self.selected);
         crate::page_images::open(&ctx, "achievements", self.ach_tab.as_ref().map(|_| 0));
         match self.theme_watch.poll(&ctx) {
@@ -3303,6 +3447,7 @@ impl eframe::App for GamutApp {
             || self.settings.is_some()
             || self.confirm_remove.is_some()
             || self.confirm_refresh.is_some()
+            || self.bulk_edit.is_some()
             || self.confirm_stop.is_some()
             || self.playnite.is_some()
             || self.scans.is_some();
@@ -3385,6 +3530,7 @@ impl eframe::App for GamutApp {
         self.settings_window(&ctx);
         self.confirm_window(&ctx);
         self.refresh_window(&ctx);
+        self.bulk_edit_window(&ctx);
         self.stop_window(&ctx);
         self.playnite_window(&ctx);
         self.game_menu_window(&ctx, &mut actions);
@@ -3424,7 +3570,7 @@ impl eframe::App for GamutApp {
         self.small_thumbs.end_frame();
         self.track_window(&ctx);
         let picked = [self.store.clone(), self.platform.clone(), self.tag.clone(), self.completion.clone()];
-        let view = (self.sort, self.filter, picked, self.collection);
+        let view = (self.sort, self.filter, picked, self.collection, self.extra.clone());
         if self.saved_view != view {
             self.saved_view = view;
             self.save_prefs();
@@ -3710,8 +3856,8 @@ Text after the image";
 
     #[test]
     fn only_filters_and_sorting_jump_to_the_top() {
-        use super::{Filter, Shown, Sort};
-        let a = Shown { search: String::new(), filter: Filter::All, sort: Sort::Name, picked: Default::default(), collection: None };
+        use super::{Extra, Filter, Shown, Sort};
+        let a = Shown { search: String::new(), filter: Filter::All, sort: Sort::Name, picked: Default::default(), collection: None, extra: Extra::default() };
         let mut last = None;
         assert!(!a.replaces(&mut last)); // startup
         assert!(!a.replaces(&mut last)); // a game changed or was added

@@ -5,7 +5,8 @@ Steam-style groups of games, shown as tiles on the **Collections** tab (between 
 ## Kinds
 - **Hand-filled**: right-click a game (or a multi-selection) → *Add to collection* → tick a collection or *New collection…*.
   Bulk menu also has *Remove from <name>* while that collection is open.
-- **Dynamic** (lightning badge): a saved filter set (All/Installed/Favorites/Steam/Custom + platform, tags, status).
+- **Dynamic** (lightning badge): a saved filter set (All/Installed/Favorites/Steam/Custom + platform, tags, status, and the
+  Filters panel's genre/developer/publisher/series/years/playtime/score as `Rule.more`, flattened into the JSON; playtime is per game here).
   Several tags match with OR (any) or AND (all); the first version's single `tag` is read as one more tag.
   Create from the "+" tile, or *Save as collection* in the library's Filters panel.
 - **Favorites** is built in (id -1, not stored) and can't be renamed or deleted.

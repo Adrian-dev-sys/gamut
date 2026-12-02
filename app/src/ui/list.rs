@@ -102,8 +102,7 @@ impl GamutApp {
         let cols = layout(&columns(avail), ui.cursor().left(), avail);
         // Only Name fits (the narrow list beside the details): a second line with last played and time.
         let compact = cols.len() == 1;
-        self.grid_cols = 1;
-        self.grid_pitch = ROW_H;
+        self.grid_rows = groups::rows(&[], self.view.len(), 1, ROW_H, 0.0);
         self.grid_page = (((ui.available_height() - HEAD_H) / ROW_H).floor() as usize).max(1);
 
         // Header: click a column to sort by it.

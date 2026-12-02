@@ -1,13 +1,16 @@
 # Library grid
 
 ## Top bar (`app/src/ui/toolbar.rs`)
-- One row: tabs, search, the open collection (if any), Filters, sort, cover size, Grid/List, game count, then the app buttons
+- One row: tabs, search, the open collection (if any), Filters, sort, its direction arrow, Group by, cover size, Grid/List, game count, then the app buttons
   (Scan folders, Versions, Health and Refresh are under Tools). `fit` folds it step by step from measured widths: shorter search, no count,
   app buttons in Menu, size and Grid/List in View, and last the controls in a row of their own. Search always stays visible.
 - Status is `Game::status()` everywhere it's shown or filtered: a game with playtime or a last-played date and no status, or still Not Played, counts as Played. Saved statuses don't change. Launches don't count, as starting an install adds one.
 - Search (`util::Query`, also in Versions and the Achievements tab) ignores case, accents, ™/® and punctuation; every word must be in the name, in any order, or the whole query with spaces removed ("spiderman" finds "Spider-Man").
 - Changing the search, a filter, the sort or the collection jumps to the top and clears the cursor (`Shown` in `ui.rs`); game updates don't.
-- Filters panel (`filters`, `panel`): quick filters, store, platform, tag, status, Clear filters, Save as collection. The button is lit
+- Filters panel (`filters`, `panel`): quick filters, store, platform, tag, status, then `more_ui`: genre, developer, publisher, series
+  (`multi_picker`: several values, any matches; the list stays open while picking), release years, playtime ranges and minimum score
+  (`gamut_core::filters::More`, saved in config.toml as `more`). Those lists are counted when the panel opens (`more_items`).
+  Playtime counts all versions on a folded tile. Clear filters, Save as collection (the extra filters go into the rule). The button is lit
   and shows how many are on (tooltip lists them); its X clears those only, not the search or the open collection.
 - egui's memory holds one open popup, so the panel keeps its own state (`filters_open`) and closes itself; the `facet_picker` lists
   inside use the memory. Esc or a click elsewhere closes an open list first. While it's open, grid keys and the controller are off (B closes it).
@@ -16,16 +19,23 @@
 
 ## Sorting, cursor and selection
 - Sort: names use `util::nat_key` (digit runs compare as numbers, case-insensitive) for the Name sort and
-  every name tie-break. Versions of a game share one tile (`versions.md`).
+  every name tie-break. Versions of a game share one tile (`versions.md`). Install size sorts largest first.
+- The arrow next to the sort reverses it (`Extra::desc`, config `sort_desc`); games without a release date, score or size stay last.
+- Group by (`ui/groups.rs`, config `group`): platform, genre, series, developer, publisher, store, status or year. Only in the cover
+  grid (not list or big screen). A game sits under its first genre/developer/… only; groups follow the sort inside. Headers fold a
+  group away (`folded`, part of the view key, so folding doesn't jump to the top). The grid draws only visible rows from a `Rows`
+  layout (`show_viewport`), which also moves the cursor: Up/Down go to the same column of the next tile row, across headers.
 - Cursor (`GamutApp::cursor`, drawn white only while `kb_focus`): arrows, Home/End, PageUp/PageDown move it
   (`nav`, also the entry point for controller input), Enter opens the details popup, Space toggles it in the
   selection. Keys are ignored while typing, in another tab, or with any popup open. `nav` scrolls the cursor's
-  row into view using last frame's layout (`grid_cols`, `grid_page`, `grid_pitch`, `grid_scroll`).
+  row into view using last frame's layout (`grid_rows`, `grid_page`, `grid_scroll`).
 - Multi-select (`multi`): Ctrl+click toggles, Shift+click / Shift+arrows add a range from `anchor`, Ctrl+A
   selects the view, Esc clears. A plain click clears it and opens the game. Games leaving the view
   (filter, hide) drop out of it.
 - Bulk actions (bar above the grid, or right-click a selected card): favorite, hide (and undo), refresh
   metadata. Refresh asks first since `requeue(force)` replaces description/developer/publisher/date/genres.
+- Edit N games… (`ui/bulk_edit.rs`): status, add tags (Enter adds a new one), remove tags, platform. Each starts at "Leave as it is";
+  only changed fields are written, all games in one transaction (`lib.atomic`).
 
 ## Controller and big screen
 - `app/src/gamepad.rs`: one thread polls PlayStation pads over HID (hidapi; DualSense/Edge/DS4, USB and BT

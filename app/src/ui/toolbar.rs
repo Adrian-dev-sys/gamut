@@ -50,6 +50,11 @@ struct Controls<'a> {
     facets: [Facet<'a>; 4],
     open: &'a mut bool,
     sort: &'a mut Sort,
+    extra: &'a mut Extra,
+    /// Genres, developers, publishers and series with counts, and the years games came out.
+    more_items: &'a [Vec<(String, usize)>; 4],
+    more_query: &'a mut [String; 4],
+    years: &'a [i32],
     list: &'a mut bool,
     card_w: &'a mut f32,
     shown: usize,
@@ -60,7 +65,8 @@ impl Controls<'_> {
     /// The filters in use, as text.
     fn active(&self) -> Vec<String> {
         let show = FILTER_LABELS.iter().filter(|(f, _)| *f == *self.filter && *f != Filter::All).map(|(_, l)| l.to_string());
-        show.chain(self.facets.iter().filter(|f| !f.picked.is_empty()).map(|f| format!("{}: {}", f.label, f.picked))).collect()
+        let facets = self.facets.iter().filter(|f| !f.picked.is_empty()).map(|f| format!("{}: {}", f.label, f.picked));
+        show.chain(facets).chain(self.extra.more.active()).collect()
     }
 
     /// Clears the filters, but not the search or the open collection.
@@ -70,6 +76,8 @@ impl Controls<'_> {
             f.picked.clear();
             f.query.clear();
         }
+        self.extra.more = Default::default();
+        self.more_query.iter_mut().for_each(String::clear);
     }
 }
 
@@ -141,7 +149,7 @@ fn widths(ui: &Ui, c: Option<&Controls>) -> Widths {
     let gap = ui.spacing().item_spacing.x;
     let buttons = (0..APP.len()).filter(|i| !TOOLS.contains(i)).map(|i| button_w(ui, APP[i].0));
     Widths {
-        fixed: c.map_or(0.0, |c| c.collection.as_ref().map_or(0.0, |n| chip_w(ui, n) + gap) + filters_w(ui) + sort_w() + 2.0 * gap),
+        fixed: c.map_or(0.0, |c| c.collection.as_ref().map_or(0.0, |n| chip_w(ui, n) + gap) + filters_w(ui) + sort_w() + ARROW_W + group_w() + 4.0 * gap),
         view: if c.is_some_and(|c| *c.list) { 0.0 } else { ui.spacing().slider_width + gap } + SWITCH.x + gap,
         view_menu: button_w(ui, &with_arrow("View")),
         count: c.map_or(0.0, |c| text_w(ui, &c.count) + 2.0 * gap),
@@ -160,6 +168,12 @@ fn chip_w(ui: &Ui, name: &str) -> f32 {
 
 fn sort_w() -> f32 {
     170.0 * scale()
+}
+
+const ARROW_W: f32 = 28.0;
+
+fn group_w() -> f32 {
+    150.0 * scale()
 }
 
 fn filters_w(ui: &Ui) -> f32 {
@@ -282,6 +296,21 @@ fn controls_ui(ui: &mut Ui, c: &mut Controls, f: Fit, asks: &mut Vec<Ask>) {
         }
     });
     ui.spacing_mut().combo_height = height;
+    let (up, tip) = if c.extra.desc { (true, "Reversed: click for the usual order") } else { (false, "Click to reverse the order") };
+    let r = editor::field_ui(ui, |ui| ui.add_sized(vec2(ARROW_W, ui.spacing().interact_size.y), egui::Button::new("")));
+    sort_arrow(ui, r.rect, up, r.hovered());
+    if r.on_hover_text(tip).clicked() {
+        c.extra.desc = !c.extra.desc;
+    }
+    let group = if c.extra.group == groups::Group::None { "No groups".to_string() } else { format!("By {}", groups::label_of_group(c.extra.group).to_lowercase()) };
+    editor::combo(ui, "group", &group, group_w(), |ui| {
+        for (g, _, l) in groups::GROUPS {
+            ui.selectable_value(&mut c.extra.group, g, l);
+        }
+        if *c.list {
+            ui.label(theme::hint("Groups show in the cover grid"));
+        }
+    });
     // A slider doesn't move to the next row by itself.
     let next_row = |ui: &mut Ui, w: f32| {
         if f.wrap && ui.available_size_before_wrap().x < w {
@@ -302,6 +331,15 @@ fn controls_ui(ui: &mut Ui, c: &mut Controls, f: Fit, asks: &mut Vec<Ask>) {
         }
         ui.add(egui::Label::new(RichText::new(&c.count).color(TEXT_DIM())).extend());
     }
+}
+
+/// The sort direction: an arrow down for the usual order, up when reversed.
+fn sort_arrow(ui: &Ui, r: Rect, up: bool, lit: bool) {
+    let (c, s) = (r.center(), if up { -1.0 } else { 1.0 });
+    let color = if lit || up { TEXT() } else { TEXT_DIM() };
+    let stroke = Stroke::new(1.8, color);
+    ui.painter().vline(c.x, c.y - 6.0..=c.y + 6.0, stroke);
+    ui.painter().add(egui::Shape::line(vec![c + vec2(-4.5, 2.0 * s), c + vec2(0.0, 6.5 * s), c + vec2(4.5, 2.0 * s)], stroke));
 }
 
 pub(super) fn x_rect(r: Rect) -> Rect {
@@ -427,6 +465,7 @@ fn panel(ui: &mut Ui, c: &mut Controls) -> bool {
             }
         });
     }
+    more_ui(ui, c, label_w, width);
     ui.add_space(4.0);
     let any = !c.active().is_empty();
     ui.horizontal(|ui| {
@@ -438,6 +477,75 @@ fn panel(ui: &mut Ui, c: &mut Controls) -> bool {
         save.on_hover_text("A collection that always shows the games matching these filters").clicked()
     })
     .inner
+}
+
+/// A row of the panel: its label, then `add`.
+fn row(ui: &mut Ui, label: &str, label_w: f32, add: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(vec2(label_w, 28.0), Layout::left_to_right(Align::Center), |ui| {
+            ui.set_min_width(label_w);
+            ui.label(RichText::new(label).color(TEXT_DIM()));
+        });
+        add(ui);
+    });
+}
+
+/// Genre, developer, publisher, series (several each), years, playtime and score.
+fn more_ui(ui: &mut Ui, c: &mut Controls, label_w: f32, width: f32) {
+    use gamut_core::filters::{FIELDS, PLAYTIME, SCORES};
+    for (i, (f, label)) in FIELDS.into_iter().enumerate() {
+        row(ui, label, label_w, |ui| {
+            let all = format!("Any {}", label.to_lowercase());
+            editor::field_ui(ui, |ui| multi_picker(ui, label, &all, c.extra.more.list_mut(f), &mut c.more_query[i], &c.more_items[i], width - label_w - 60.0, false));
+        });
+    }
+    row(ui, "Released", label_w, |ui| {
+        let more = &mut c.extra.more;
+        for (id, value, hint) in [("year_from", &mut more.year_from, "From"), ("year_to", &mut more.year_to, "To")] {
+            let text = value.map_or(format!("{hint}: any"), |y| format!("{hint}: {y}"));
+            editor::combo(ui, id, &text, 110.0 * scale(), |ui| {
+                ui.selectable_value(value, None, "Any");
+                for &y in c.years {
+                    ui.selectable_value(value, Some(y), y.to_string());
+                }
+            });
+        }
+        // From after To would match nothing: the other end follows.
+        if let (Some(a), Some(b)) = (more.year_from, more.year_to) {
+            if a > b {
+                more.year_to = Some(a);
+            }
+        }
+    });
+    row(ui, "Playtime", label_w, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for (i, (label, ..)) in PLAYTIME.iter().enumerate() {
+                let p = &mut c.extra.more.playtime;
+                let on = p.contains(&(i as u8));
+                if ui.selectable_label(on, *label).clicked() {
+                    if on { p.retain(|&x| x != i as u8) } else { p.push(i as u8) }
+                    p.sort();
+                }
+            }
+        });
+    });
+    row(ui, "Score", label_w, |ui| {
+        let s = &mut c.extra.more.min_score;
+        ui.selectable_value(s, None, "Any");
+        for m in SCORES {
+            ui.selectable_value(s, Some(m), format!("{m}+"));
+        }
+    });
+}
+
+/// What the Filters panel's extra lists offer: values of shown games with counts, and years, newest first.
+fn more_items(games: &[Game]) -> ([Vec<(String, usize)>; 4], Vec<i32>) {
+    use gamut_core::filters::{counts, year, FIELDS};
+    let shown = || games.iter().filter(|g| !g.hidden);
+    let lists = FIELDS.map(|(f, _)| counts(shown(), f));
+    let mut years: Vec<i32> = shown().filter_map(|g| year(g.release_date.as_deref())).collect::<HashSet<_>>().into_iter().collect();
+    years.sort_by(|a, b| b.cmp(a));
+    (lists, years)
 }
 
 fn games_text(n: usize) -> String {
@@ -467,7 +575,7 @@ impl GamutApp {
     }
 
     pub(super) fn filtered(&self) -> bool {
-        self.filter != Filter::All || [&self.store, &self.platform, &self.tag, &self.completion].iter().any(|s| !s.is_empty())
+        self.filter != Filter::All || [&self.store, &self.platform, &self.tag, &self.completion].iter().any(|s| !s.is_empty()) || !self.extra.more.is_empty()
     }
 
     pub(super) fn top_bar(&mut self, ui: &mut Ui) {
@@ -482,10 +590,17 @@ impl GamutApp {
         let cfg = { let c = self.cfg.read().unwrap(); (c.card_width, c.list_view) };
         let (mut card_w, mut list) = cfg;
         let scanning = self.workers.scanning.load(Ordering::Relaxed);
-        let shown = self.view.len();
+        let shown = self.games_shown();
         let all = self.game_count();
         let narrowed = self.filter != Filter::Hidden && self.collection.is_none();
         let collection = self.collection.and_then(|id| self.collections.iter().find(|c| c.id == id)).map(|c| c.name.clone());
+        if !self.filters_open {
+            self.more_items = None;
+        } else if self.more_items.is_none() {
+            self.more_items = Some(more_items(&self.games));
+        }
+        let empty = Default::default();
+        let (items, years) = self.more_items.as_ref().map_or((&empty, &[][..]), |(i, y)| (i, y.as_slice()));
         let controls = library.then_some(Controls {
             search: &mut self.search,
             focus_search: std::mem::take(&mut self.focus_search),
@@ -499,6 +614,10 @@ impl GamutApp {
             ],
             open: &mut self.filters_open,
             sort: &mut self.sort,
+            extra: &mut self.extra,
+            more_items: items,
+            more_query: &mut self.more_query,
+            years,
             list: &mut list,
             card_w: &mut card_w,
             shown,
@@ -562,10 +681,16 @@ impl GamutApp {
     }
 
     /// Clears the search and filters.
+    /// Games shown, counting those in folded groups.
+    pub(super) fn games_shown(&self) -> usize {
+        if self.sections.is_empty() { self.view.len() } else { self.sections.iter().map(|s| s.count).sum() }
+    }
+
     pub(super) fn show_all(&mut self) {
         self.search.clear();
         self.filter = Filter::All;
         self.facets().into_iter().for_each(String::clear);
+        self.extra.more = Default::default();
     }
 
     /// Fills the library's place while no game is shown.
@@ -622,6 +747,9 @@ fn bulk(ui: &mut Ui, n: usize) -> Option<BulkAsk> {
                 ask = Some(BulkAsk::Do(op));
             }
         }
+        if ui.button(format!("Edit {n} games…")).on_hover_text("Status, tags and platform").clicked() {
+            ask = Some(BulkAsk::Do(Bulk::Edit));
+        }
         ui.add_space(12.0);
         if ui.button("Select all").on_hover_text("Ctrl+A").clicked() {
             ask = Some(BulkAsk::SelectAll);
@@ -650,6 +778,10 @@ mod tests {
         pub(super) items: [Vec<(String, usize)>; 4],
         pub(super) open: bool,
         pub(super) sort: Sort,
+        pub(super) extra: Extra,
+        pub(super) more_items: [Vec<(String, usize)>; 4],
+        pub(super) more_query: [String; 4],
+        pub(super) years: Vec<i32>,
         pub(super) list: bool,
         pub(super) card_w: f32,
     }
@@ -667,6 +799,10 @@ mod tests {
                 items: items.map(|l| l.iter().map(|t| (t.to_string(), 12)).collect()),
                 open: false,
                 sort: Sort::Completion,
+                extra: Extra::default(),
+                more_items: [&["RPG", "Racing"][..], &["Studio A"], &[], &["A series"]].map(|l| l.iter().map(|t| (t.to_string(), 3)).collect()),
+                more_query: Default::default(),
+                years: vec![2024, 2019],
                 list: false,
                 card_w: 170.0,
             }
@@ -687,6 +823,10 @@ mod tests {
                 facets,
                 open: &mut self.open,
                 sort: &mut self.sort,
+                extra: &mut self.extra,
+                more_items: &self.more_items,
+                more_query: &mut self.more_query,
+                years: &self.years,
                 list: &mut self.list,
                 card_w: &mut self.card_w,
                 shown: 128,
@@ -799,6 +939,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn extra_filters_pick_several_and_group_by_is_next_to_sort() {
+        let _colors = theme::COLORS.read();
+        let mut run = Run::new(1600.0);
+        run.click("Filters");
+        // The genre list stays open while picking several.
+        run.click("Any genre");
+        run.click("RPG  ·  3");
+        run.click("Racing  ·  3");
+        assert_eq!(run.lib.extra.more.genres, ["RPG", "Racing"]);
+        run.key(Key::Escape);
+        run.click("50 h+");
+        run.click("80+");
+        assert_eq!((run.lib.extra.more.playtime.as_slice(), run.lib.extra.more.min_score), (&[4u8][..], Some(80)));
+        run.click("From: any");
+        run.click("2019");
+        assert_eq!(run.lib.extra.more.year_from, Some(2019));
+        assert!(run.find("Filters: 4").is_some());
+        run.click("Clear filters");
+        assert!(run.lib.extra.more.is_empty());
+        run.key(Key::Escape);
+        run.click("No groups");
+        run.click("Platform");
+        assert_eq!(run.lib.extra.group, groups::Group::Platform);
+        assert!(run.find("By platform").is_some());
     }
 
     #[test]

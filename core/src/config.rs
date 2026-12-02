@@ -56,6 +56,12 @@ pub struct Config {
     pub store: String,
     /// Completion status filter ("" = any).
     pub completion: String,
+    /// The grid's other filters (genre, developer, year…).
+    pub more: crate::filters::More,
+    /// Sort the other way round.
+    pub sort_desc: bool,
+    /// Grid groups ("" = none; see `GROUPS` in app/src/ui.rs).
+    pub group: String,
     /// The collection the library was showing (None = all games).
     pub collection: Option<i64>,
     /// Closing the window exits instead of hiding Gamut in the tray.
@@ -185,6 +191,9 @@ impl Config {
         on_disk.tag = self.tag.clone();
         on_disk.store = self.store.clone();
         on_disk.completion = self.completion.clone();
+        on_disk.more = self.more.clone();
+        on_disk.sort_desc = self.sort_desc;
+        on_disk.group = self.group.clone();
         on_disk.collection = self.collection;
         on_disk.window = self.window;
         on_disk.save(path)
@@ -265,6 +274,25 @@ mod tests {
         // Missing file: the good copy is used.
         std::fs::remove_file(&path).unwrap();
         assert_eq!(Config::load(&path).steam_id, "123");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod more_tests {
+    use super::*;
+
+    #[test]
+    fn extra_filters_and_groups_round_trip() {
+        let dir = std::env::temp_dir().join(format!("gamut-cfg-more-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        Config { steam_id: "1".into(), ..Default::default() }.save(&path).unwrap();
+        let more = crate::filters::More { genres: vec!["RPG".into()], year_from: Some(2015), playtime: vec![2], ..Default::default() };
+        Config { more: more.clone(), sort_desc: true, group: "platform".into(), ..Default::default() }.save_ui_prefs(&path).unwrap();
+        let back = Config::load(&path);
+        assert_eq!((back.more, back.sort_desc, back.group.as_str(), back.steam_id.as_str()), (more, true, "platform", "1"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

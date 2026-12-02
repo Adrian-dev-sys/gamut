@@ -801,7 +801,7 @@ mod tests {
         games.iter_mut().for_each(|g| (g.playtime_min, g.play_count, g.last_played, g.added) = (0, 0, 0, g.id));
         let group = |main, games: &[i64]| versions::Group { main, games: games.to_vec() };
         let groups: Groups = [(1, group(Some(2), &[1, 2])), (2, group(None, &[3, 4]))].into();
-        let shown = Shown { search: String::new(), filter: Filter::All, sort: Sort::Name, picked: Default::default(), collection: None };
+        let shown = Shown { search: String::new(), filter: Filter::All, sort: Sort::Name, picked: Default::default(), collection: None, extra: Default::default() };
         let list = |games: &[Game], s: &Shown, coll: Option<&Collection>| {
             tiles_for(games, &Folds::new(&groups, games), s, coll).into_iter().map(|i| games[i].id).collect::<Vec<_>>()
         };

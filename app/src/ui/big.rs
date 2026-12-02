@@ -161,6 +161,8 @@ pub(super) fn hints(ui: &mut Ui) {
 pub(super) struct Choices<'a> {
     pub(super) facets: [Facet<'a>; 4],
     pub(super) sort: &'a mut Sort,
+    /// The desktop Filters panel's genre, year… filters: shown as on, and cleared here.
+    pub(super) more: &'a mut gamut_core::filters::More,
 }
 
 impl Choices<'_> {
@@ -211,7 +213,7 @@ impl Choices<'_> {
     }
 
     fn filtered(&self) -> bool {
-        self.facets.iter().any(|f| !f.picked.is_empty())
+        self.facets.iter().any(|f| !f.picked.is_empty()) || !self.more.is_empty()
     }
 
     fn clear(&mut self) {
@@ -219,6 +221,7 @@ impl Choices<'_> {
             f.picked.clear();
             f.query.clear();
         }
+        *self.more = Default::default();
     }
 }
 
@@ -405,6 +408,7 @@ impl GamutApp {
                 Facet { label: "Status", all: "Any status", picked: &mut self.completion, query: &mut self.completion_query, items: &self.completions },
             ],
             sort: &mut self.sort,
+            more: &mut self.extra.more,
         }
     }
 
@@ -441,7 +445,7 @@ impl GamutApp {
     /// "128 of 2,950 games" for the listed games.
     pub(super) fn shown_count(&self) -> String {
         let all = self.game_count();
-        count_text(self.view.len(), all, self.filter != Filter::Hidden && self.collection.is_none())
+        count_text(self.games_shown(), all, self.filter != Filter::Hidden && self.collection.is_none())
     }
 
     pub(super) fn big_bar(&mut self, ui: &mut Ui) {
@@ -486,13 +490,14 @@ struct Lib {
     query: [String; 4],
     items: [Vec<(String, usize)>; 4],
     sort: Sort,
+    more: gamut_core::filters::More,
 }
 
 #[cfg(test)]
 impl Lib {
     fn new() -> Self {
         let list = |n: usize, name: &str| (0..n).map(|i| (format!("{name} {i}"), i + 1)).collect();
-        Lib { picked: Default::default(), query: Default::default(), items: [list(2, "Store"), list(30, "A platform with a long name"), list(300, "Tag"), Vec::new()], sort: Sort::Name }
+        Lib { picked: Default::default(), query: Default::default(), items: [list(2, "Store"), list(30, "A platform with a long name"), list(300, "Tag"), Vec::new()], sort: Sort::Name, more: Default::default() }
     }
 
     fn choices(&mut self) -> Choices<'_> {
@@ -502,7 +507,7 @@ impl Lib {
             let ((((label, all), picked), query), items) = rows.next().unwrap();
             Facet { label, all, picked, query, items }
         });
-        Choices { facets, sort: &mut self.sort }
+        Choices { facets, sort: &mut self.sort, more: &mut self.more }
     }
 }
 
