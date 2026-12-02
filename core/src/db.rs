@@ -200,7 +200,8 @@ impl Library {
     }
 
     /// Once: Steam sessions logged before scans joined a running session were split at every scan.
-    /// Rows of one game starting within 15 minutes of the previous one's end become one session.
+    /// Rows of one game starting within an hour of the previous one's end become one session (Steam reports
+    /// playtime late, so those chunks were dated with 30–45 minute gaps).
     fn merge_split_steam_sessions(&mut self) -> Result<usize> {
         const KEY: &str = "steam_sessions_merged";
         let done = |c: &Connection| c.query_row("SELECT COUNT(*) FROM meta WHERE key = ?1", [KEY], |r| r.get::<_, i64>(0));
@@ -221,7 +222,7 @@ impl Library {
         let mut cur: Option<(i64, i64, i64)> = None;
         for (row, game, start, mins) in rows {
             match cur {
-                Some((keep, g, end)) if g == game && start <= end + 900 => {
+                Some((keep, g, end)) if g == game && start < end + 3600 => {
                     tx.execute("UPDATE sessions SET minutes = minutes + ?2 WHERE rowid = ?1", params![keep, mins])?;
                     tx.execute("DELETE FROM sessions WHERE rowid = ?1", [row])?;
                     cur = Some((keep, g, end + mins * 60));
@@ -2200,8 +2201,10 @@ world"));
         // Game 1: three scan chunks (one overlapping, one 10 minutes after), then a session the next day.
         add(&lib, 1, 10 * h, 60, 1);
         add(&lib, 1, 11 * h - 600, 30, 1);
-        add(&lib, 1, 11 * h + 2400, 30, 1);
+        add(&lib, 1, 11 * h + 4500, 30, 1);
         add(&lib, 1, 36 * h, 45, 1);
+        // An hour after the merged session's end: a break, not a split.
+        add(&lib, 1, 12 * h + 3600, 10, 1);
         // Game 2 right after game 1's chunk, and a Gamut-timed one: untouched.
         add(&lib, 2, 11 * h + 60, 20, 1);
         add(&lib, 1, 12 * h + 1800, 15, 0);
@@ -2209,7 +2212,7 @@ world"));
         let mut got: Vec<(i64, i64, i64, i64)> = lib.conn.prepare("SELECT game_id, start, minutes, kind FROM sessions ORDER BY game_id, start").unwrap()
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().map(Result::unwrap).collect();
         got.sort();
-        assert_eq!(got, [(1, 10 * h, 120, 1), (1, 12 * h + 1800, 15, 0), (1, 36 * h, 45, 1), (2, 11 * h + 60, 20, 1)]);
+        assert_eq!(got, [(1, 10 * h, 120, 1), (1, 12 * h + 1800, 15, 0), (1, 13 * h, 10, 1), (1, 36 * h, 45, 1), (2, 11 * h + 60, 20, 1)]);
         add(&lib, 1, 12 * h, 30, 1);
         drop(lib);
         let mut lib = Library::open(&path).unwrap();
