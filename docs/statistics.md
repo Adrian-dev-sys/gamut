@@ -19,9 +19,10 @@ Hidden games don't count.
     then (+10 min), so first sightings and imports never count, while a session still running during one scan is
     picked up whole at the next. Dated at Steam's `last_played` when that falls in the window, else back from now.
     With Gamut closed for days, the growth lands as one session on the last-played day.
-    `steam_seen.running` keeps whether Steam said the game was running at that scan (`sync_steam_running`); growth
-    at the next scan then extends that session instead of starting a new one, so long play isn't cut at each hourly scan.
-    Sessions logged before this stay split.
+    `steam_seen.running_at` is when a scan last saw Steam running the game (`sync_steam_running`, `continues`). Growth
+    within 2 h of that while it still runs, or within 45 min after it stopped (Steam's total can lag), extends that
+    session instead of starting a new one, so long play isn't cut at each hourly scan. Growth seen while it's not
+    running ends the session (`running_at` = 0). Sessions logged before this stay split.
 - Steam is the source of truth for Steam playtime: every scan overwrites the total. The Steam watcher thread
   (`workers.rs`) rescans 30 s and 3 min after any Steam game stops running (started from Gamut or Steam), and hourly;
   these automatic scans log failures instead of toasting.
