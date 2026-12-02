@@ -85,6 +85,8 @@ impl Controls<'_> {
 enum Ask {
     Tab(usize),
     App(usize),
+    /// A program from Settings → General.
+    Tool(usize),
     SaveFilters,
     LeaveCollection,
 }
@@ -181,7 +183,7 @@ fn filters_w(ui: &Ui) -> f32 {
 }
 
 /// The whole bar. `controls` only while the library is shown.
-fn bar(ui: &mut Ui, tab: Option<usize>, mut controls: Option<Controls>, scanning: bool, any_shown: bool) -> Vec<Ask> {
+fn bar(ui: &mut Ui, tab: Option<usize>, mut controls: Option<Controls>, scanning: bool, any_shown: bool, tools: &[String]) -> Vec<Ask> {
     let mut asks = Vec::new();
     let mut rest = None;
     ui.horizontal(|ui| {
@@ -218,13 +220,31 @@ fn bar(ui: &mut Ui, tab: Option<usize>, mut controls: Option<Controls>, scanning
                     }
                 }
             };
+            // The user's programs, after Gamut's own.
+            let programs = |ui: &mut Ui, asks: &mut Vec<Ask>| {
+                if !tools.is_empty() {
+                    ui.separator();
+                }
+                for (i, t) in tools.iter().enumerate() {
+                    if ui.button(t).clicked() {
+                        asks.push(Ask::Tool(i));
+                        ui.close();
+                    }
+                }
+            };
             if f.menu {
-                arrow_menu(ui, "Menu", |ui| (0..APP.len()).for_each(|i| item(ui, i, &mut asks)));
+                arrow_menu(ui, "Menu", |ui| {
+                    (0..APP.len()).for_each(|i| item(ui, i, &mut asks));
+                    programs(ui, &mut asks);
+                });
                 return;
             }
             for i in (0..APP.len()).rev() {
                 if i == *TOOLS.end() {
-                    arrow_menu(ui, "Tools", |ui| TOOLS.for_each(|i| item(ui, i, &mut asks)));
+                    arrow_menu(ui, "Tools", |ui| {
+                        TOOLS.for_each(|i| item(ui, i, &mut asks));
+                        programs(ui, &mut asks);
+                    });
                 } else if !TOOLS.contains(&i) {
                     item(ui, i, &mut asks);
                 }
@@ -623,7 +643,8 @@ impl GamutApp {
             shown,
             count: count_text(shown, all, narrowed),
         });
-        let asks = bar(ui, Some(tab), controls, scanning, shown > 0);
+        let tools: Vec<String> = self.cfg.read().unwrap().tools.iter().map(|t| t.label()).collect();
+        let asks = bar(ui, Some(tab), controls, scanning, shown > 0, &tools);
         if (card_w, list) != cfg {
             let mut c = self.cfg.write().unwrap();
             (c.card_width, c.list_view) = (card_w, list);
@@ -635,6 +656,7 @@ impl GamutApp {
             match a {
                 Ask::Tab(i) => self.open_tab(i, ui.input(|i| i.time)),
                 Ask::App(i) => self.app_button(i, ui.ctx()),
+                Ask::Tool(i) => self.start_tool(i),
                 Ask::SaveFilters => self.save_filters(),
                 Ask::LeaveCollection => {
                     self.collection = None;
@@ -655,6 +677,13 @@ impl GamutApp {
         let ach = (i == 2).then(|| crate::ach_tab::Overview::load(&self.lib, &self.games, now));
         let stats = (i == 3).then(|| crate::stats_tab::Stats::load(&self.lib, &self.games, now));
         (self.ach_tab, self.stats_tab, self.shots_tab, self.coll_tab) = (ach, stats, i == 4, i == 1);
+    }
+
+    fn start_tool(&mut self, i: usize) {
+        let t = self.cfg.read().unwrap().tools.get(i).cloned();
+        if let Some(t) = t {
+            self.workers.start_tool(t);
+        }
     }
 
     /// Does what the button at `i` in `APP` is for.
@@ -861,7 +890,7 @@ mod tests {
             let input = egui::RawInput { screen_rect: Some(screen), time: Some(self.time), events, focused: true, ..Default::default() };
             let (lib, asks, used) = (&mut self.lib, &mut self.asks, &mut self.used);
             let mut out = self.ctx.run_ui(input, |ui| {
-                let r = egui::Frame::new().inner_margin(egui::Margin::symmetric(18, 10)).show(ui, |ui| asks.extend(bar(ui, Some(0), Some(lib.controls()), false, true)));
+                let r = egui::Frame::new().inner_margin(egui::Margin::symmetric(18, 10)).show(ui, |ui| asks.extend(bar(ui, Some(0), Some(lib.controls()), false, true, &["Pad mapper".into()])));
                 *used = r.response.rect;
             });
             out.textures_delta.clear();
@@ -1035,10 +1064,16 @@ mod tests {
         run.click("Settings");
         run.click("Statistics");
         assert_eq!(run.asks, [Ask::App(3), Ask::App(6), Ask::Tab(3)]);
+        run.click("Tools");
+        run.click("Pad mapper");
+        assert!(run.find("Pad mapper").is_none(), "the menu closes");
+        assert_eq!(run.asks[3..], [Ask::Tool(0)]);
         let mut run = Run::new(900.0);
         run.click("Menu");
         run.click("Scan folders");
-        assert_eq!(run.asks, [Ask::App(1)]);
+        run.click("Menu");
+        run.click("Pad mapper");
+        assert_eq!(run.asks, [Ask::App(1), Ask::Tool(0)]);
         // Ctrl+F.
         run.lib.focus = true;
         run.frames();

@@ -70,6 +70,11 @@ pub struct Config {
     pub after_launch: String,
     /// Close the store's launcher (Epic, EA App…) a minute after its game exits, if starting the game opened it.
     pub close_launchers: bool,
+    /// PowerShell run before / after every game Gamut starts, around the game's own scripts.
+    pub script_before_all: String,
+    pub script_after_all: String,
+    /// Other programs in the Tools menu.
+    pub tools: Vec<Tool>,
     /// Start with Windows, in the tray (mirrors the HKCU Run entry).
     pub start_with_windows: bool,
     /// No popup for achievements unlocked in Steam-emulated games while they run.
@@ -102,6 +107,32 @@ pub struct Config {
     pub scanners: Vec<crate::scanner::Scanner>,
     /// Emulator scanner.
     pub roms: crate::roms::RomScan,
+}
+
+/// A program in the Tools menu.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Tool {
+    pub name: String,
+    /// An exe, or any file (opened with its app).
+    pub path: String,
+    /// Passed as typed.
+    pub args: String,
+}
+
+impl Tool {
+    /// The name shown: its own, else the file's.
+    pub fn label(&self) -> String {
+        let n = self.name.trim();
+        if !n.is_empty() {
+            return n.to_string();
+        }
+        Path::new(self.path.trim()).file_stem().map_or_else(|| "Program".into(), |s| s.to_string_lossy().into_owned())
+    }
+    /// The folder it starts in: its own.
+    pub fn dir(&self) -> Option<PathBuf> {
+        Path::new(self.path.trim()).parent().filter(|d| !d.as_os_str().is_empty()).map(Path::to_path_buf)
+    }
 }
 
 /// Window placement in logical points; size/position are the un-maximized ones.

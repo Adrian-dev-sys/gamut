@@ -109,6 +109,39 @@ pub(super) fn field(ui: &mut Ui, v: &mut String, hint: &str, secret: bool, room:
     editor::field_ui(ui, |ui| ui.add(egui::TextEdit::singleline(v).password(secret).hint_text(hint).desired_width(w)));
 }
 
+/// Other programs for the Tools menu: name, program and its arguments.
+fn tools_card(ui: &mut Ui, tools: &mut Vec<gamut_core::config::Tool>) {
+    theme::card(ui, "Tools menu", |ui| {
+        ui.label(theme::note("Other programs to start from the Tools menu: an exe, or any file to open in its app."));
+        let mut remove = None;
+        for (i, t) in tools.iter_mut().enumerate() {
+            ui.add_space(4.0);
+            ui.push_id(("tool", i), |ui| {
+                ui.horizontal(|ui| {
+                    editor::field_ui(ui, |ui| ui.add(egui::TextEdit::singleline(&mut t.name).hint_text("Name").desired_width(scaled(150.0))));
+                    field(ui, &mut t.path, r"C:\Tools\Program.exe", false, 400.0);
+                    if ui.button("Browse…").clicked() {
+                        if let Some(p) = rfd::FileDialog::new().set_title("Program for the Tools menu").pick_file() {
+                            t.path = p.display().to_string();
+                        }
+                    }
+                    editor::field_ui(ui, |ui| ui.add(egui::TextEdit::singleline(&mut t.args).hint_text("Arguments").desired_width(scaled(150.0))));
+                    if ui.button("Remove").clicked() {
+                        remove = Some(i);
+                    }
+                });
+            });
+        }
+        if let Some(i) = remove {
+            tools.remove(i);
+        }
+        ui.add_space(4.0);
+        if ui.button("Add program").clicked() {
+            tools.push(Default::default());
+        }
+    });
+}
+
 /// A small number; `suffix` is its unit.
 pub(super) fn number<N: egui::emath::Numeric>(ui: &mut Ui, v: &mut N, range: std::ops::RangeInclusive<N>, suffix: &str) {
     editor::field_ui(ui, |ui| ui.add(egui::DragValue::new(v).range(range).suffix(suffix)));
@@ -350,6 +383,19 @@ fn general(ui: &mut Ui, s: &mut Config, info: &Info, asks: &mut Vec<Ask>) {
         ui.checkbox(&mut s.close_launchers, "Close the store's launcher after the game (Epic, EA App, Ubisoft Connect, Battle.net, GOG Galaxy)");
         ui.label(theme::note("Only when starting the game opened it, and a minute after the game exits, so cloud saves can sync first."));
     });
+    gap(ui);
+    theme::card(ui, "Scripts for every game", |ui| {
+        ui.label(theme::note(
+            "PowerShell, around each game's own scripts (Edit game → Scripts). Before: waited for, up to 2 minutes.              After: runs when the game exits. $env:GAMUT_GAME_NAME, GAMUT_GAME_DIR and GAMUT_GAME_EXE are set.",
+        ));
+        for (label, v) in [("Before every game", &mut s.script_before_all), ("After every game", &mut s.script_after_all)] {
+            ui.add_space(4.0);
+            ui.label(label);
+            editor::field_ui(ui, |ui| ui.add(egui::TextEdit::multiline(v).code_editor().desired_rows(3).desired_width(f32::INFINITY)));
+        }
+    });
+    gap(ui);
+    tools_card(ui, &mut s.tools);
     gap(ui);
     theme::card(ui, "Screenshots", |ui| {
         check_not(ui, &mut s.no_screenshot_key, "F12 takes screenshots of non-Steam games (Steam games use Steam's key)");
@@ -693,8 +739,17 @@ mod tests {
         assert!(!run.s.quit_on_close && run.s.start_with_windows == Config::default().start_with_windows);
         run.click("Minimize Gamut");
         assert_eq!(run.s.after_launch, "minimize");
-        let wheel = Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -2000.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() };
-        run.frame(vec![Event::PointerMoved(run.rect().center()), wheel]);
+        let wheel = |y| Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, y), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() };
+        run.frame(vec![Event::PointerMoved(run.rect().center()), wheel(-500.0)]);
+        (0..5).for_each(|_| run.frame(Vec::new()));
+        run.click("Add program");
+        run.frame(Vec::new());
+        run.click("Add program");
+        run.frame(Vec::new());
+        assert_eq!(run.s.tools.len(), 2);
+        run.click("Remove");
+        assert_eq!(run.s.tools.len(), 1);
+        run.frame(vec![Event::PointerMoved(run.rect().center()), wheel(-2000.0)]);
         (0..5).for_each(|_| run.frame(Vec::new()));
         run.click("Built-in theme");
         assert_eq!(run.asks, [Ask::BuiltInTheme]);

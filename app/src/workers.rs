@@ -902,10 +902,12 @@ impl Workers {
 
     /// Starts a game on a worker thread: HDR, ReShade and Special K first, then the game.
     pub fn play(&self, g: Game) -> anyhow::Result<()> {
-        let (sk, rs) = {
+        let (sk, rs, before_all, after_all) = {
             let c = self.cfg.read().unwrap();
-            (c.specialk.clone(), c.reshade.clone())
+            (c.specialk.clone(), c.reshade.clone(), c.script_before_all.clone(), c.script_after_all.clone())
         };
+        // Install clicks don't run scripts.
+        let (before_all, after_all) = if g.installed { (before_all, after_all) } else { Default::default() };
         // Its store's launcher, when starting the game may open it and it isn't open yet.
         let store = gamut_core::health::store(&g).to_string();
         let close = self.cfg.read().unwrap().close_launchers
@@ -947,7 +949,7 @@ impl Workers {
                     .flatten(),
                 None => None,
             };
-            if let Err(e) = gamut_core::scripts::before(&g, Duration::from_secs(120)) {
+            if let Err(e) = gamut_core::scripts::before(&g, &before_all, Duration::from_secs(120)) {
                 let _ = t.tx.send(Event::Error(format!("{e:#}")));
             }
             with_reshade(&g, &rs, &cache, &t.tx);
@@ -961,7 +963,7 @@ impl Workers {
                         }
                         Err(e) => log::warn!("couldn't count the launch of {}: {e:#}", g.name),
                     }
-                    t.track(&g, l, guard, (hdr, display, gamut_core::scripts::After::new(&g)), launcher)
+                    t.track(&g, l, guard, (hdr, display, gamut_core::scripts::After::new(&g, &after_all)), launcher)
                 }
                 Err(e) => {
                     t.running.lock().unwrap().remove(&g.id);
@@ -984,6 +986,17 @@ impl Workers {
     }
 
     /// Looks up the save folder on PCGamingWiki, keeps it and opens it.
+    /// Starts a program from the Tools menu; failures show as a toast.
+    pub fn start_tool(&self, t: gamut_core::config::Tool) {
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            if let Err(e) = crate::tools::start(&t) {
+                let _ = tx.send(Event::Error(format!("{e:#}")));
+                ctx.request_repaint();
+            }
+        });
+    }
+
     pub fn find_saves(&self, g: Game) {
         let (paths, tx, ctx) = (self.paths.clone(), self.tx.clone(), self.ctx.clone());
         let _ = tx.send(Event::Info(format!("Looking up where {} keeps its saves…", g.name)));

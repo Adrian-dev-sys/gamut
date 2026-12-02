@@ -36,6 +36,7 @@ mod stats_tab;
 mod theme;
 mod thumbs;
 mod tint;
+mod tools;
 mod tray;
 mod ui;
 mod util;
