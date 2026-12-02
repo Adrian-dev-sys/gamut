@@ -9,6 +9,8 @@ pub const RECENT: usize = 10;
 const SHOW_EVENT: &str = "Local\\GamutShowWindow";
 /// `gamut.exe --quit` (used by install.ps1): exit for real, even when closing would only hide.
 const QUIT_EVENT: &str = "Local\\GamutQuit";
+/// A gamut:// link waits in `<data>\links` (`gamut_core::links`).
+const LINK_EVENT: &str = "Local\\GamutLink";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Cmd {
@@ -19,6 +21,8 @@ pub enum Cmd {
     Quit,
     /// From the menu: asks first while a game is timed.
     QuitAsk,
+    /// gamut:// links from another gamut.exe are waiting.
+    Links,
 }
 
 pub struct Tray {
@@ -66,7 +70,8 @@ impl Tray {
             .ok()?;
         log::info!("tray icon ready");
         listen(SHOW_EVENT, Cmd::Show, tx.clone(), ctx.clone());
-        listen(QUIT_EVENT, Cmd::Quit, tx, ctx.clone());
+        listen(QUIT_EVENT, Cmd::Quit, tx.clone(), ctx.clone());
+        listen(LINK_EVENT, Cmd::Links, tx, ctx.clone());
         Some(Tray { icon, rx, recent: Vec::new() })
     }
 
@@ -125,6 +130,11 @@ pub fn signal_running() -> bool {
 /// `--quit`: asks the running Gamut to exit. False if none is listening.
 pub fn signal_quit() -> bool {
     signal(QUIT_EVENT)
+}
+
+/// A gamut:// link was left for the running Gamut.
+pub fn signal_link() -> bool {
+    signal(LINK_EVENT)
 }
 
 fn signal(event: &str) -> bool {

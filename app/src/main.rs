@@ -13,6 +13,7 @@ mod gamepad;
 mod glyphs;
 mod health_ui;
 mod keycheck;
+mod link;
 mod sessions_view;
 mod logging;
 mod osk;
@@ -46,13 +47,16 @@ mod workers;
 pub static RESTORED: std::sync::Mutex<Option<Result<String, String>>> = std::sync::Mutex::new(None);
 
 fn main() -> eframe::Result {
-    if std::env::args().any(|a| a == "--quit") {
+    // A gamut:// link comes alone: nothing else on that command line is acted on.
+    let all: Vec<String> = std::env::args().collect();
+    let Some(link) = link::from_args(&all) else { return Ok(()) };
+    if link.is_none() && std::env::args().any(|a| a == "--quit") {
         tray::signal_quit();
         return Ok(());
     }
     // A store's sign-in window: its own process, before the lock and the log.
     let mut args = std::env::args().skip(1);
-    if args.next().as_deref() == Some("--signin") {
+    if link.is_none() && args.next().as_deref() == Some("--signin") {
         signin::run(&args.next().unwrap_or_default());
         return Ok(());
     }
@@ -68,6 +72,13 @@ fn main() -> eframe::Result {
         }
     }
     let Some(_lock) = lock else {
+        // Gamut is running: hand it the link.
+        if let Some((verb, id)) = link {
+            if gamut_core::links::leave(&paths.root, verb, id).is_ok() {
+                tray::signal_link();
+            }
+            return Ok(());
+        }
         // Running (maybe hidden in the tray): bring it back instead of complaining.
         if tray::signal_running() {
             return Ok(());
@@ -80,6 +91,10 @@ fn main() -> eframe::Result {
     };
     // After the lock, so a second instance doesn't rotate the running one's log.
     logging::init(&paths.root);
+    // Links left for an earlier run don't count; the one we were started with does, once the window is up.
+    gamut_core::links::clear(&paths.root);
+    *link::PENDING.lock().unwrap() = link;
+    link::register();
     // Before anything opens the database.
     if let Some(r) = gamut_core::backup::apply_pending(&paths) {
         match &r {
@@ -119,7 +134,7 @@ fn main() -> eframe::Result {
             cc.egui_ctx.options_mut(|o| o.reduce_texture_memory = true);
             gray::install(&cc.egui_ctx);
             let mut app = ui::GamutApp::new(cc, paths)?;
-            if std::env::args().any(|a| a == "--tray") {
+            if link.is_none() && std::env::args().any(|a| a == "--tray") {
                 app.start_in_tray();
             }
             Ok(Box::new(app))

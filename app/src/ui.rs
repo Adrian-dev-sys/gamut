@@ -291,6 +291,8 @@ enum Action {
     Versions(Option<i64>),
     /// Makes a game the main version of its group.
     MakeMain(i64),
+    /// A desktop shortcut that plays the game.
+    Shortcut(i64),
 }
 
 #[derive(Clone, Copy)]
@@ -387,6 +389,8 @@ pub struct GamutApp {
     scroll_to: Option<f32>,
     confirm_refresh: Option<Vec<i64>>,
     bulk_edit: Option<bulk_edit::BulkEdit>,
+    /// A desktop shortcut being made (off the UI thread).
+    shortcut_done: Option<Receiver<anyhow::Result<std::path::PathBuf>>>,
     pad: Receiver<crate::gamepad::Pad>,
     /// Controller input left for `handle_pad` (some becomes arrow/Enter keys in `raw_input_hook`).
     pad_buf: Vec<crate::gamepad::Pad>,
@@ -592,6 +596,7 @@ impl GamutApp {
             scroll_to: None,
             confirm_refresh: None,
             bulk_edit: None,
+            shortcut_done: None,
             pad: crate::gamepad::start(cc.egui_ctx.clone()),
             pad_buf: Vec::new(),
             focus_play: false,
@@ -1021,6 +1026,16 @@ impl GamutApp {
                 }
                 Action::Versions(game) => self.group_editor = Some(versions::GroupEditor::new(&self.vers.groups, &self.ids_for(game))),
                 Action::MakeMain(id) => self.make_main(id)?,
+                Action::Shortcut(id) => {
+                    let Some(g) = self.game(id).cloned() else { return Ok(()) };
+                    let (tx, rx) = unbounded();
+                    let (paths, ctx) = (self.paths.clone(), self.ctx_handle.clone());
+                    std::thread::spawn(move || {
+                        let _ = tx.send(crate::link::shortcut(&paths, &g));
+                        ctx.request_repaint();
+                    });
+                    self.shortcut_done = Some(rx);
+                }
                 Action::PickArt(id, kind) => {
                     if let Some(g) = self.game(id) {
                         let cfg = self.cfg.read().unwrap().clone();
@@ -1218,6 +1233,28 @@ impl GamutApp {
         // Maximizing would show the window; do it on the first show instead.
         self.maximize_on_show = self.startup.take().is_some();
         log::info!("started in the tray");
+    }
+
+/// A gamut:// link: play (or, for a game that needs installing first, show) or show a game.
+    fn open_link(&mut self, ctx: &egui::Context, verb: gamut_core::links::Verb, id: i64) {
+        let Some(g) = self.game(id) else {
+            self.toasts.error("That game isn't in the library anymore.");
+            self.show_window(ctx);
+            return;
+        };
+        if verb == gamut_core::links::Verb::Play && !g.needs_install() {
+            self.apply(Action::Play(id));
+            if self.confirm_play.is_some() || self.confirm_hooks.is_some() {
+                self.show_window(ctx);
+            }
+            if let Some(front) = self.disc_wait.get_mut(&id) {
+                *front = true;
+            }
+            return;
+        }
+        (self.ach_tab, self.stats_tab, self.shots_tab, self.coll_tab) = (None, None, false, false);
+        (self.selected, self.cursor) = (Some(id), Some(id));
+        self.show_window(ctx);
     }
 
     fn show_window(&mut self, ctx: &egui::Context) {
@@ -2077,7 +2114,8 @@ impl GamutApp {
         let r = ids.iter().try_for_each(|&id| {
             self.lib.delete(id)?;
             self.dlc.remove(&id); // ids can be reused
-            for p in [self.paths.cover(id), self.paths.thumb(id), self.paths.hero(id), self.paths.icon(id)] {
+            let ico = self.paths.icons.join(format!("{id}.ico"));
+            for p in [self.paths.cover(id), self.paths.thumb(id), self.paths.hero(id), self.paths.icon(id), ico] {
                 let _ = std::fs::remove_file(p);
             }
             if self.selected == Some(id) {
@@ -2648,6 +2686,7 @@ fn context_menu(ui: &mut Ui, g: &Game, vers: &versions::Versions, games: &[Game]
     item(ui, actions, "Change cover…", Action::PickArt(id, ArtKind::Cover));
     item(ui, actions, "Change banner…", Action::PickArt(id, ArtKind::Banner));
     item(ui, actions, "Refresh metadata", Action::Refresh(id));
+    item(ui, actions, "Create desktop shortcut", Action::Shortcut(id));
     ui.separator();
     if g.folder().is_some() {
         item(ui, actions, "Open install folder", Action::OpenFolder(id));
@@ -3606,6 +3645,17 @@ impl eframe::App for GamutApp {
         if self.disc_pick.is_some() && (self.hidden || std::mem::take(&mut self.disc_front)) {
             self.show_window(ctx);
         }
+        // The link Gamut was started with.
+        if let Some((verb, id)) = crate::link::PENDING.lock().unwrap().take() {
+            self.open_link(ctx, verb, id);
+        }
+        if let Some(r) = self.shortcut_done.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.shortcut_done = None;
+            match r {
+                Ok(p) => self.toasts.success(format!("Added \"{}\" to the desktop.", p.file_stem().unwrap_or_default().to_string_lossy())),
+                Err(e) => self.toasts.error(format!("Couldn't make the shortcut: {e:#}")),
+            }
+        }
         let cmds: Vec<Cmd> = self.tray.as_ref().map(|t| t.rx.try_iter().collect()).unwrap_or_default();
         for c in cmds {
             match c {
@@ -3631,6 +3681,11 @@ impl eframe::App for GamutApp {
                     self.show_window(ctx);
                 }
                 Cmd::Quit | Cmd::QuitAsk => self.quit(ctx),
+                Cmd::Links => {
+                    for (verb, id) in gamut_core::links::take(&self.paths.root) {
+                        self.open_link(ctx, verb, id);
+                    }
+                }
             }
         }
         let to_tray = self.tray.is_some() && !self.quitting && !self.cfg.read().unwrap().quit_on_close;
