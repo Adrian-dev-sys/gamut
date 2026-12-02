@@ -195,7 +195,47 @@ impl Library {
         }
         let mut lib = Library { conn };
         lib.migrate()?;
+        lib.merge_split_steam_sessions()?;
         Ok(lib)
+    }
+
+    /// Once: Steam sessions logged before scans joined a running session were split at every scan.
+    /// Rows of one game starting within 15 minutes of the previous one's end become one session.
+    fn merge_split_steam_sessions(&mut self) -> Result<usize> {
+        const KEY: &str = "steam_sessions_merged";
+        let done = |c: &Connection| c.query_row("SELECT COUNT(*) FROM meta WHERE key = ?1", [KEY], |r| r.get::<_, i64>(0));
+        if done(&self.conn)? > 0 {
+            return Ok(0);
+        }
+        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if done(&tx)? > 0 {
+            return Ok(0);
+        }
+        let rows: Vec<(i64, i64, i64, i64)> = {
+            let mut st = tx.prepare("SELECT rowid, game_id, start, minutes FROM sessions WHERE kind = 1 ORDER BY game_id, start, rowid")?;
+            let r = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
+            r
+        };
+        let mut merged = 0;
+        // (row kept, its game, its end)
+        let mut cur: Option<(i64, i64, i64)> = None;
+        for (row, game, start, mins) in rows {
+            match cur {
+                Some((keep, g, end)) if g == game && start <= end + 900 => {
+                    tx.execute("UPDATE sessions SET minutes = minutes + ?2 WHERE rowid = ?1", params![keep, mins])?;
+                    tx.execute("DELETE FROM sessions WHERE rowid = ?1", [row])?;
+                    cur = Some((keep, g, end + mins * 60));
+                    merged += 1;
+                }
+                _ => cur = Some((row, game, start + mins * 60)),
+            }
+        }
+        tx.execute("INSERT INTO meta (key, value) VALUES (?1, ?2)", params![KEY, merged as i64])?;
+        tx.commit()?;
+        if merged > 0 {
+            log::info!("merged {merged} split Steam session rows");
+        }
+        Ok(merged)
     }
 
     /// Adds missing columns; safe to race with another handle (checked under a write lock).
@@ -2148,6 +2188,36 @@ world"));
         drop(lib);
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn split_steam_sessions_are_merged_once() {
+        let dir = std::env::temp_dir().join(format!("gamut-sess-merge-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.db");
+        let mut lib = Library::open(&path).unwrap();
+        lib.conn.execute("DELETE FROM meta WHERE key = 'steam_sessions_merged'", []).unwrap();
+        let add = |lib: &Library, g: i64, start: i64, m: i64, kind: i64| lib.conn.execute("INSERT INTO sessions (game_id, start, minutes, kind) VALUES (?1, ?2, ?3, ?4)", [g, start, m, kind]).unwrap();
+        let h = 3600;
+        // Game 1: three scan chunks (one overlapping, one 10 minutes after), then a session the next day.
+        add(&lib, 1, 10 * h, 60, 1);
+        add(&lib, 1, 11 * h - 600, 30, 1);
+        add(&lib, 1, 11 * h + 2400, 30, 1);
+        add(&lib, 1, 36 * h, 45, 1);
+        // Game 2 right after game 1's chunk, and a Gamut-timed one: untouched.
+        add(&lib, 2, 11 * h + 60, 20, 1);
+        add(&lib, 1, 12 * h + 1800, 15, 0);
+        assert_eq!(lib.merge_split_steam_sessions().unwrap(), 2);
+        let mut got: Vec<(i64, i64, i64, i64)> = lib.conn.prepare("SELECT game_id, start, minutes, kind FROM sessions ORDER BY game_id, start").unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().map(Result::unwrap).collect();
+        got.sort();
+        assert_eq!(got, [(1, 10 * h, 120, 1), (1, 12 * h + 1800, 15, 0), (1, 36 * h, 45, 1), (2, 11 * h + 60, 20, 1)]);
+        add(&lib, 1, 12 * h, 30, 1);
+        drop(lib);
+        let mut lib = Library::open(&path).unwrap();
+        assert_eq!(lib.merge_split_steam_sessions().unwrap(), 0, "only once");
+        drop(lib);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_steam_session_running_across_scans_stays_one() {
         let dir = std::env::temp_dir().join(format!("gamut-sess-run-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));

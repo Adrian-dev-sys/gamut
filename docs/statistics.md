@@ -64,3 +64,4 @@ Hidden games don't count.
 - Editor → General: "Time played" (h/m) and "Play count" are editable (`Library::set_play_stats`, only when
   changed). They change the totals only, never the sessions table. Steam games' time is read-only: Steam scans
   overwrite it and would log the difference as a session.
+- Older Steam sessions were split at every scan; `Library::open` merges them once (`merge_split_steam_sessions`, meta key `steam_sessions_merged`): kind-1 rows of one game starting within 15 min of the previous end become one.
