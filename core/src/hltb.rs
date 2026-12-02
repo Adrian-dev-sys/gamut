@@ -52,12 +52,17 @@ fn search_path() -> String {
     if let Some(p) = PATH.lock().unwrap().clone() {
         return p;
     }
-    let p = discover().unwrap_or_else(|e| {
-        log::warn!("HowLongToBeat search path not found, using the default: {e:#}");
-        "api/s".into()
-    });
-    *PATH.lock().unwrap() = Some(p.clone());
-    p
+    match discover() {
+        Ok(p) => {
+            *PATH.lock().unwrap() = Some(p.clone());
+            p
+        }
+        // Not cached: a timeout now mustn't decide the path for the whole run.
+        Err(e) => {
+            log::warn!("HowLongToBeat search path not found, using the default: {e:#}");
+            "api/s".into()
+        }
+    }
 }
 
 fn get_text(url: &str) -> Result<String> {
@@ -79,10 +84,41 @@ fn discover() -> Result<String> {
     anyhow::bail!("no search call in {} scripts", script.captures_iter(&html).count())
 }
 
+type Init = serde_json::Map<String, serde_json::Value>;
+
+/// The search's token, reused for a few minutes (halves the requests of a bulk fetch).
+static INIT: Mutex<Option<(std::time::Instant, String, Init)>> = Mutex::new(None);
+
+fn init(path: &str) -> Result<Init> {
+    if let Some((at, p, i)) = INIT.lock().unwrap().clone() {
+        if p == path && at.elapsed() < std::time::Duration::from_secs(300) {
+            return Ok(i);
+        }
+    }
+    let i: Init = serde_json::from_str(&get_text(&format!("{BASE}{path}/init?t={}", crate::now() * 1000))?).context("HowLongToBeat init")?;
+    *INIT.lock().unwrap() = Some((std::time::Instant::now(), path.to_string(), i.clone()));
+    Ok(i)
+}
+
+/// The site refused us (rate limit, blocked): stop asking for a while.
+pub fn is_blocked(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| matches!(c.downcast_ref::<ureq::Error>(), Some(ureq::Error::StatusCode(403 | 429))))
+}
+
 fn search(name: &str) -> Result<Vec<Hit>> {
+    match search_with(name) {
+        // A stale token: once more with a new one.
+        Err(e) if e.chain().any(|c| matches!(c.downcast_ref::<ureq::Error>(), Some(ureq::Error::StatusCode(401 | 403)))) => {
+            *INIT.lock().unwrap() = None;
+            search_with(name)
+        }
+        r => r,
+    }
+}
+
+fn search_with(name: &str) -> Result<Vec<Hit>> {
     let path = search_path();
-    let init: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_str(&get_text(&format!("{BASE}{path}/init?t={}", crate::now() * 1000))?).context("HowLongToBeat init")?;
+    let init = init(&path)?;
     let mut body = serde_json::json!({
         "searchType": "games",
         "searchTerms": name.split_whitespace().collect::<Vec<_>>(),
@@ -156,6 +192,14 @@ mod tests {
         let t = super::lookup("Monster Hunter Wilds").unwrap();
         assert_eq!(t.id, 141854);
         assert!(t.main > 3600 && t.full > t.main);
+    }
+
+    #[test]
+    fn rate_limits_and_blocks_stop_a_bulk_run() {
+        assert!(super::is_blocked(&anyhow::Error::from(ureq::Error::StatusCode(429)).context("HowLongToBeat search")));
+        assert!(super::is_blocked(&ureq::Error::StatusCode(403).into()));
+        assert!(!super::is_blocked(&ureq::Error::StatusCode(500).into()));
+        assert!(!super::is_blocked(&anyhow::anyhow!("timed out")));
     }
 
     #[test]

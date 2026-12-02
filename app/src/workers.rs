@@ -1043,6 +1043,47 @@ impl Workers {
         });
     }
 
+    /// Looks up HowLongToBeat times for every game that never had them, slowly, in the background.
+    /// Stops for this run after 3 failures in a row or when the site refuses us; resumes next start.
+    pub fn hltb_bulk(&self) {
+        let (paths, busy, running) = (self.paths.clone(), self.hltb_busy.clone(), self.running.clone());
+        std::thread::spawn(move || {
+            // Let startup's own work go first.
+            std::thread::sleep(Duration::from_secs(60));
+            let Ok(lib) = Library::open(&paths.db) else { return };
+            let todo = lib.without_hltb().unwrap_or_default();
+            if todo.is_empty() {
+                return;
+            }
+            log::info!("HowLongToBeat: looking up {} games", todo.len());
+            let (mut done, mut fails) = (0, 0);
+            for (id, name) in todo {
+                // Not while a game runs: its network and disk come first.
+                while !running.lock().unwrap().is_empty() {
+                    std::thread::sleep(Duration::from_secs(30));
+                }
+                // The game page may be looking it up right now.
+                if !busy.lock().unwrap().insert(id) {
+                    continue;
+                }
+                let r = gamut_core::hltb::lookup(&name).and_then(|t| lib.set_hltb(id, &t));
+                busy.lock().unwrap().remove(&id);
+                match r {
+                    Ok(()) => (done, fails) = (done + 1, 0),
+                    Err(e) => {
+                        fails += 1;
+                        log::warn!("HowLongToBeat lookup for {name} failed: {e:#}");
+                        if gamut_core::hltb::is_blocked(&e) || fails >= 3 {
+                            log::warn!("HowLongToBeat: stopping after {done} games; the rest next time");
+                            return;
+                        }
+                    }
+                }
+            }
+            log::info!("HowLongToBeat: looked up {done} games");
+        });
+    }
+
     /// Where the downloaded ReShade and shader packages live.
     pub fn reshade_cache(&self) -> std::path::PathBuf {
         self.paths.root.join("reshade")

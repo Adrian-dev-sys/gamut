@@ -26,6 +26,7 @@ mod groups;
 pub(crate) mod details;
 mod list;
 mod pages;
+mod play_pick;
 mod settings;
 mod storage;
 mod stores;
@@ -390,6 +391,7 @@ pub struct GamutApp {
     scroll_to: Option<f32>,
     confirm_refresh: Option<Vec<i64>>,
     bulk_edit: Option<bulk_edit::BulkEdit>,
+    play_pick: Option<play_pick::PlayPick>,
     /// A desktop shortcut being made (off the UI thread).
     shortcut_done: Option<Receiver<anyhow::Result<std::path::PathBuf>>>,
     /// The taskbar jump list was filled this run.
@@ -601,6 +603,7 @@ impl GamutApp {
             scroll_to: None,
             confirm_refresh: None,
             bulk_edit: None,
+            play_pick: None,
             shortcut_done: None,
             jump_list_set: false,
             away_for: None,
@@ -3611,6 +3614,7 @@ impl eframe::App for GamutApp {
         self.confirm_window(&ctx);
         self.refresh_window(&ctx);
         self.bulk_edit_window(&ctx);
+        self.play_pick_window(&ctx);
         self.stop_window(&ctx);
         self.playnite_window(&ctx);
         self.game_menu_window(&ctx, &mut actions);
@@ -3696,8 +3700,10 @@ impl eframe::App for GamutApp {
             self.open_link(ctx, verb, id);
         }
         if !self.jump_list_set && !self.games.is_empty() {
+            // Also starts the HowLongToBeat fill-in, once per run.
             self.jump_list_set = true;
             crate::link::jump_list(self.paths.clone(), crate::link::recent(&self.games, None));
+            self.workers.hltb_bulk();
         }
         if let Some(r) = self.shortcut_done.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.shortcut_done = None;

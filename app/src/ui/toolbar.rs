@@ -17,19 +17,21 @@ const FILTER_LABELS: [(Filter, &str); 6] = [
 ];
 const TABS: [&str; 5] = ["Library", "Collections", "Achievements", "Statistics", "Screenshots"];
 /// Label, tooltip. `TOOLS` are in the Tools menu while the others are buttons.
-const APP: [(&str, &str); 8] = [
+const APP: [(&str, &str); 9] = [
     ("Add game", ""),
     ("Scan folders", "Find games in a folder and add them"),
     ("Versions", "Show the PC, emulated and console versions of a game as one tile"),
     ("Health", "Find games that can't start and likely duplicates"),
     ("Refresh", "Rescan Steam (and its collections) and sync the stores in Settings → Stores"),
+    ("What to play?", "A few games that fit how long you want to play (HowLongToBeat times)"),
     ("Random game", "Open a random game from the ones shown (Ctrl+R)"),
     ("Settings", ""),
     ("Big screen", "Full screen, controller-friendly (F11, or the View, PS or - button on a controller)"),
 ];
-const TOOLS: std::ops::RangeInclusive<usize> = 1..=4;
+const TOOLS: std::ops::RangeInclusive<usize> = 1..=5;
 const REFRESH: usize = 4;
-const RANDOM: usize = 5;
+const PICK: usize = 5;
+const RANDOM: usize = 6;
 const PANEL_W: f32 = 490.0;
 
 /// One searchable dropdown in the Filters panel.
@@ -700,8 +702,9 @@ impl GamutApp {
             2 => self.open_versions(),
             3 => self.health = Some(crate::health_ui::HealthDialog::new(self.cfg.read().unwrap().health.clone(), &self.games)),
             REFRESH => self.workers.rescan(),
+            PICK => self.open_play_pick(),
             RANDOM => self.random_game(ctx),
-            6 => {
+            7 => {
                 self.settings = Some(self.cfg.read().unwrap().clone());
                 self.storage.reset();
             }
@@ -1063,7 +1066,7 @@ mod tests {
         assert!(run.find("Health").is_none());
         run.click("Settings");
         run.click("Statistics");
-        assert_eq!(run.asks, [Ask::App(3), Ask::App(6), Ask::Tab(3)]);
+        assert_eq!(run.asks, [Ask::App(3), Ask::App(7), Ask::Tab(3)]);
         run.click("Tools");
         run.click("Pad mapper");
         assert!(run.find("Pad mapper").is_none(), "the menu closes");

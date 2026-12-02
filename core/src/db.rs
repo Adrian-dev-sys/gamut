@@ -1291,6 +1291,22 @@ impl Library {
             .optional()?)
     }
 
+    /// Every cached HowLongToBeat entry, by game.
+    pub fn hltb_all(&self) -> Result<std::collections::HashMap<i64, crate::hltb::Times>> {
+        let mut st = self.conn.prepare("SELECT game_id, hltb_id, main, plus, full, fetched FROM hltb")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, crate::hltb::Times { id: r.get(1)?, main: r.get(2)?, plus: r.get(3)?, full: r.get(4)?, fetched: r.get(5)? })))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Shown games never looked up on HowLongToBeat (id, name): installed and recently played first.
+    pub fn without_hltb(&self) -> Result<Vec<(i64, String)>> {
+        let mut st = self.conn.prepare(
+            "SELECT id, name FROM games WHERE hidden = 0 AND id NOT IN (SELECT game_id FROM hltb) ORDER BY installed DESC, last_played DESC, id",
+        )?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn set_hltb(&self, id: i64, t: &crate::hltb::Times) -> Result<()> {
         self.conn.execute(
             "INSERT OR REPLACE INTO hltb (game_id, hltb_id, main, plus, full, fetched) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -1907,9 +1923,12 @@ world"));
         assert_eq!(lib.import_extras(&[&pn]).unwrap(), [(Some(id), true)]);
         let back = lib.get(id).unwrap().unwrap();
         assert_eq!((back.region.as_deref(), back.features.as_deref(), back.age_rating.as_deref()), (Some("Europe"), Some("Single Player"), Some("PEGI 16")));
+        assert!(lib.without_hltb().unwrap().iter().any(|g| g.0 == id));
         let t = crate::hltb::Times { id: 7, main: 3600, plus: 0, full: 0, fetched: 1 };
         lib.set_hltb(id, &t).unwrap();
         assert_eq!(lib.hltb(id).unwrap(), Some(t));
+        assert_eq!(lib.hltb_all().unwrap().get(&id), Some(&t));
+        assert!(!lib.without_hltb().unwrap().iter().any(|g| g.0 == id), "looked up once is enough");
         std::fs::remove_dir_all(&dir).ok();
     }
 

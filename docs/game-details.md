@@ -43,9 +43,11 @@ Columns on `games` (added in `db.rs` `ADDED_COLS`): `sort_name`, `user_score`, `
 - Playnite's Display Helper stores it as features `[RC] WxH`, `[RC] NHz`, `[RC] Display: \.\DISPLAYn`; read by the import and "Links, notes and more".
 
 ## HowLongToBeat (`core/src/hltb.rs`)
-- Unofficial API: the search path is found in the site's `/_next/static/chunks/*.js` (a `fetch("/api/…", {method: "POST"})`), cached per session, fallback `api/s`. `GET <path>/init?t=<ms>` gives a token (`x-auth-token`; a key/val pair, if present, goes in headers and body). POST the search JSON with a browser User-Agent and Referer/Origin. Times are seconds.
+- Unofficial API: the search path is found in the site's `/_next/static/chunks/*.js` (a `fetch("/api/…", {method: "POST"})`), cached per session once found (the `api/s` fallback isn't cached, so one timeout doesn't stick). `GET <path>/init?t=<ms>` gives a token, reused for 5 minutes (refetched once on 401/403) (`x-auth-token`; a key/val pair, if present, goes in headers and body). POST the search JSON with a browser User-Agent and Referer/Origin. Times are seconds.
 - Matching is strict (`scrape::same_game` on the name, its port variants, or the HLTB aliases). Not found is cached as id 0.
 - Cache table `hltb`; fetched lazily when a game is opened, refreshed after 60 days (14 for not found). Shown in the details column; the HowLongToBeat link goes to the game's page once matched.
+- Bulk fill-in (`Workers::hltb_bulk`): once per run, 60 s after the games load, every shown game with no `hltb` row is looked up, one at a time (1.2 s gap per request), installed and recently played first. Pauses while a game runs; skips a game the page is looking up (`hltb_busy`); stops for the run on 403/429 (`hltb::is_blocked`) or 3 failures in a row, and resumes at the next start. Stale rows are refreshed by the game page only.
+- Tools → "What to play?" (`ui/play_pick.rs`): length buckets by main story (else main+extras or completionist), Not finished (not Beaten/Completed/Abandoned) / Never played / Any, Installed only; games without a time count for any length unless unticked. Three random picks with Play and Show; Shuffle draws again.
 - `gamut-cli hltb NAME` checks it.
 
 ## Save folders (`core/src/pcgw.rs`)
