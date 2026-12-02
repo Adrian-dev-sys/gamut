@@ -10,11 +10,19 @@ jobs:
     # Gamut is Windows-only (Win32, WIC, registry).
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # Tests that need a real Steam install or data folder are #[ignore]d.
-      - run: cargo test --locked --workspace
+      # Failures go into an annotation, readable without signing in.
+      - name: cargo test
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked --workspace --no-fail-fast 2>&1 | tee test.log && exit 0
+          msg=$(sed -n '/^failures:$/,/^test result/p' test.log | head -c 60000 | awk '{gsub(/%/,"%25"); printf "%s%%0A", $0}')
+          echo "::error title=Failing tests::${msg:-see the log}"
+          exit 1
       - run: cargo check --locked --workspace --tests
         env:
           RUSTFLAGS: -D warnings
