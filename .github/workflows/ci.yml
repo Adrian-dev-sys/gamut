@@ -1,0 +1,20 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    # Gamut is Windows-only (Win32, WIC, registry).
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Tests that need a real Steam install or data folder are #[ignore]d.
+      - run: cargo test --locked --workspace
+      - run: cargo check --locked --workspace --tests
+        env:
+          RUSTFLAGS: -D warnings

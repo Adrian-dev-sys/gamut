@@ -2285,7 +2285,7 @@ world"));
 
     #[test]
     fn steam_playtime_growth_becomes_sessions() {
-        let dir = std::env::temp_dir().join(format!("gamut-sess-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("gamut-sess-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut lib = Library::open(&dir.join("t.db")).unwrap();
         let e = |mins, last| SteamEntry { appid: 5, name: "G".into(), installed: true, install_dir: None, size: None, playtime_min: Some(mins), last_played: last };
@@ -2297,8 +2297,10 @@ world"));
         // Total unchanged since 2 h ago; a scan 2 min ago (mid-session) saw nothing new.
         lib.conn.execute("UPDATE steam_seen SET since = ?1", [ago(7200)]).unwrap();
         lib.sync_steam(&[e(10, 0)]).unwrap();
-        lib.sync_steam(&[e(100, ago(5600))]).unwrap();
-        assert_eq!(lib.sessions_since(0).unwrap(), vec![(id, ago(5600), 90)], "a session spanning scans counts");
+        // Read the clock once: a second ticking over between two reads made this fail now and then.
+        let started = ago(5600);
+        lib.sync_steam(&[e(100, started)]).unwrap();
+        assert_eq!(lib.sessions_since(0).unwrap(), vec![(id, started, 90)], "a session spanning scans counts");
         lib.sync_steam(&[e(100_000, 0)]).unwrap();
         assert_eq!(lib.sessions_since(0).unwrap().len(), 1, "jumps bigger than the time since the last change aren't play");
         assert!(lib.stats_since().unwrap().is_some());
