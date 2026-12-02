@@ -3559,7 +3559,8 @@ fn description(ui: &mut Ui, d: &str) {
                     // Faint placeholder with a small spinner (egui's own spinner fills the whole image).
                     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
                     ui.painter().rect_filled(rect, 6.0, theme::well());
-                    ui.put(Rect::from_center_size(rect.center(), vec2(22.0, 22.0)), egui::Spinner::new().size(22.0));
+                    // Painted, not placed: `put` would move the layout back up to the middle of the box.
+                    egui::Spinner::new().paint_at(ui, Rect::from_center_size(rect.center(), vec2(22.0, 22.0)));
                 } else if crate::video::is_clip_poster(url) {
                     crate::video::show(ui, url, img, size);
                 } else {
@@ -3636,6 +3637,26 @@ fn is_heading(l: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn text_after_a_loading_image_starts_below_it() {
+        use super::{description, dialog::testing::Run, theme, vec2};
+        let _colors = theme::COLORS.read();
+        let mut run = Run::new(vec2(900.0, 900.0));
+        // Nothing listens there: it stays a loading box for these frames.
+        let d = "[img]https://127.0.0.1:9/a.gif
+Text after the image";
+        run.frames(&mut |ctx| {
+            egui::Area::new(egui::Id::unique("test")).show(ctx, |ui| {
+                ui.set_width(800.0);
+                description(ui, d)
+            });
+        });
+        let texts = run.texts();
+        let (_, r) = texts.iter().find(|(t, _)| t == "Text after the image").unwrap_or_else(|| panic!("{texts:?}"));
+        // The 16:9 box is 360 points tall.
+        assert!(r.min.y > 360.0, "{r:?}");
+    }
+
     #[test]
     fn disc_popup_returns_the_picked_disc() {
         use super::{dialog::testing::Run, disc_popup, theme, vec2};

@@ -1253,7 +1253,7 @@ fn art_box(ui: &mut Ui, tex: Option<&Option<egui::TextureHandle>>, size: egui::V
             ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, empty, egui::FontId::proportional(13.0), TEXT_DIM());
         }
         None => {
-            ui.put(egui::Rect::from_center_size(rect.center(), vec2(18.0, 18.0)), egui::Spinner::new());
+            egui::Spinner::new().paint_at(ui, egui::Rect::from_center_size(rect.center(), vec2(18.0, 18.0)));
         }
     }
 }

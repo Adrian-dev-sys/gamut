@@ -649,7 +649,7 @@ pub fn viewer(ctx: &egui::Context, v: &mut ShotsView, games: &[Game]) {
         } else if lost {
             ui.painter().text(area.center(), Align2::CENTER_CENTER, "Couldn't load this image", FontId::proportional(15.0), TEXT_DIM());
         } else {
-            ui.put(Rect::from_center_size(area.center(), vec2(30.0, 30.0)), egui::Spinner::new());
+            egui::Spinner::new().paint_at(ui, Rect::from_center_size(area.center(), vec2(30.0, 30.0)));
         }
         // Opacity is only for looks: hidden buttons aren't added at all, and fading ones are disabled.
         let mut over = ui.new_child(egui::UiBuilder::new().max_rect(rect));
