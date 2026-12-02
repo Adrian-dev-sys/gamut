@@ -32,6 +32,14 @@
 - **Second game.** Games may run side by side, except two Steam games: Steam runs one at a time, so
   starting one while another Steam game runs asks first (`play_window`, Cancel focused).
 
+- **After the start** (Settings → General → When a game starts, `after_launch`): on `Event::Launched` (the launch call
+  succeeded) Gamut minimizes or hides in the tray, not in big screen, and remembers the game (`away_for`). When that
+  game is no longer running, the window comes back and takes focus.
+- **Store launchers** (`close_launchers`, `core/src/launchers.rs`): if the game's store (Epic, EA App, Ubisoft Connect,
+  Battle.net, GOG) had no launcher running at the click, then 60 s after the game exits (cloud saves sync meanwhile),
+  unless Gamut is running another game, its launcher windows get WM_CLOSE and what's left after 5 s is ended.
+  Steam is never closed.
+
 ## Tray and autostart
 - `app/src/tray.rs`: tray icon (tray-icon crate, created on the UI thread). Left click opens Gamut; the menu
   has Open Gamut, Big screen, the 10 most recently played games (not hidden ones or console games Gamut can't start), Exit.

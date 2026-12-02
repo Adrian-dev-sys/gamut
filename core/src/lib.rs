@@ -8,6 +8,7 @@ pub mod stores;
 pub mod uninstall;
 pub mod config;
 pub mod filters;
+pub mod launchers;
 pub mod links;
 pub mod playing;
 pub mod signer;

@@ -13,6 +13,8 @@ pub enum Event {
     GameUpdated(i64),
     /// A game about to start, and its discs when it has several.
     Discs(Box<Game>, Vec<(u32, String)>),
+    /// A game Gamut started is up.
+    Launched(i64),
     Error(String),
     Info(String),
     /// Playnite folder + dry-run report, or why it couldn't be read.
@@ -904,6 +906,12 @@ impl Workers {
             let c = self.cfg.read().unwrap();
             (c.specialk.clone(), c.reshade.clone())
         };
+        // Its store's launcher, when starting the game may open it and it isn't open yet.
+        let store = gamut_core::health::store(&g).to_string();
+        let close = self.cfg.read().unwrap().close_launchers
+            && gamut_core::launchers::has_launcher(&store)
+            && gamut_core::launchers::pids(&store, &gamut_core::procs::all()).is_empty();
+        let launcher = close.then_some(store);
         if g.installed {
             if let (gamut_core::Source::Steam, Some(app)) = (g.source, g.steam_appid()) {
                 self.steam_starting.lock().unwrap().insert(app, Instant::now());
@@ -946,13 +954,14 @@ impl Workers {
             let guard = if sk.mode == "off" && g.specialk != Some(true) { None } else { with_specialk(&g, &sk, &t.tx) };
             match launch::launch_with(&g, &specialk::game_env(&sk, &g)) {
                 Ok(l) => {
+                    let _ = t.tx.send(Event::Launched(g.id));
                     match Library::open(&t.paths.db).and_then(|lib| lib.count_launch(g.id)) {
                         Ok(()) => {
                             let _ = t.tx.send(Event::GameUpdated(g.id));
                         }
                         Err(e) => log::warn!("couldn't count the launch of {}: {e:#}", g.name),
                     }
-                    t.track(&g, l, guard, (hdr, display, gamut_core::scripts::After::new(&g)))
+                    t.track(&g, l, guard, (hdr, display, gamut_core::scripts::After::new(&g)), launcher)
                 }
                 Err(e) => {
                     t.running.lock().unwrap().remove(&g.id);
@@ -1484,7 +1493,8 @@ fn release_specialk(sk: SkGuard, name: String, exited: bool) {
 impl Tracker {
     /// Adds the session's playtime when a tracked game exits, and releases Special K and HDR.
     /// `hdr` also holds the display mode and the "after" script; all are released when the game exits.
-    fn track(&self, g: &Game, launched: Launched, sk: SkGuard, hdr: (Option<gamut_core::hdr::Guard>, Option<gamut_core::display::Guard>, gamut_core::scripts::After)) {
+    /// `launcher`: the store whose launcher to close after the game.
+    fn track(&self, g: &Game, launched: Launched, sk: SkGuard, hdr: (Option<gamut_core::hdr::Guard>, Option<gamut_core::display::Guard>, gamut_core::scripts::After), launcher: Option<String>) {
         let (id, name) = (g.id, g.name.clone());
         let exit_stop = sk.as_ref().is_some_and(|s| s.2 == "exit");
         let Launched::Tracked(handle, session) = launched else {
@@ -1493,12 +1503,13 @@ impl Tracker {
             // Steam playtime comes from Steam; custom shortcuts/URLs are timed by watching their folder.
             let custom = g.source == gamut_core::Source::Custom && !gamut_core::procs::game_dirs(g).is_empty();
             if hdr.0.is_some() || hdr.1.is_some() || hdr.2.is_some() || custom || g.source == gamut_core::Source::Steam {
-                let (g, ach, paths, tx, ctx) =
-                    (g.clone(), self.ach.clone(), self.paths.clone(), self.tx.clone(), self.ctx.clone());
+                let (g, ach, paths, tx, ctx, running) =
+                    (g.clone(), self.ach.clone(), self.paths.clone(), self.tx.clone(), self.ctx.clone(), self.running.clone());
                 std::thread::spawn(move || {
                     let dir = custom.then(|| paths.root.join("playing"));
                     let played = wait_exit(&g, dir);
                     drop(hdr);
+                    close_launcher_later(launcher, running);
                     if let (true, Some((start, mins, cp))) = (custom, played) {
                         if record_playtime(&paths, &tx, &ctx, g.id, mins, start) {
                             cp.into_iter().for_each(|c| c.done());
@@ -1529,6 +1540,7 @@ impl Tracker {
             sessions.lock().unwrap().remove(&id);
             running.lock().unwrap().remove(&id);
             ctx.request_repaint();
+            close_launcher_later(launcher, running.clone());
             match r {
                 Ok(Some((mins, start))) => {
                     if record_playtime(&paths, &tx, &ctx, id, mins, start) {
@@ -1542,6 +1554,28 @@ impl Tracker {
             let _ = ach.send(id);
         });
     }
+}
+
+/// A minute after the game exits (cloud saves sync meanwhile), closes the store launcher its start opened,
+/// unless Gamut is running a game again.
+fn close_launcher_later(store: Option<String>, running: Arc<Mutex<HashSet<i64>>>) {
+    let Some(store) = store else { return };
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(60));
+        if !running.lock().unwrap().is_empty() {
+            return;
+        }
+        let pids = gamut_core::launchers::pids(&store, &gamut_core::procs::all());
+        if pids.is_empty() {
+            return;
+        }
+        gamut_core::procs::close(&pids);
+        std::thread::sleep(Duration::from_secs(5));
+        // Most launchers only go to the tray when their window closes.
+        let left: Vec<u32> = gamut_core::launchers::pids(&store, &gamut_core::procs::all()).into_iter().filter(|p| pids.contains(p)).collect();
+        let n = gamut_core::procs::kill(&left);
+        log::info!("closed {store}'s launcher after its game ({} process(es), {n} ended)", pids.len());
+    });
 }
 
 fn record_playtime(paths: &Paths, tx: &Sender<Event>, ctx: &Context, id: i64, mins: i64, start: i64) -> bool {

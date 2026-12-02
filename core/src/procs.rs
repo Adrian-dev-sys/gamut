@@ -15,6 +15,11 @@ pub fn game_dirs(g: &Game) -> Vec<PathBuf> {
     v
 }
 
+/// Every process (pid, image path).
+pub fn all() -> Vec<(u32, PathBuf)> {
+    sys::processes()
+}
+
 /// Processes (pid, image path) whose executable lives under one of `dirs`.
 pub fn under(dirs: &[PathBuf]) -> Vec<(u32, PathBuf)> {
     let prefixes: Vec<String> =

@@ -391,6 +391,8 @@ pub struct GamutApp {
     bulk_edit: Option<bulk_edit::BulkEdit>,
     /// A desktop shortcut being made (off the UI thread).
     shortcut_done: Option<Receiver<anyhow::Result<std::path::PathBuf>>>,
+    /// The game the window stepped aside for (Settings → After a game starts); it comes back when that game exits.
+    away_for: Option<i64>,
     pad: Receiver<crate::gamepad::Pad>,
     /// Controller input left for `handle_pad` (some becomes arrow/Enter keys in `raw_input_hook`).
     pad_buf: Vec<crate::gamepad::Pad>,
@@ -597,6 +599,7 @@ impl GamutApp {
             confirm_refresh: None,
             bulk_edit: None,
             shortcut_done: None,
+            away_for: None,
             pad: crate::gamepad::start(cc.egui_ctx.clone()),
             pad_buf: Vec::new(),
             focus_play: false,
@@ -816,6 +819,19 @@ impl GamutApp {
                         *a = crate::achievements::GameAch::load(&self.lib, id);
                         a.show_all = show_all;
                         self.ach_store = None;
+                    }
+                }
+                Event::Launched(id) => {
+                    let how = self.cfg.read().unwrap().after_launch.clone();
+                    if self.big.is_none() && (how == "minimize" || (how == "tray" && self.tray.is_some())) {
+                        let ctx = self.ctx_handle.clone();
+                        if how == "tray" {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                            self.hidden = true;
+                        } else {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                        }
+                        self.away_for = Some(id);
                     }
                 }
                 Event::Discs(g, discs) => {
@@ -3644,6 +3660,13 @@ impl eframe::App for GamutApp {
         }
         if self.disc_pick.is_some() && (self.hidden || std::mem::take(&mut self.disc_front)) {
             self.show_window(ctx);
+        }
+        if let Some(id) = self.away_for.filter(|id| !self.running().contains(id)) {
+            self.away_for = None;
+            log::info!("game {id} exited: showing Gamut again");
+            self.show_window(ctx);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
         // The link Gamut was started with.
         if let Some((verb, id)) = crate::link::PENDING.lock().unwrap().take() {

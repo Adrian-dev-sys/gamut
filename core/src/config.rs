@@ -66,6 +66,10 @@ pub struct Config {
     pub collection: Option<i64>,
     /// Closing the window exits instead of hiding Gamut in the tray.
     pub quit_on_close: bool,
+    /// When a game Gamut starts is up: "" nothing, "minimize", "tray"; the window comes back when it exits.
+    pub after_launch: String,
+    /// Close the store's launcher (Epic, EA App…) a minute after its game exits, if starting the game opened it.
+    pub close_launchers: bool,
     /// Start with Windows, in the tray (mirrors the HKCU Run entry).
     pub start_with_windows: bool,
     /// No popup for achievements unlocked in Steam-emulated games while they run.

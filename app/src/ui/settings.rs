@@ -339,6 +339,18 @@ fn general(ui: &mut Ui, s: &mut Config, info: &Info, asks: &mut Vec<Ask>) {
         ui.label(theme::note("The tray icon opens Gamut, big screen, or one of your recently played games."));
     });
     gap(ui);
+    theme::card(ui, "When a game starts", |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for (key, label) in [("", "Leave Gamut open"), ("minimize", "Minimize Gamut"), ("tray", "Hide Gamut in the tray")] {
+                ui.radio_value(&mut s.after_launch, key.to_string(), label);
+            }
+        });
+        ui.label(theme::note("Gamut comes back when the game exits. Not in big screen."));
+        ui.add_space(4.0);
+        ui.checkbox(&mut s.close_launchers, "Close the store's launcher after the game (Epic, EA App, Ubisoft Connect, Battle.net, GOG Galaxy)");
+        ui.label(theme::note("Only when starting the game opened it, and a minute after the game exits, so cloud saves can sync first."));
+    });
+    gap(ui);
     theme::card(ui, "Screenshots", |ui| {
         check_not(ui, &mut s.no_screenshot_key, "F12 takes screenshots of non-Steam games (Steam games use Steam's key)");
         ui.add_enabled_ui(!s.no_screenshot_key, |ui| check_not(ui, &mut s.no_screenshot_sound, "Play a shutter sound when a screenshot is taken"));
@@ -679,6 +691,11 @@ mod tests {
         assert!(run.s.quit_on_close);
         run.click("Closing the window keeps Gamut in the tray");
         assert!(!run.s.quit_on_close && run.s.start_with_windows == Config::default().start_with_windows);
+        run.click("Minimize Gamut");
+        assert_eq!(run.s.after_launch, "minimize");
+        let wheel = Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -2000.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() };
+        run.frame(vec![Event::PointerMoved(run.rect().center()), wheel]);
+        (0..5).for_each(|_| run.frame(Vec::new()));
         run.click("Built-in theme");
         assert_eq!(run.asks, [Ask::BuiltInTheme]);
     }
