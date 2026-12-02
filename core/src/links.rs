@@ -46,14 +46,21 @@ pub fn command(exe: &Path) -> String {
 /// Points `gamut://` at `exe` (current user only); false if it already did.
 #[cfg(windows)]
 pub fn register(exe: &Path) -> anyhow::Result<bool> {
+    register_in(r"Software\Classes", exe)
+}
+
+/// `classes` is a path under HKCU; keys are created from HKCU itself (an opened key is read-only).
+#[cfg(windows)]
+fn register_in(classes: &str, exe: &Path) -> anyhow::Result<bool> {
     use winreg::enums::HKEY_CURRENT_USER;
-    let classes = winreg::RegKey::predef(HKEY_CURRENT_USER).open_subkey(r"Software\Classes").map_err(anyhow::Error::from)?;
+    let hkcu = winreg::RegKey::predef(HKEY_CURRENT_USER);
+    let key = format!(r"{classes}\{SCHEME}");
     let want = command(exe);
-    let now: Option<String> = classes.open_subkey(r"gamut\shell\open\command").and_then(|k| k.get_value("")).ok();
+    let now: Option<String> = hkcu.open_subkey(format!(r"{key}\shell\open\command")).and_then(|k| k.get_value("")).ok();
     if now.as_deref() == Some(want.as_str()) {
         return Ok(false);
     }
-    let (root, _) = classes.create_subkey(SCHEME)?;
+    let (root, _) = hkcu.create_subkey(&key)?;
     root.set_value("", &"URL:Gamut")?;
     root.set_value("URL Protocol", &"")?;
     root.create_subkey("DefaultIcon")?.0.set_value("", &format!("\"{}\",0", exe.display()))?;
@@ -79,7 +86,10 @@ fn now_ms() -> u128 {
 pub fn leave(data: &Path, verb: Verb, id: i64) -> anyhow::Result<()> {
     let d = dir(data);
     std::fs::create_dir_all(&d)?;
-    let name = format!("{}-{}", now_ms(), std::process::id());
+    // Two requests in one millisecond mustn't share a file.
+    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = format!("{}-{}-{seq:06}", now_ms(), std::process::id());
     let tmp = d.join(format!("{name}.tmp"));
     std::fs::write(&tmp, url(verb, id))?;
     std::fs::rename(&tmp, d.join(format!("{name}.txt")))?;
@@ -103,11 +113,11 @@ fn take_at(data: &Path, now: u128) -> Vec<(Verb, i64)> {
         let _ = std::fs::remove_file(&p);
         // A request nobody read in time (Gamut busy or closing) must not fire later.
         if let (Some(at), Some(r)) = (at.filter(|&a| now.saturating_sub(a) <= 10_000), parse(text.trim())) {
-            out.push((at, r));
+            out.push((at, p, r));
         }
     }
-    out.sort_by_key(|x| x.0);
-    out.into_iter().map(|x| x.1).collect()
+    out.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    out.into_iter().map(|x| x.2).collect()
 }
 
 /// At startup: requests from before don't count.
@@ -178,6 +188,21 @@ mod tests {
         }
         assert_eq!(parse(&url(Verb::Open, 9)), Some((Verb::Open, 9)));
         assert_eq!(command(Path::new(r"C:\Apps\Gamut\gamut.exe")), r#""C:\Apps\Gamut\gamut.exe" "%1""#);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn registers_once_in_a_fresh_key() {
+        use winreg::enums::HKEY_CURRENT_USER;
+        let at = format!(r"Software\GamutTest-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+        let exe = Path::new(r"C:\Apps\Gamut\gamut.exe");
+        assert!(register_in(&at, exe).unwrap());
+        assert!(!register_in(&at, exe).unwrap(), "already there");
+        let hkcu = winreg::RegKey::predef(HKEY_CURRENT_USER);
+        let cmd: String = hkcu.open_subkey(format!(r"{at}\gamut\shell\open\command")).unwrap().get_value("").unwrap();
+        assert_eq!(cmd, command(exe));
+        assert!(register_in(&at, Path::new(r"D:\Gamut\gamut.exe")).unwrap(), "moved");
+        hkcu.delete_subkey_all(&at).unwrap();
     }
 
     #[test]
