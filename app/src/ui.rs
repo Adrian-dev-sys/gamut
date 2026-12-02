@@ -392,6 +392,8 @@ pub struct GamutApp {
     bulk_edit: Option<bulk_edit::BulkEdit>,
     /// A desktop shortcut being made (off the UI thread).
     shortcut_done: Option<Receiver<anyhow::Result<std::path::PathBuf>>>,
+    /// The taskbar jump list was filled this run.
+    jump_list_set: bool,
     /// The game the window stepped aside for (Settings → After a game starts); it comes back when that game exits.
     away_for: Option<i64>,
     pad: Receiver<crate::gamepad::Pad>,
@@ -600,6 +602,7 @@ impl GamutApp {
             confirm_refresh: None,
             bulk_edit: None,
             shortcut_done: None,
+            jump_list_set: false,
             away_for: None,
             pad: crate::gamepad::start(cc.egui_ctx.clone()),
             pad_buf: Vec::new(),
@@ -823,6 +826,7 @@ impl GamutApp {
                     }
                 }
                 Event::Launched(id) => {
+                    crate::link::jump_list(self.paths.clone(), crate::link::recent(&self.games, Some(id)));
                     let how = self.cfg.read().unwrap().after_launch.clone();
                     if self.big.is_none() && (how == "minimize" || (how == "tray" && self.tray.is_some())) {
                         let ctx = self.ctx_handle.clone();
@@ -3689,6 +3693,10 @@ impl eframe::App for GamutApp {
         // The link Gamut was started with.
         if let Some((verb, id)) = crate::link::PENDING.lock().unwrap().take() {
             self.open_link(ctx, verb, id);
+        }
+        if !self.jump_list_set && !self.games.is_empty() {
+            self.jump_list_set = true;
+            crate::link::jump_list(self.paths.clone(), crate::link::recent(&self.games, None));
         }
         if let Some(r) = self.shortcut_done.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.shortcut_done = None;

@@ -70,6 +70,78 @@ pub fn shortcut(paths: &Paths, g: &Game) -> anyhow::Result<PathBuf> {
     Ok(path)
 }
 
+/// Games for the jump list: the one just started first, then the most recently played. (id, name)
+pub fn recent(games: &[Game], first: Option<i64>) -> Vec<(i64, String)> {
+    let mut list: Vec<&Game> = games.iter().filter(|g| !g.hidden && (g.last_played > 0 || Some(g.id) == first)).collect();
+    list.sort_by_key(|g| (Some(g.id) != first, std::cmp::Reverse(g.last_played)));
+    list.into_iter().take(8).map(|g| (g.id, g.name.clone())).collect()
+}
+
+/// Puts `games` under "Recent games" in Gamut's taskbar jump list, as gamut://play links. Off the UI thread;
+/// only the installed exe, and failures are only logged.
+pub fn jump_list(paths: Paths, games: Vec<(i64, String)>) {
+    let Ok(exe) = std::env::current_exe() else { return };
+    if !installed(&exe) {
+        return;
+    }
+    std::thread::spawn(move || {
+        // Icons Gamut made for shortcuts are reused; others are made now.
+        let items: Vec<_> = games
+            .into_iter()
+            .map(|(id, name)| {
+                let ico = paths.icons.join(format!("{id}.ico"));
+                let icon = if ico.exists() { Some(ico) } else { icon(&paths, id) };
+                (links::url(links::Verb::Play, id), name, icon.unwrap_or_else(|| exe.clone()))
+            })
+            .collect();
+        #[cfg(windows)]
+        if let Err(e) = write_jump_list(&exe, &items) {
+            log::warn!("couldn't update the jump list: {e}");
+        }
+    });
+}
+
+#[cfg(windows)]
+fn write_jump_list(exe: &Path, items: &[(String, String, PathBuf)]) -> windows::core::Result<()> {
+    use windows::core::{Interface, HSTRING};
+    use windows::Win32::Storage::EnhancedStorage::PKEY_Title;
+    use windows::Win32::System::Com::StructuredStorage::{PropVariantChangeType, PROPVARIANT, PVCHF_DEFAULT};
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+    use windows::Win32::System::Variant::VT_LPWSTR;
+    use windows::Win32::UI::Shell::Common::{IObjectArray, IObjectCollection};
+    use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
+    use windows::Win32::UI::Shell::{DestinationList, EnumerableObjectCollection, ICustomDestinationList, IShellLinkW, ShellLink};
+    unsafe {
+        let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+        let r = (|| {
+            let list: ICustomDestinationList = CoCreateInstance(&DestinationList, None, CLSCTX_INPROC_SERVER)?;
+            let mut slots = 0u32;
+            let _removed: IObjectArray = list.BeginList(&mut slots)?;
+            let coll: IObjectCollection = CoCreateInstance(&EnumerableObjectCollection, None, CLSCTX_INPROC_SERVER)?;
+            for (url, name, icon) in items {
+                let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+                link.SetPath(&HSTRING::from(exe.as_os_str()))?;
+                link.SetArguments(&HSTRING::from(url.as_str()))?;
+                link.SetIconLocation(&HSTRING::from(icon.as_os_str()), 0)?;
+                let mut title = PROPVARIANT::default();
+                PropVariantChangeType(&mut title, &PROPVARIANT::from(name.as_str()), PVCHF_DEFAULT, VT_LPWSTR)?;
+                let store: IPropertyStore = link.cast()?;
+                store.SetValue(&PKEY_Title, &title)?;
+                store.Commit()?;
+                coll.AddObject(&link)?;
+            }
+            if !items.is_empty() {
+                list.AppendCategory(&HSTRING::from("Recent games"), &coll.cast::<IObjectArray>()?)?;
+            }
+            list.CommitList()
+        })();
+        if init {
+            CoUninitialize();
+        }
+        r
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,6 +156,17 @@ mod tests {
         assert_eq!(a(&["gamut.exe", "gamut://play/4", "--quit"]), None);
         assert_eq!(a(&["gamut.exe", "--signin", "GAMUT://x"]), None);
         assert_eq!(a(&["gamut.exe", "gamut://erase/4"]), None);
+    }
+
+    #[test]
+    fn recent_games_lead_with_the_one_just_started() {
+        let g = |id, last, hidden| Game { id, last_played: last, hidden, ..Game::new_custom(format!("Game {id}"), None) };
+        let games = [g(1, 50, false), g(2, 0, false), g(3, 90, false), g(4, 99, true)];
+        let ids = |v: Vec<(i64, String)>| v.into_iter().map(|x| x.0).collect::<Vec<_>>();
+        assert_eq!(ids(recent(&games, None)), [3, 1]);
+        assert_eq!(ids(recent(&games, Some(2))), [2, 3, 1]);
+        let many: Vec<Game> = (1..20).map(|i| g(i, i, false)).collect();
+        assert_eq!(recent(&many, None).len(), 8);
     }
 
     #[test]

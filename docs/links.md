@@ -16,3 +16,7 @@
   (`SHGetKnownFolderPath`) with the game's icon as `icons/<id>.ico` (its icon, else the middle of its cover;
   else gamut.exe's). Names are made safe (`links::file_name`); a file with that name that Gamut didn't make for
   this game is kept, and the shortcut gets " (2)". The `.ico` is removed with the game.
+- Jump list: right-clicking Gamut on the taskbar shows "Recent games" (`link::jump_list`): up to 8, the one just
+  started first, then by last played; hidden games aren't listed. Each is gamut.exe with a `gamut://play/<id>`
+  argument and the shortcut icon. Filled once games load and after each launch, on a thread with COM; installed
+  exe only, no explicit AppUserModelID (so existing taskbar pins keep working); failures are only logged.
