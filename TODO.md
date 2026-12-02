@@ -36,6 +36,7 @@
 - [x] **Disk usage** – install size per game (done: per game, Steam + Calculate), Gamut's own data (covers, thumbnails, caches) with clear-cache buttons
 - [x] **Uninstall from Gamut** – Steam first (`steam://uninstall/<appid>`)
 - [x] **Backups** – library database, settings and art; scheduled + manual, restore
+- [ ] **Homelab copy** (once the homelab is set up) – save folder backups (`save-backups`) and screenshots (`Pictures\Gamut`, originals) to the homelab: Syncthing on both folders, or a mirror folder in Gamut (share path, copy queue while it's offline, status in Settings, restore from the share)
 - [x] **Security** – review: API key storage (plain config today), downloads (ReShade/Special K), launching untrusted paths, update checks
 
 ## Metadata
