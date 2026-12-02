@@ -385,6 +385,7 @@ impl GamutApp {
             // A synced one stays deleted: stop syncing it.
             if let Some(key) = self.collections.iter().find(|c| c.id == id).and_then(|c| c.steam.clone()) {
                 let mut cfg = self.cfg.write().unwrap();
+                log::info!("Steam collection {key} deleted in Gamut: no longer synced");
                 cfg.steam_collections_ignored.push(key);
                 if let Err(e) = cfg.save(&self.paths.config) {
                     self.toasts.error(format!("Saving settings failed: {e:#}"));

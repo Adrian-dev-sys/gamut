@@ -4,9 +4,29 @@ use serde::{Deserialize, Deserializer, Serializer};
 
 const PREFIX: &str = "dpapi:";
 
+thread_local! {
+    static PLAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While alive, keys serialize unencrypted on this thread (for in-memory comparisons only).
+pub(crate) struct Plain;
+
+impl Plain {
+    pub(crate) fn on() -> Plain {
+        PLAIN.with(|p| p.set(true));
+        Plain
+    }
+}
+
+impl Drop for Plain {
+    fn drop(&mut self) {
+        PLAIN.with(|p| p.set(false));
+    }
+}
+
 pub fn serialize<S: Serializer>(v: &str, s: S) -> Result<S::Ok, S::Error> {
-    if v.is_empty() {
-        return s.serialize_str("");
+    if v.is_empty() || PLAIN.with(|p| p.get()) {
+        return s.serialize_str(v);
     }
     match protect(v.as_bytes()) {
         Some(b) => s.serialize_str(&format!("{PREFIX}{}", hex(&b))),

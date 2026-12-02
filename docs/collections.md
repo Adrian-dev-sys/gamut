@@ -41,7 +41,8 @@ Steam-style groups of games, shown as tiles on the **Collections** tab (between 
 - Scans end with a toast (games, new ones, collections synced/updated); automatic hourly scans only when something changed.
 - Steam collections named Finished/Beaten/Completed/Done set the **Beaten** status on their games, once per game (`steam_beaten`),
   replacing only empty, Not Played, Plan to Play, Playing, Played or On Hold. A later status set in Gamut sticks.
-- Deleting a synced collection in Gamut stops syncing it (`steam_collections_ignored`); Settings → Library → "Sync them again" undoes that.
+- Deleting a synced collection in Gamut stops syncing it (`steam_collections_ignored`); Settings → Library lists them by name, and "Sync them again…" undoes that after asking. Both changes are logged.
+- Settings' Save applies only what changed in the window (`Config::with_changes`), so a list changed meanwhile isn't reverted.
   Beaten marking still follows Steam's Finished even when that collection is deleted here.
 
 ## Sort per collection

@@ -222,6 +222,18 @@ impl Config {
         Ok(())
     }
 
+    /// `current` with what Settings changed (`base` → `edited`); changes made elsewhere meanwhile stay.
+    pub fn with_changes(current: &Config, base: &Config, edited: &Config) -> Config {
+        let _plain = crate::secret::Plain::on();
+        let json = |c: &Config| serde_json::to_value(c).unwrap_or_default();
+        let (mut out, was, now) = (json(current), json(base), json(edited));
+        let (Some(o), Some(was), Some(now)) = (out.as_object_mut(), was.as_object(), now.as_object()) else { return edited.clone() };
+        for (k, v) in now.iter().filter(|(k, v)| was.get(*k) != Some(*v)) {
+            o.insert(k.clone(), v.clone());
+        }
+        serde_json::from_value(out).unwrap_or_else(|_| edited.clone())
+    }
+
     /// Persists only UI preferences, keeping whatever keys are on disk.
     pub fn save_ui_prefs(&self, path: &Path) -> anyhow::Result<()> {
         let mut on_disk = Config::load(path);
@@ -245,6 +257,26 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_save_keeps_changes_made_meanwhile() {
+        let base = Config { steam_api_key: "KEY".into(), steam_collections_ignored: vec![], ..Default::default() };
+        // Settings changed the key and a checkbox; meanwhile a collection was deleted.
+        let edited = Config { steam_api_key: "NEW".into(), no_auto_scan: true, ..base.clone() };
+        let current = Config { steam_collections_ignored: vec!["uc-a".into()], ..base.clone() };
+        let out = Config::with_changes(&current, &base, &edited);
+        assert_eq!(out.steam_collections_ignored, ["uc-a"]);
+        assert_eq!((out.steam_api_key.as_str(), out.no_auto_scan), ("NEW", true));
+        // An unchanged key stays as it is now, even if it changed meanwhile.
+        let current = Config { steam_api_key: "OTHER".into(), ..base.clone() };
+        assert_eq!(Config::with_changes(&current, &base, &base).steam_api_key, "OTHER");
+        // Clearing the list in Settings still clears it.
+        let base = Config { steam_collections_ignored: vec!["uc-a".into()], ..Default::default() };
+        let edited = Config { steam_collections_ignored: vec![], ..base.clone() };
+        assert!(Config::with_changes(&base, &base, &edited).steam_collections_ignored.is_empty());
+        // Keys are encrypted again when saved.
+        assert!(toml::to_string(&out).unwrap().contains("dpapi:"));
+    }
 
     #[test]
     fn ui_prefs_round_trip_and_keep_keys() {

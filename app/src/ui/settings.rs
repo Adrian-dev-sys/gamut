@@ -23,6 +23,8 @@ struct Info {
     importing: bool,
     root: String,
     own_theme: bool,
+    /// Names of the Steam collections deleted in Gamut.
+    ignored: Vec<String>,
 }
 
 /// What the buttons that work right away ask for.
@@ -177,10 +179,23 @@ fn library(ui: &mut Ui, s: &mut Config, info: &Info, checks: &KeyChecks, asks: &
         check_not(ui, &mut s.no_steam_collections, "Sync collections from Steam");
         ui.label(theme::note("Steam's Favorites (as \"To play\") and your own Steam collections, updated on every scan. Steam decides which Steam games are in them; games from elsewhere you add in Gamut stay."));
         if !s.steam_collections_ignored.is_empty() {
-            ui.horizontal(|ui| {
-                ui.label(theme::note(&format!("{} deleted in Gamut, not synced.", s.steam_collections_ignored.len())));
-                if ui.button("Sync them again").clicked() {
+            // Asks first: clearing it brings them all back on the next scan.
+            let asking = egui::Id::unique("settings_sync_again");
+            ui.label(theme::note(&format!("Deleted in Gamut, not synced: {}.", info.ignored.join(", "))));
+            ui.horizontal_wrapped(|ui| {
+                if !ui.data(|d| d.get_temp::<bool>(asking)).unwrap_or(false) {
+                    if ui.button("Sync them again…").clicked() {
+                        ui.data_mut(|d| d.insert_temp(asking, true));
+                    }
+                    return;
+                }
+                ui.label(theme::note("Steam adds them back on the next scan after Save."));
+                if ui.button("Sync again").clicked() {
                     s.steam_collections_ignored.clear();
+                    ui.data_mut(|d| d.remove::<bool>(asking));
+                }
+                if ui.button("Keep them deleted").clicked() {
+                    ui.data_mut(|d| d.remove::<bool>(asking));
                 }
             });
         }
@@ -448,6 +463,10 @@ impl GamutApp {
         let Some(s) = self.settings.as_mut() else { return };
         self.key_checks.update(s, ctx);
         // Some of it is looked up on disk, so only for the tab that shows it.
+        let ignored: Vec<String> = {
+            let names = self.ignored_names.lock().unwrap();
+            s.steam_collections_ignored.iter().map(|k| names.get(k).cloned().unwrap_or_else(|| k.clone())).collect()
+        };
         let info = |shown: usize| Info {
             steam_id: (shown == 0).then(gamut_core::steam::steam_path).flatten().and_then(|p| gamut_core::steam::detect_steam_id(&p)).unwrap_or_default(),
             sk_dir: (shown == 2).then(|| gamut_core::specialk::install_dir("")).flatten().map(|p| p.display().to_string()),
@@ -459,6 +478,7 @@ impl GamutApp {
             importing: self.workers.importing.1.load(Ordering::Relaxed) > 0,
             root: self.paths.root.display().to_string(),
             own_theme: shown == 5 && theme::file(&self.paths.root).exists(),
+            ignored: ignored.clone(),
         };
         let changed = *s != *self.cfg.read().unwrap();
         let (mut asks, mut restore, mut store, mut thumbs_gone) = (Vec::new(), None, None, false);
@@ -529,8 +549,13 @@ impl GamutApp {
 
     /// Applies and closes the open settings.
     fn save_settings(&mut self) {
-        let Some(new) = self.settings.take() else { return };
+        let Some(edited) = self.settings.take() else { return };
+        let base = std::mem::take(&mut self.settings_base);
+        let new = Config::with_changes(&self.cfg.read().unwrap(), &base, &edited);
         let old = std::mem::replace(&mut *self.cfg.write().unwrap(), new.clone());
+        if new.steam_collections_ignored != old.steam_collections_ignored {
+            log::info!("Steam collections not synced: {:?} → {:?} (Settings)", old.steam_collections_ignored, new.steam_collections_ignored);
+        }
         if let Err(e) = new.save(&self.paths.config) {
             self.toasts.error(format!("Saving settings failed: {e:#}"));
         }
@@ -570,6 +595,7 @@ mod tests {
             importing: !full,
             root: "C:\\Users\\Someone\\AppData\\Local\\Gamut\\a-very-long-folder-name-to-wrap\\with-another-one-in-it\\data".into(),
             own_theme: full,
+            ignored: vec!["Made-up list".into()],
         }
     }
 
@@ -643,6 +669,21 @@ mod tests {
         fn key(&mut self, key: Key) {
             let event = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
             self.frame(vec![event(true), event(false)]);
+        }
+    }
+
+    #[test]
+    fn syncing_deleted_collections_again_asks_first() {
+        let _colors = theme::COLORS.read();
+        for (answer, left) in [("Keep them deleted", 1), ("Sync again", 0)] {
+            let mut run = Run::new(0, true, vec2(1920.0, 4000.0));
+            assert!(run.texts().iter().any(|t| t.0.contains("not synced: Made-up list")));
+            run.click("Sync them again…");
+            run.frame(Vec::new());
+            assert_eq!(run.s.steam_collections_ignored.len(), 1, "only asks");
+            run.click(answer);
+            run.frame(Vec::new());
+            assert_eq!(run.s.steam_collections_ignored.len(), left, "{answer}");
         }
     }
 

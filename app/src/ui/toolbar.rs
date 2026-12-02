@@ -705,7 +705,18 @@ impl GamutApp {
             PICK => self.open_play_pick(),
             RANDOM => self.random_game(ctx),
             7 => {
-                self.settings = Some(self.cfg.read().unwrap().clone());
+                let c = self.cfg.read().unwrap().clone();
+                if !c.steam_collections_ignored.is_empty() {
+                    let (names, ctx, c) = (self.ignored_names.clone(), ctx.clone(), c.clone());
+                    std::thread::spawn(move || {
+                        let Some(root) = gamut_core::steam::steam_path() else { return };
+                        if let Ok(all) = gamut_core::steam_collections::read(&root, &gamut_core::steam::steam_id(&c)) {
+                            *names.lock().unwrap() = all.into_iter().map(|s| (s.key, s.name)).collect();
+                            ctx.request_repaint();
+                        }
+                    });
+                }
+                (self.settings_base, self.settings) = (c.clone(), Some(c));
                 self.storage.reset();
             }
             _ => self.toggle_big(ctx),

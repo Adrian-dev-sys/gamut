@@ -16,7 +16,7 @@ use gamut_core::model::state;
 use gamut_core::{images, Config, Game, Library, Paths, Source};
 use std::sync::atomic::Ordering;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 mod backups;
 mod bulk_edit;
@@ -449,6 +449,10 @@ pub struct GamutApp {
     /// Genre and completion suggestions, gathered when the editor opens.
     ed_lists: (Vec<(String, usize)>, Vec<(String, usize)>),
     settings: Option<Config>,
+    /// Settings as they were when the window opened: Save applies only what changed since.
+    settings_base: Config,
+    /// Steam collection names by id, for the ones deleted in Gamut (read when Settings opens).
+    ignored_names: Arc<Mutex<HashMap<String, String>>>,
     confirm_remove: Option<i64>,
     /// Game, its uninstaller, and whether to also remove it from the library.
     confirm_uninstall: Option<(i64, gamut_core::uninstall::Uninstaller, bool)>,
@@ -650,6 +654,8 @@ impl GamutApp {
             editor: None,
             ed_lists: Default::default(),
             settings: None,
+            settings_base: Config::default(),
+            ignored_names: Default::default(),
             confirm_remove: None,
             confirm_uninstall: None,
             confirm_stop: None,
