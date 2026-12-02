@@ -20,6 +20,7 @@ pub fn of(path: &Path) -> Result<Signer> {
     // Signature checks that only fail on whom the chain ends at.
     const UNTRUSTED_ROOT: i32 = 0x800B0109u32 as i32;
     const CHAINING: i32 = 0x800B010Au32 as i32;
+    const EXPIRED: i32 = 0x800B0101u32 as i32;
     const NO_SIGNATURE: i32 = 0x800B0100u32 as i32;
 
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -37,7 +38,7 @@ pub fn of(path: &Path) -> Result<Signer> {
     let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
     let hwnd = -1isize as windows_sys::Win32::Foundation::HWND;
     let r = unsafe { WinVerifyTrust(hwnd, &mut action, &mut data as *mut _ as *mut _) };
-    let signer = (r == 0 || r == UNTRUSTED_ROOT || r == CHAINING).then(|| unsafe {
+    let signer = (r == 0 || r == UNTRUSTED_ROOT || r == CHAINING || r == EXPIRED).then(|| unsafe {
         let prov = WTHelperProvDataFromStateData(data.hWVTStateData);
         let sgnr = if prov.is_null() { std::ptr::null_mut() } else { WTHelperGetProvSignerFromChain(prov, 0, 0, 0) };
         let cert = if sgnr.is_null() { std::ptr::null_mut() } else { WTHelperGetProvCertFromChain(sgnr, 0) };
@@ -73,7 +74,10 @@ pub fn of(path: &Path) -> Result<Signer> {
 pub fn same(pinned: Option<&str>, now: &Signer, what: &str) -> Result<()> {
     match pinned.map(str::trim).filter(|p| !p.is_empty()) {
         Some(p) if !p.eq_ignore_ascii_case(&now.thumbprint) => {
-            bail!("{what} is signed with a different certificate than before (now \"{}\"), so it wasn't installed", now.name)
+            bail!(
+                "{what} is signed with a different certificate than before (now \"{}\"), so it wasn't installed.                  If ReShade really changed its certificate, delete reshade.signer in Gamut's data folder and try again",
+                now.name
+            )
         }
         _ => Ok(()),
     }

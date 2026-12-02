@@ -139,7 +139,8 @@ impl Config {
                 let msg = match (&back, moved) {
                     (Some(_), true) => format!("Settings file was damaged: restored the last good copy. The damaged one is kept as {name}."),
                     (None, true) => format!("Settings file was damaged and no good copy exists: using defaults. The damaged one is kept as {name}."),
-                    _ => "Settings file can't be read: using defaults for now; it won't be overwritten.".to_string(),
+                    (Some(_), false) => "Settings file can't be read: using the last good copy. The file itself is left as it is and won't be overwritten.".to_string(),
+                    (None, false) => "Settings file can't be read: using defaults for now; it won't be overwritten.".to_string(),
                 };
                 if let Ok(mut w) = LOAD_WARNING.lock() {
                     *w = Some(msg);

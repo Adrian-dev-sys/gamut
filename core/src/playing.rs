@@ -94,9 +94,10 @@ mod tests {
     #[test]
     fn awake_clock_moves_forward() {
         let t = Awake::now();
-        std::thread::sleep(Duration::from_millis(30));
+        std::thread::sleep(Duration::from_millis(80));
         let e = t.elapsed();
-        assert!(e >= Duration::from_millis(20) && e < Duration::from_secs(5), "{e:?}");
+        // The clock ticks every ~15.6 ms.
+        assert!(e >= Duration::from_millis(40) && e < Duration::from_secs(5), "{e:?}");
         assert_eq!(minutes(Duration::from_secs(89)), 1);
         assert_eq!(minutes(Duration::from_secs(90)), 2);
     }

@@ -1567,7 +1567,6 @@ impl GamutApp {
 
     fn details(&mut self, ui: &mut Ui, id: i64, actions: &mut Vec<Action>) {
         let Some(g) = self.game(id).cloned() else { return };
-        crate::page_images::touch(ui.ctx(), "game", id);
         let colls = self.collections.clone();
         let running = self.running();
         let is_running = running.contains(&id);
@@ -3124,7 +3123,8 @@ impl eframe::App for GamutApp {
         dialog::esc_once(&ctx);
         self.handle_events();
         self.dlc_view.free(&ctx);
-        crate::page_images::free_closed(&ctx);
+        crate::page_images::open(&ctx, "game", self.selected);
+        crate::page_images::open(&ctx, "achievements", self.ach_tab.as_ref().map(|_| 0));
         match self.theme_watch.poll(&ctx) {
             Some(Ok(())) => self.toasts.info("Theme applied."),
             Some(Err(e)) => self.toasts.error(e),
@@ -3248,7 +3248,6 @@ impl eframe::App for GamutApp {
                 let clicked = match (self.ach_tab.as_mut(), self.stats_tab.as_mut()) {
                     (Some(ov), _) => {
                         let busy = !self.workers.ach_busy.lock().unwrap().is_empty();
-                        crate::page_images::touch(ui.ctx(), "achievements", 0);
                         let open = crate::ach_tab::show(ui, ov, &mut self.small_thumbs, busy);
                         if open.is_some() {
                             // The game's own achievements.

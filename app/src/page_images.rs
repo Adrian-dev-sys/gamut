@@ -5,8 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Default)]
 struct Group {
-    key: i64,
-    frame: u64,
+    key: Option<i64>,
     uris: HashSet<String>,
 }
 
@@ -16,17 +15,18 @@ fn id() -> Id {
     Id::NULL.with("page_images")
 }
 
-/// The page `group` is drawn this frame, showing `key` (a game id); another key frees the last one's images.
-pub fn touch(ctx: &Context, group: &'static str, key: i64) {
-    let frame = ctx.cumulative_frame_nr();
+/// Every frame, drawn or not (a dialog over the page keeps it): what `group` shows, None once it's closed.
+/// A change frees the images it had, except those another page still shows.
+pub fn open(ctx: &Context, group: &'static str, key: Option<i64>) {
     let old = ctx.data_mut(|d| {
-        let g = d.get_temp_mut_or_default::<Groups>(id()).entry(group).or_default();
-        g.frame = frame;
+        let groups = d.get_temp_mut_or_default::<Groups>(id());
+        let g = groups.entry(group).or_default();
         if g.key == key {
-            return HashSet::new();
+            return Vec::new();
         }
         g.key = key;
-        std::mem::take(&mut g.uris)
+        let old = std::mem::take(&mut g.uris);
+        old.into_iter().filter(|u| !groups.values().any(|o| o.uris.contains(u))).collect()
     });
     forget(ctx, old);
 }
@@ -41,17 +41,7 @@ pub fn keep(ctx: &Context, group: &'static str, uri: &str) {
     });
 }
 
-/// Every frame: frees the images of pages not drawn last frame.
-pub fn free_closed(ctx: &Context) {
-    let now = ctx.cumulative_frame_nr();
-    let old: Vec<String> = ctx.data_mut(|d| {
-        let groups = d.get_temp_mut_or_default::<Groups>(id());
-        groups.values_mut().filter(|g| now > g.frame + 1 && !g.uris.is_empty()).flat_map(|g| std::mem::take(&mut g.uris)).collect()
-    });
-    forget(ctx, old);
-}
-
-fn forget(ctx: &Context, uris: impl IntoIterator<Item = String>) {
+fn forget(ctx: &Context, uris: Vec<String>) {
     for u in uris {
         // A grey copy is made from the colour one, which has its own cache entry.
         if let Some(src) = u.strip_prefix(crate::gray::PREFIX) {
@@ -60,11 +50,6 @@ fn forget(ctx: &Context, uris: impl IntoIterator<Item = String>) {
         crate::video::forget(&u);
         ctx.forget_image(&u);
     }
-}
-
-#[cfg(test)]
-pub fn kept(ctx: &Context, group: &'static str) -> usize {
-    ctx.data_mut(|d| d.get_temp_mut_or_default::<Groups>(id()).get(group).map_or(0, |g| g.uris.len()))
 }
 
 #[cfg(test)]
@@ -92,46 +77,32 @@ mod tests {
         }
     }
 
-    fn frame(ctx: &Context, f: impl FnMut(&Context)) {
-        let mut f = f;
-        let mut out = ctx.run_ui(Default::default(), |ui| {
-            free_closed(ui.ctx());
-            f(ui.ctx());
-        });
-        out.textures_delta.clear();
-    }
-
     #[test]
-    fn frees_on_another_game_and_when_closed() {
+    fn frees_on_another_game_or_close_but_not_shared_ones() {
         let ctx = Context::default();
         let spy = Arc::new(Spy::default());
         ctx.add_bytes_loader(spy.clone());
-        let gone = || spy.0.lock().unwrap().clone();
-        frame(&ctx, |c| {
-            touch(c, "game", 1);
-            keep(c, "game", "https://x/a.png");
-            keep(c, "game", "gray+https://x/b.png");
-            touch(c, "tab", 0);
-            keep(c, "tab", "https://x/t.png");
-        });
-        // Still drawn: kept.
-        frame(&ctx, |c| {
-            touch(c, "game", 1);
-            touch(c, "tab", 0);
-        });
+        let gone = || {
+            let mut g = spy.0.lock().unwrap().clone();
+            g.sort();
+            g
+        };
+        open(&ctx, "game", Some(1));
+        keep(&ctx, "game", "https://x/a.png");
+        keep(&ctx, "game", "gray+https://x/b.png");
+        keep(&ctx, "game", "https://x/shared.png");
+        open(&ctx, "achievements", Some(0));
+        keep(&ctx, "achievements", "https://x/shared.png");
+        // Many frames with nothing new drawn (a dialog over the page): kept.
+        (0..5).for_each(|_| open(&ctx, "game", Some(1)));
         assert!(gone().is_empty());
-        frame(&ctx, |c| {
-            touch(c, "game", 2);
-            touch(c, "tab", 0);
-        });
-        let mut g = gone();
-        g.sort();
-        assert_eq!(g, ["gray+https://x/b.png", "https://x/a.png", "https://x/b.png"]);
-        assert_eq!(kept(&ctx, "tab"), 1);
-        // The tab isn't drawn for a frame: freed.
-        frame(&ctx, |c| touch(c, "game", 2));
-        frame(&ctx, |c| touch(c, "game", 2));
-        assert!(gone().contains(&"https://x/t.png".to_string()));
-        assert_eq!(kept(&ctx, "tab"), 0);
+        open(&ctx, "game", Some(2));
+        assert_eq!(gone(), ["gray+https://x/b.png", "https://x/a.png", "https://x/b.png"]);
+        open(&ctx, "achievements", None);
+        assert!(gone().contains(&"https://x/shared.png".to_string()));
+        // Without a page shown, nothing is freed again and again.
+        let n = gone().len();
+        (0..3).for_each(|_| open(&ctx, "achievements", None));
+        assert_eq!(gone().len(), n);
     }
 }
