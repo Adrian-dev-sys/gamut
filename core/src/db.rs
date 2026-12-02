@@ -174,6 +174,8 @@ impl Library {
             ("achievements", "trophy", "TEXT NOT NULL DEFAULT ''"),
             // What the store said last time (`stores::achievements::Reader::stamps`).
             ("achievement_state", "stamp", "TEXT"),
+            // Steam said the game was running at that scan: more growth continues its session.
+            ("steam_seen", "running", "INTEGER NOT NULL DEFAULT 0"),
         ] {
             let has = conn.query_row("SELECT count(*) FROM pragma_table_info(?1) WHERE name = ?2", [table, col], |r| r.get::<_, i64>(0))?;
             if has == 0 {
@@ -463,6 +465,11 @@ impl Library {
 
     /// Merges a Steam scan. Games missing from `entries` keep their row but are marked uninstalled.
     pub fn sync_steam(&mut self, entries: &[SteamEntry]) -> Result<usize> {
+        self.sync_steam_running(entries, None)
+    }
+
+    /// `running`: the game Steam says is running now; growth it shows at the next scan extends that session.
+    pub fn sync_steam_running(&mut self, entries: &[SteamEntry], running: Option<u32>) -> Result<usize> {
         let tx = self.conn.transaction()?;
         // The first scan finds the whole existing library: no real added date for those.
         let first = tx.query_row("SELECT COUNT(*) FROM games WHERE source = 'steam'", [], |r| r.get::<_, i64>(0))? == 0;
@@ -473,18 +480,31 @@ impl Library {
         // Growth that can't fit since then (first sightings, imports) isn't play.
         let scan_at = crate::now();
         {
-            let mut seen = tx.prepare("SELECT s.game_id, s.minutes, s.since FROM games g JOIN steam_seen s ON s.game_id = g.id WHERE g.source = 'steam' AND g.source_id = ?1")?;
+            let mut seen = tx.prepare("SELECT s.game_id, s.minutes, s.since, s.running FROM games g JOIN steam_seen s ON s.game_id = g.id WHERE g.source = 'steam' AND g.source_id = ?1")?;
             let mut id_of = tx.prepare("SELECT id FROM games WHERE source = 'steam' AND source_id = ?1")?;
-            let mut set = tx.prepare("INSERT OR REPLACE INTO steam_seen (game_id, minutes, since) VALUES (?1, ?2, ?3)")?;
+            let mut set = tx.prepare("INSERT OR REPLACE INTO steam_seen (game_id, minutes, since, running) VALUES (?1, ?2, ?3, ?4)")?;
             let mut log = tx.prepare("INSERT INTO sessions (game_id, start, minutes, kind) VALUES (?1, ?2, ?3, 1)")?;
+            // The game's last Steam session, if it reached the previous scan.
+            let mut last = tx.prepare("SELECT rowid FROM sessions WHERE game_id = ?1 AND kind = 1 AND start + minutes * 60 >= ?2 - 900 ORDER BY start DESC LIMIT 1")?;
+            let mut extend = tx.prepare("UPDATE sessions SET minutes = minutes + ?2 WHERE rowid = ?1")?;
             for e in entries {
                 let Some(new) = e.playtime_min else { continue };
                 let app = e.appid.to_string();
-                match seen.query_row([&app], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))).optional()? {
-                    Some((_, was, _)) if was == new => {}
-                    Some((id, was, since)) => {
+                let now_running = running == Some(e.appid);
+                match seen.query_row([&app], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, bool>(3)?))).optional()? {
+                    Some((id, was, since, was_running)) if was == new => {
+                        // Keep `since`, but note whether it's running now.
+                        if was_running != now_running {
+                            set.execute(params![id, new, since, now_running])?;
+                        }
+                    }
+                    Some((id, was, since, was_running)) => {
                         let delta = new - was;
-                        if delta > 0 && delta <= (scan_at - since) / 60 + 10 {
+                        let going_on = if was_running { last.query_row(params![id, since], |r| r.get::<_, i64>(0)).optional()? } else { None };
+                        if let (true, Some(row)) = (delta > 0, going_on) {
+                            // Still the session the last scan saw running: one longer session, not a new one.
+                            extend.execute(params![row, delta])?;
+                        } else if delta > 0 && delta <= (scan_at - since) / 60 + 10 {
                             // Dated at Steam's last-played time when it's plausible, else back from now.
                             let start = match e.last_played {
                                 t if t >= since && t <= scan_at => t,
@@ -492,12 +512,12 @@ impl Library {
                             };
                             log.execute(params![id, start, delta])?;
                         }
-                        set.execute(params![id, new, scan_at])?;
+                        set.execute(params![id, new, scan_at, now_running])?;
                     }
                     None => {
                         // Not in the library yet (inserted below): seen on the next scan.
                         if let Some(id) = id_of.query_row([&app], |r| r.get::<_, i64>(0)).optional()? {
-                            set.execute(params![id, new, scan_at])?;
+                            set.execute(params![id, new, scan_at, now_running])?;
                         }
                     }
                 }
@@ -2087,6 +2107,35 @@ world"));
         drop(lib);
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn a_steam_session_running_across_scans_stays_one() {
+        let dir = std::env::temp_dir().join(format!("gamut-sess-run-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut lib = Library::open(&dir.join("t.db")).unwrap();
+        let e = |mins| SteamEntry { appid: 5, name: "G".into(), installed: true, install_dir: None, size: None, playtime_min: Some(mins), last_played: 0 };
+        let back = |lib: &Library, s: i64| lib.conn.execute("UPDATE steam_seen SET since = since - ?1", [s]).unwrap();
+        let shift = |lib: &Library, s: i64| lib.conn.execute("UPDATE sessions SET start = start - ?1", [s]).unwrap();
+        lib.sync_steam_running(&[e(10)], None).unwrap();
+        // Seen once more: now there's a baseline.
+        lib.sync_steam_running(&[e(10)], None).unwrap();
+        back(&lib, 3600);
+        // An hour in, still running: 30 min so far.
+        lib.sync_steam_running(&[e(40)], Some(5)).unwrap();
+        (back(&lib, 3600), shift(&lib, 3600));
+        lib.sync_steam_running(&[e(100)], Some(5)).unwrap();
+        (back(&lib, 600), shift(&lib, 600));
+        // Stopped: the last bit joins too.
+        lib.sync_steam_running(&[e(101)], None).unwrap();
+        let s = lib.sessions_since(0).unwrap();
+        assert_eq!(s.iter().map(|x| x.2).collect::<Vec<_>>(), [91], "{s:?}");
+        // Not running at the last scan: the next play is a session of its own.
+        back(&lib, 3600);
+        lib.sync_steam_running(&[e(120)], None).unwrap();
+        assert_eq!(lib.sessions_since(0).unwrap().len(), 2);
+        drop(lib);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn steam_playtime_growth_becomes_sessions() {
         let dir = std::env::temp_dir().join(format!("gamut-sess-{}", std::process::id()));

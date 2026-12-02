@@ -113,12 +113,17 @@ fn tile(ui: &mut Ui, d: &Dlc, size: egui::Vec2) -> Option<(String, String)> {
         crate::page_images::keep(ui.ctx(), "game", src);
         let img = egui::Image::new(src).texture_options(crate::achievements::ICON_TEX).show_loading_spinner(false);
         // Fits inside the box, whatever its shape.
-        if let Some(fit) = img.load_and_calc_size(ui, image.size()) {
+        // A link that doesn't load (gone from the store) gets the placeholder too.
+        if matches!(img.load_for_size(ui.ctx(), image.size()), Err(egui::load::LoadError::Loading(_))) {
+            placeholder(ui, image);
+        } else if let Some(fit) = img.load_and_calc_size(ui, image.size()) {
             img.corner_radius(5).paint_at(ui, Rect::from_center_size(image.center(), fit));
         }
         if pic.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("View larger").clicked() {
             big = Some((src.to_string(), d.name.clone()));
         }
+    } else {
+        placeholder(ui, image);
     }
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(name).layout(egui::Layout::top_down(egui::Align::Min)));
     child.set_clip_rect(child.clip_rect().intersect(name));
@@ -129,6 +134,29 @@ fn tile(ui: &mut Ui, d: &Dlc, size: egui::Vec2) -> Option<(String, String)> {
         }
     }
     big
+}
+
+/// For DLC the store has no image of (some only come in a bundle): a box icon and a note.
+fn placeholder(ui: &Ui, r: Rect) {
+    let p = ui.painter();
+    let top = theme::well().lerp_to_gamma(CARD_HI(), 0.5);
+    p.add(egui::Mesh {
+        indices: vec![0, 1, 2, 0, 2, 3],
+        vertices: [(r.left_top(), top), (r.right_top(), top), (r.right_bottom(), theme::well()), (r.left_bottom(), theme::well())]
+            .map(|(pos, color)| egui::epaint::Vertex { pos, uv: egui::epaint::WHITE_UV, color })
+            .to_vec(),
+        ..Default::default()
+    });
+    let dim = theme::TEXT_DIM();
+    let s = (r.height() * 0.22).clamp(14.0, 34.0);
+    let c = r.center() - vec2(0.0, s * 0.45);
+    let stroke = egui::Stroke::new(1.6, dim);
+    // A box: body, lid and its middle line.
+    let body = Rect::from_center_size(c + vec2(0.0, s * 0.18), vec2(s * 1.5, s * 0.95));
+    p.rect_stroke(body, 3.0, stroke, egui::StrokeKind::Middle);
+    p.rect_stroke(Rect::from_center_size(body.center_top() - vec2(0.0, s * 0.14), vec2(s * 1.7, s * 0.3)), 3.0, stroke, egui::StrokeKind::Middle);
+    p.vline(c.x, body.top()..=body.bottom(), stroke);
+    p.text(egui::pos2(c.x, body.bottom() + 10.0), egui::Align2::CENTER_TOP, "No image from the store", egui::FontId::proportional(theme::body() - 1.0), dim);
 }
 
 #[cfg(test)]
@@ -148,7 +176,10 @@ mod tests {
     #[test]
     fn clicking_an_image_opens_it_and_esc_closes() {
         let _colors = theme::COLORS.read();
-        let list = vec![Dlc { id: "1".into(), name: "Costume Pack".into(), image: Some("https://127.0.0.1:9/a.jpg".into()), url: None }];
+        let list = vec![
+            Dlc { id: "1".into(), name: "Costume Pack".into(), image: Some("https://127.0.0.1:9/a.jpg".into()), url: None },
+            Dlc { id: "2".into(), name: "Bonus Charm".into(), image: None, url: None },
+        ];
         let (mut run, view) = (Run::new(vec2(1000.0, 800.0)), std::cell::RefCell::new(View::default()));
         let mut draw = |ctx: &egui::Context| {
             egui::Area::new(egui::Id::unique("test")).show(ctx, |ui| {
@@ -159,6 +190,8 @@ mod tests {
         run.frames(&mut draw);
         let image = |run: &Run| run.texts().iter().filter(|(t, _)| t == "Costume Pack").count();
         assert_eq!(image(&run), 1);
+        // No image: the placeholder, and its tile doesn't open the viewer.
+        assert_eq!(run.texts().iter().filter(|(t, _)| t == "No image from the store").count(), 1);
         // The tile's image sits under the card title, at the left.
         run.click_at(egui::pos2(120.0, 120.0), &mut draw);
         run.frames(&mut draw);

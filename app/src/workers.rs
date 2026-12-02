@@ -548,7 +548,7 @@ impl Scanner {
             let r = steam::scan(&c).and_then(|(entries, warn)| {
                 let mut lib = Library::open(&paths.db)?;
                 let before = lib.steam_games()?.len();
-                lib.sync_steam(&entries)?;
+                lib.sync_steam_running(&entries, steam::running_appid())?;
                 let total = lib.steam_games()?.len();
                 // Steam is the master list for its games' collections.
                 let mut colls = None;
