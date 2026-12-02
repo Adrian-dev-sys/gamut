@@ -137,6 +137,23 @@ fn drop_focus(ctx: &egui::Context) -> bool {
     id.is_some()
 }
 
+/// A dropped file as a new game (name, path): programs and shortcuts only; gamut:// links aren't games.
+fn dropped_game(p: &std::path::Path) -> Option<(String, String)> {
+    let ext = p.extension()?.to_str()?.to_ascii_lowercase();
+    if !["exe", "bat", "cmd", "lnk", "url"].contains(&ext.as_str()) || !p.is_file() {
+        return None;
+    }
+    if ext == "url" {
+        let text = std::fs::read_to_string(p).ok()?;
+        let url = text.lines().find_map(|l| l.trim().strip_prefix("URL="))?.trim();
+        if url.get(..6).is_some_and(|s| s.eq_ignore_ascii_case("gamut:")) {
+            return None;
+        }
+    }
+    let stem = p.file_stem()?.to_string_lossy().trim().to_string();
+    Some((stem, p.to_string_lossy().into_owned()))
+}
+
 fn random() -> u64 {
     use std::hash::{BuildHasher, Hasher};
     std::collections::hash_map::RandomState::new().build_hasher().finish()
@@ -395,6 +412,8 @@ pub struct GamutApp {
     bulk_edit: Option<bulk_edit::BulkEdit>,
     play_pick: Option<play_pick::PlayPick>,
     save_backups: Option<save_backups::SaveBackups>,
+    /// Dropped files waiting for their Add game popup: (name, path).
+    drop_queue: Vec<(String, String)>,
     /// A desktop shortcut being made (off the UI thread).
     shortcut_done: Option<Receiver<anyhow::Result<std::path::PathBuf>>>,
     /// The taskbar jump list was filled this run.
@@ -608,6 +627,7 @@ impl GamutApp {
             bulk_edit: None,
             play_pick: None,
             save_backups: None,
+            drop_queue: Vec::new(),
             shortcut_done: None,
             jump_list_set: false,
             away_for: None,
@@ -1348,6 +1368,41 @@ impl GamutApp {
             || self.confirm_coll_delete.is_some()
             || self.versions_page.is_some()
             || self.group_editor.is_some()
+            || self.play_pick.is_some()
+            || self.save_backups.is_some()
+    }
+
+    /// Files dropped on the window become new games, one Add game popup each (only on the library, no popup open).
+    fn take_drops(&mut self, ctx: &egui::Context) {
+        let (hovering, dropped) = ctx.input(|i| (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect::<Vec<_>>()));
+        let free = self.big.is_none() && !self.any_dialog();
+        if hovering && free {
+            let r = ctx.content_rect();
+            let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop_hint")));
+            p.rect_filled(r, 0.0, egui::Color32::from_black_alpha(150));
+            p.text(r.center(), egui::Align2::CENTER_CENTER, "Drop to add as a game", egui::FontId::proportional(28.0), theme::TEXT());
+        }
+        if dropped.is_empty() {
+            return;
+        }
+        if !free {
+            self.toasts.info("Close the open window first to add dropped games.");
+            return;
+        }
+        let ok: Vec<(String, String)> = dropped.iter().filter_map(|p| dropped_game(p)).collect();
+        if ok.len() < dropped.len() {
+            self.toasts.error("Only programs and shortcuts (.exe, .bat, .cmd, .lnk, .url) can be dropped.");
+        }
+        self.drop_queue.extend(ok);
+    }
+
+    /// The next dropped game's Add game popup, once the last one closed.
+    fn next_drop(&mut self) {
+        if self.editor.is_none() && !self.drop_queue.is_empty() {
+            let (name, exe) = self.drop_queue.remove(0);
+            self.editor = Some(Editor::from_game(&Game::new_custom(name, Some(exe))));
+            self.ed_lists = editor_facets(&self.games);
+        }
     }
 
     fn game_count(&self) -> usize {
@@ -3720,6 +3775,8 @@ impl eframe::App for GamutApp {
             crate::link::jump_list(self.paths.clone(), crate::link::recent(&self.games, None));
             self.workers.hltb_bulk();
         }
+        self.take_drops(ctx);
+        self.next_drop();
         if let Some(r) = self.shortcut_done.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.shortcut_done = None;
             match r {
@@ -3911,6 +3968,24 @@ fn is_heading(l: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_programs_and_shortcuts_can_be_dropped() {
+        let d = std::env::temp_dir().join(format!("gamut-drop-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = |n: &str, text: &str| {
+            std::fs::write(d.join(n), text).unwrap();
+            super::dropped_game(&d.join(n)).map(|x| x.0)
+        };
+        assert_eq!(f("A Game.exe", "x"), Some("A Game".into()));
+        assert_eq!(f("Other Game.LNK", "x"), Some("Other Game".into()));
+        assert_eq!(f("Store Game.url", "[InternetShortcut]\r\nURL=steam://rungameid/1\r\n"), Some("Store Game".into()));
+        assert_eq!(f("Gamut Link.url", "[InternetShortcut]\nURL=GAMUT://play/3\n"), None);
+        assert_eq!(f("notes.txt", "x"), None);
+        assert_eq!(super::dropped_game(&d.join("gone.exe")), None);
+        assert_eq!(super::dropped_game(&d), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn text_after_a_loading_image_starts_below_it() {
         use super::{description, dialog::testing::Run, theme, vec2};
