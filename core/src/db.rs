@@ -18,7 +18,7 @@ const COLS: &str = "id, source, source_id, name, installed, install_dir, exe, ar
     playtime_min, last_played, description, developer, publisher, release_date, genres, \
     has_cover, has_hero, cover_state, meta_state, favorite, hidden, added, \
     playnite_id, platform, store, completion, play_count, critic_score, community_score, tags, series, specialk, reshade, auto_hdr, ra_id, \
-    sort_name, user_score, notes, links, actions, script_before, script_after, install_size, save_dir, display";
+    sort_name, user_score, notes, links, actions, script_before, script_after, install_size, save_dir, display,     manual, age_rating, region, features";
 
 /// A game whose achievements come from a store (`Library::store_achievement_games`).
 #[derive(Debug, Clone, PartialEq)]
@@ -33,7 +33,7 @@ pub struct StoreAch {
 const ACH_COLS: &str = "key, name, description, icon, icon_locked, hidden, unlocked, percent, points, trophy";
 
 /// Columns added after the first release: (name, SQL type).
-const ADDED_COLS: [(&str, &str); 23] = [
+const ADDED_COLS: [(&str, &str); 27] = [
     ("playnite_id", "TEXT"),
     ("platform", "TEXT"),
     ("store", "TEXT"),
@@ -57,6 +57,10 @@ const ADDED_COLS: [(&str, &str); 23] = [
     ("install_size", "INTEGER"),
     ("save_dir", "TEXT"),
     ("display", "TEXT"),
+    ("manual", "TEXT"),
+    ("age_rating", "TEXT"),
+    ("region", "TEXT"),
+    ("features", "TEXT"),
 ];
 
 /// A Steam app as seen by a scan (local manifest and/or owned-games API).
@@ -373,14 +377,15 @@ impl Library {
     /// Inserts a complete row, keeping its id (used when rebuilding).
     fn insert_full(&self, g: &Game) -> Result<()> {
         self.conn.execute(
-            &format!("INSERT OR REPLACE INTO games ({COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43, ?44, ?45, ?46)"),
+            &format!("INSERT OR REPLACE INTO games ({COLS}) VALUES ({})", (1..=50).map(|i| format!("?{i}")).collect::<Vec<_>>().join(", ")),
             params![
                 g.id, g.source.as_str(), g.source_id, g.name, g.installed, g.install_dir, g.exe, g.args, g.work_dir,
                 g.playtime_min, g.last_played, g.description, g.developer, g.publisher, g.release_date, g.genres,
                 g.has_cover, g.has_hero, g.cover_state, g.meta_state, g.favorite, g.hidden, g.added,
                 g.playnite_id, g.platform, g.store, g.completion, g.play_count, g.critic_score, g.community_score,
                 g.tags, g.series, g.specialk, g.reshade, g.auto_hdr, g.ra_id,
-                g.sort_name, g.user_score, g.notes, g.links, g.actions, g.script_before, g.script_after, g.install_size, g.save_dir, g.display
+                g.sort_name, g.user_score, g.notes, g.links, g.actions, g.script_before, g.script_after, g.install_size, g.save_dir, g.display,
+                g.manual, g.age_rating, g.region, g.features
             ],
         )?;
         Ok(())
@@ -439,6 +444,10 @@ impl Library {
             install_size: r.get(43)?,
             save_dir: r.get(44)?,
             display: r.get(45)?,
+            manual: r.get(46)?,
+            age_rating: r.get(47)?,
+            region: r.get(48)?,
+            features: r.get(49)?,
         })
     }
 
@@ -745,6 +754,7 @@ impl Library {
              tags = ?18, series = ?19, specialk = ?20, reshade = ?21, auto_hdr = ?22,
              sort_name = ?23, user_score = ?24, notes = ?25, links = ?26, actions = ?27, script_before = ?28,
              script_after = ?29, save_dir = ?30, install_size = ?31, display = ?33,
+             manual = ?34, age_rating = ?35, region = ?36, features = ?37,
              -- Steam knows where its games are.
              install_dir = CASE WHEN source = 'custom' THEN ?32 ELSE install_dir END,
              -- A new platform (or a new name for an unmatched game) means a new RetroAchievements lookup.
@@ -756,7 +766,7 @@ impl Library {
                 g.platform, g.store.as_deref().map(crate::health::ea_name), g.completion, g.critic_score, g.community_score, g.tags, g.series,
                 g.specialk, g.reshade, g.auto_hdr,
                 g.sort_name, g.user_score, g.notes, g.links, g.actions, g.script_before, g.script_after, g.save_dir,
-                g.install_size, g.install_dir, g.display
+                g.install_size, g.install_dir, g.display, g.manual, g.age_rating, g.region, g.features
             ],
         )?;
         Ok(())
@@ -1410,10 +1420,13 @@ impl Library {
             let mut set = tx.prepare(
                 "UPDATE games SET sort_name = COALESCE(sort_name, ?2), user_score = COALESCE(user_score, ?3),
                  notes = COALESCE(notes, ?4), links = COALESCE(links, ?5), actions = COALESCE(actions, ?6),
-                 install_size = COALESCE(install_size, ?7), display = COALESCE(display, ?8)
+                 install_size = COALESCE(install_size, ?7), display = COALESCE(display, ?8), manual = COALESCE(manual, ?9),
+                 age_rating = COALESCE(age_rating, ?10), region = COALESCE(region, ?11), features = COALESCE(features, ?12)
                  WHERE id = ?1 AND (sort_name IS NOT COALESCE(sort_name, ?2) OR user_score IS NOT COALESCE(user_score, ?3)
                    OR notes IS NOT COALESCE(notes, ?4) OR links IS NOT COALESCE(links, ?5) OR actions IS NOT COALESCE(actions, ?6)
-                   OR install_size IS NOT COALESCE(install_size, ?7) OR display IS NOT COALESCE(display, ?8))",
+                   OR install_size IS NOT COALESCE(install_size, ?7) OR display IS NOT COALESCE(display, ?8)
+                   OR manual IS NOT COALESCE(manual, ?9) OR age_rating IS NOT COALESCE(age_rating, ?10)
+                   OR region IS NOT COALESCE(region, ?11) OR features IS NOT COALESCE(features, ?12))",
             )?;
             for g in games {
                 let Some(pid) = &g.playnite_id else {
@@ -1424,7 +1437,8 @@ impl Library {
                 let changed = match id {
                     Some(id) => {
                         set.execute(params![
-                            id, g.sort_name, g.user_score, g.notes, g.links, g.actions, g.install_size, g.display
+                            id, g.sort_name, g.user_score, g.notes, g.links, g.actions, g.install_size, g.display,
+                            g.manual, g.age_rating, g.region, g.features
                         ])? > 0
                     }
                     None => false,
@@ -1824,19 +1838,34 @@ world"));
         let id = lib.add_custom(&Game::new_custom("Hades".into(), Some(r"D:\G\Hades.exe".into()))).unwrap();
         let mut g = lib.get(id).unwrap().unwrap();
         (g.sort_name, g.user_score, g.notes, g.install_dir) = (Some("Hades 1".into()), Some(90), Some("100% run".into()), Some(r"D:\G".into()));
+        g.manual = Some("https://x/manual.pdf".into());
         g.links = crate::model::to_json(&[crate::model::Link { name: "Wiki".into(), url: "https://x".into() }]);
         lib.update_user_fields(&g).unwrap();
         let back = lib.get(id).unwrap().unwrap();
         assert_eq!((&back.sort_name, back.user_score, &back.notes, &back.install_dir), (&g.sort_name, g.user_score, &g.notes, &g.install_dir));
         assert_eq!(back.links()[0].url, "https://x");
         // Playnite extras fill only what's empty.
-        let mut pn = Game { playnite_id: Some("p".into()), notes: Some("from Playnite".into()), install_size: Some(5), ..back.clone() };
+        let mut pn = Game {
+            playnite_id: Some("p".into()),
+            notes: Some("from Playnite".into()),
+            install_size: Some(5),
+            age_rating: Some("PEGI 16".into()),
+            features: Some("Single Player".into()),
+            manual: Some("https://y/other.pdf".into()),
+            ..back.clone()
+        };
         lib.conn.execute("UPDATE games SET playnite_id = 'p' WHERE id = ?1", [id]).unwrap();
         assert_eq!(lib.import_extras(&[&pn]).unwrap(), [(Some(id), true)]);
         let back = lib.get(id).unwrap().unwrap();
         assert_eq!((back.notes.as_deref(), back.install_size), (Some("100% run"), Some(5)));
-        pn.install_size = Some(9);
+        assert_eq!((back.age_rating.as_deref(), back.features.as_deref(), back.manual.as_deref()), (Some("PEGI 16"), Some("Single Player"), Some("https://x/manual.pdf")));
+        (pn.install_size, pn.features, pn.age_rating) = (Some(9), Some("VR".into()), Some("ESRB M".into()));
         assert_eq!(lib.import_extras(&[&pn]).unwrap(), [(Some(id), false)]);
+        // An empty field gets filled; the filled ones stay.
+        pn.region = Some("Europe".into());
+        assert_eq!(lib.import_extras(&[&pn]).unwrap(), [(Some(id), true)]);
+        let back = lib.get(id).unwrap().unwrap();
+        assert_eq!((back.region.as_deref(), back.features.as_deref(), back.age_rating.as_deref()), (Some("Europe"), Some("Single Player"), Some("PEGI 16")));
         let t = crate::hltb::Times { id: 7, main: 3600, plus: 0, full: 0, fetched: 1 };
         lib.set_hltb(id, &t).unwrap();
         assert_eq!(lib.hltb(id).unwrap(), Some(t));

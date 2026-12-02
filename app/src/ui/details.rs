@@ -83,6 +83,9 @@ pub(super) fn side(ui: &mut Ui, g: &Game, hltb: Option<Times>) -> Option<String>
             ("Released", &released),
             ("Genres", &g.genres),
             ("Series", &g.series),
+            ("Age rating", &g.age_rating),
+            ("Region", &g.region),
+            ("Features", &g.features),
         ] {
             if let Some(v) = v {
                 fact(ui, k, v);

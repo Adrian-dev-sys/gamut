@@ -2,7 +2,7 @@
 
 ## Top bar (`app/src/ui/toolbar.rs`)
 - One row: tabs, search, the open collection (if any), Filters, sort, its direction arrow, Group by, cover size, Grid/List, game count, then the app buttons
-  (Scan folders, Versions, Health and Refresh are under Tools). `fit` folds it step by step from measured widths: shorter search, no count,
+  (Scan folders, Versions, Health and Refresh are under Tools, followed by the user's programs from Settings → General → "Tools menu": name, program or file, arguments; started with `ShellExecuteW` so admin programs get a UAC prompt, arguments passed as typed, never through a shell). `fit` folds it step by step from measured widths: shorter search, no count,
   app buttons in Menu, size and Grid/List in View, and last the controls in a row of their own. Search always stays visible.
 - Status is `Game::status()` everywhere it's shown or filtered: a game with playtime or a last-played date and no status, or still Not Played, counts as Played. Saved statuses don't change. Launches don't count, as starting an install adds one.
 - Search (`util::Query`, also in Versions and the Achievements tab) ignores case, accents, ™/® and punctuation; every word must be in the name, in any order, or the whole query with spaces removed ("spiderman" finds "Spider-Man").

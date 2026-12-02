@@ -91,6 +91,13 @@ pub struct Game {
     pub save_dir: Option<String>,
     /// JSON `display::DisplayMode` set while the game runs.
     pub display: Option<String>,
+    /// The game's manual: a web link or a file.
+    pub manual: Option<String>,
+    /// Comma-separated, e.g. "PEGI 16, ESRB M".
+    pub age_rating: Option<String>,
+    pub region: Option<String>,
+    /// Comma-separated, e.g. "Single Player, Controller Support".
+    pub features: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -172,6 +179,10 @@ impl Game {
             install_size: None,
             save_dir: None,
             display: None,
+            manual: None,
+            age_rating: None,
+            region: None,
+            features: None,
         }
     }
 
@@ -181,6 +192,18 @@ impl Game {
 
     pub fn links(&self) -> Vec<Link> {
         self.links.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default()
+    }
+
+    /// The manual to open: a web link, or a document file that exists (never a program).
+    pub fn manual_target(&self) -> Option<&str> {
+        let m = self.manual.as_deref()?.trim();
+        if ["https://", "http://"].iter().any(|p| m.get(..p.len()).is_some_and(|u| u.eq_ignore_ascii_case(p))) {
+            return Some(m);
+        }
+        const DOCS: [&str; 14] = ["pdf", "txt", "htm", "html", "chm", "rtf", "doc", "docx", "epub", "md", "png", "jpg", "jpeg", "cbz"];
+        let p = std::path::Path::new(m);
+        let doc = p.extension().and_then(|e| e.to_str()).is_some_and(|e| DOCS.iter().any(|d| d.eq_ignore_ascii_case(e)));
+        (doc && p.is_absolute() && p.is_file()).then_some(m)
     }
 
     pub fn display_mode(&self) -> Option<crate::display::DisplayMode> {
@@ -323,5 +346,27 @@ mod rule_tests {
         assert_eq!(serde_json::from_str::<Rule>(&json).unwrap(), rule);
         let old: Rule = serde_json::from_str(r#"{"filter":"all","platform":"","tags":[],"all_tags":false,"completion":""}"#).unwrap();
         assert!(old.more.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod manual_tests {
+    use super::Game;
+
+    #[test]
+    fn manuals_open_only_as_web_pages_or_documents() {
+        let dir = std::env::temp_dir().join(format!("gamut-manual-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (pdf, exe) = (dir.join("Manual.PDF"), dir.join("setup.exe"));
+        std::fs::write(&pdf, "x").unwrap();
+        std::fs::write(&exe, "x").unwrap();
+        let with = |m: &str| Game { manual: Some(m.into()), ..Game::new_custom("A Game".into(), None) };
+        let p = pdf.display().to_string();
+        assert_eq!(with(&p).manual_target(), Some(p.as_str()));
+        assert_eq!(with(" HTTPS://example.com/manual.zip ").manual_target(), Some("HTTPS://example.com/manual.zip"));
+        for bad in [exe.display().to_string(), dir.join("gone.pdf").display().to_string(), "Manual.pdf".into(), "file:///C:/x.pdf".into(), "steam://run/1".into()] {
+            assert_eq!(with(&bad).manual_target(), None, "{bad}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

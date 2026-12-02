@@ -273,6 +273,7 @@ enum Action {
     RunAction(i64, usize),
     OpenFolder(i64),
     OpenSaves(i64),
+    OpenManual(i64),
     ToggleFav(i64),
     ToggleHidden(i64),
     Refresh(i64),
@@ -1013,6 +1014,13 @@ impl GamutApp {
                     match g.save_dir.as_deref().filter(|d| std::path::Path::new(d).is_dir()) {
                         Some(d) => open::that_detached(d)?,
                         None => self.workers.find_saves(g),
+                    }
+                }
+                Action::OpenManual(id) => {
+                    let Some(g) = self.game(id) else { return Ok(()) };
+                    match g.manual_target() {
+                        Some(m) => open::that_detached(m)?,
+                        None => self.toasts.error(format!("The manual isn't a web link or a document that's there: {}", g.manual.as_deref().unwrap_or(""))),
                     }
                 }
                 Action::Stop(id) => self.confirm_stop = Some(id),
@@ -1893,6 +1901,13 @@ impl GamutApp {
                         let own = g.links().into_iter().map(|l| (l.name, l.url));
                         let auto = links(&g).into_iter().map(|(n, u)| (n.to_string(), u));
                         let hltb_url = hltb.and_then(|t| t.url());
+                        // Checked on click: a file on a sleeping drive mustn't stall drawing.
+                        if let Some(m) = g.manual.as_deref().filter(|m| !m.trim().is_empty()) {
+                            let b = egui::Button::new(RichText::new("Manual").size(theme::body() - 1.0)).corner_radius(CornerRadius::same(12));
+                            if ui.add(b).on_hover_text(m).clicked() {
+                                actions.push(Action::OpenManual(id));
+                            }
+                        }
                         for (label, url) in auto.map(|(n, u)| match (&hltb_url, n.as_str()) {
                             (Some(h), "HowLongToBeat") => (n, h.clone()),
                             _ => (n, u),
@@ -2708,6 +2723,9 @@ fn context_menu(ui: &mut Ui, g: &Game, vers: &versions::Versions, games: &[Game]
         item(ui, actions, "Open install folder", Action::OpenFolder(id));
     }
     item(ui, actions, "Open save folder", Action::OpenSaves(id));
+    if g.manual.as_deref().is_some_and(|m| !m.trim().is_empty()) {
+        item(ui, actions, "Open manual", Action::OpenManual(id));
+    }
     let (un, rm) = (uninstall::offered(g), g.source == Source::Custom);
     if un || rm {
         ui.separator();

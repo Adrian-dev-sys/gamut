@@ -92,6 +92,10 @@ pub struct Editor {
     /// Shared ROM/game folders, so "Calculate" sizes only this game's files there.
     pub shared: std::collections::HashSet<std::path::PathBuf>,
     save_dir: String,
+    manual: String,
+    age_rating: String,
+    region: String,
+    features: String,
     save_rx: Option<Receiver<Result<Option<std::path::PathBuf>, String>>>,
     save_msg: Option<String>,
     /// Icon file to copy in on save; Some(None) removes the icon.
@@ -278,6 +282,10 @@ impl Editor {
             size_rx: None,
             shared: Default::default(),
             save_dir: s(&g.save_dir),
+            manual: s(&g.manual),
+            age_rating: s(&g.age_rating),
+            region: s(&g.region),
+            features: s(&g.features),
             save_rx: None,
             save_msg: None,
             icon_file: None,
@@ -333,6 +341,10 @@ impl Editor {
         g.install_dir = opt(&self.install_dir);
         g.install_size = self.install_size;
         g.save_dir = opt(&self.save_dir);
+        g.manual = opt(&self.manual);
+        g.age_rating = opt(&self.age_rating);
+        g.region = opt(&self.region);
+        g.features = opt(&self.features);
     }
 
     /// Edited (playtime minutes, play count), when they differ from the game as opened.
@@ -581,6 +593,9 @@ impl Editor {
             row(ui, "Publisher", |ui| text(ui, &mut self.publisher, 0.0, ""));
             row(ui, "Release date", |ui| text(ui, &mut self.release, 0.0, "DD/MM/YYYY"));
             row(ui, "Series", |ui| text(ui, &mut self.series, 0.0, ""));
+            row(ui, "Age rating", |ui| text(ui, &mut self.age_rating, 0.0, "e.g. PEGI 16, ESRB M"));
+            row(ui, "Region", |ui| text(ui, &mut self.region, 0.0, "e.g. Europe"));
+            row(ui, "Features", |ui| text(ui, &mut self.features, 0.0, "e.g. Single Player, Controller Support"));
         });
     }
 
@@ -953,6 +968,16 @@ impl Editor {
         if let Some(m) = &self.save_msg {
             ui.label(theme::hint(m));
         }
+        row(ui, "Manual", |ui| {
+            ui.horizontal(|ui| {
+                text(ui, &mut self.manual, BROWSE, "web link or document (PDF…)");
+                if ui.button("Browse…").clicked() {
+                    if let Some(p) = rfd::FileDialog::new().add_filter("Documents", &["pdf", "txt", "htm", "html", "chm", "rtf", "doc", "docx", "epub", "md", "png", "jpg", "jpeg", "cbz"]).pick_file() {
+                        self.manual = p.display().to_string();
+                    }
+                }
+            });
+        });
     }
 
     /// The folder the size is measured in.

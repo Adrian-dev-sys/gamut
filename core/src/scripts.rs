@@ -110,13 +110,14 @@ mod tests {
         g.script_before = Some(add("game before"));
         g.script_after = Some(format!("Start-Sleep -Milliseconds 300; {}", add("game after")));
         before(&g, &add("all before"), Duration::from_secs(60)).unwrap();
-        drop(After::new(&g, &add("all after")));
+        // The last script leaves a mark, so the log isn't read while a script writes to it.
+        let done = dir.join("done.txt");
+        drop(After::new(&g, &format!("{}; Set-Content -LiteralPath '{}' -Value 1", add("all after"), done.display())));
         let t0 = Instant::now();
-        let read = || std::fs::read_to_string(&log).unwrap_or_default();
-        while read().lines().count() < 5 && t0.elapsed() < Duration::from_secs(30) {
+        while !done.exists() && t0.elapsed() < Duration::from_secs(120) {
             std::thread::sleep(Duration::from_millis(100));
         }
-        assert_eq!(read().lines().collect::<Vec<_>>(), ["all before", "all before", "game before", "game after", "all after"]);
+        assert_eq!(std::fs::read_to_string(&log).unwrap().lines().collect::<Vec<_>>(), ["all before", "all before", "game before", "game after", "all after"]);
         assert!(before(&g, "exit 2", Duration::from_secs(60)).unwrap_err().to_string().contains("every game"));
         std::fs::remove_dir_all(&dir).ok();
     }

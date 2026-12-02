@@ -1,6 +1,6 @@
 # Game details: extra fields, actions, scripts, HowLongToBeat, saves
 
-Columns on `games` (added in `db.rs` `ADDED_COLS`): `sort_name`, `user_score`, `notes`, `links` (JSON `[Link]`), `actions` (JSON `[PlayAction]`), `script_before`, `script_after`, `install_size` (bytes), `save_dir`, `display` (JSON `display::DisplayMode`). Icons are files at `Paths::icon(id)` (`icons/<id>.img`), no column.
+Columns on `games` (added in `db.rs` `ADDED_COLS`): `sort_name`, `user_score`, `notes`, `links` (JSON `[Link]`), `actions` (JSON `[PlayAction]`), `script_before`, `script_after`, `install_size` (bytes), `save_dir`, `display` (JSON `display::DisplayMode`), `manual`, `age_rating`, `region`, `features` (the last three comma-separated text, shown under Details). Icons are files at `Paths::icon(id)` (`icons/<id>.img`), no column.
 
 ## Boxes under Play
 - `theme::tile` boxes (`details::tiles`) are painted at their exact size, so the row wraps. A dot colors Status, Completion (`theme::completion_color`; always shown: `Game::status()`, so "Played" for a played game without a status, else "Not set") and HDR. Completion's box is also tinted in its dot's color, unless that's gray.
@@ -35,6 +35,8 @@ Columns on `games` (added in `db.rs` `ADDED_COLS`): `sort_name`, `user_score`, `
 ## Launching
 - Extra actions appear in the More / right-click menu. "Counts as playing" goes through `Workers::play` with `Game::with_action` (time tracked, Special K/ReShade/HDR, scripts); otherwise the file is just opened. A tracked action is refused while the game runs.
 - `scripts::before` runs `powershell -NoProfile -ExecutionPolicy Bypass -Command`, hidden, waited for up to 2 minutes; a failure is a toast and the game still starts. `scripts::After` runs on drop, i.e. when tracking sees the game exit. Env: `GAMUT_GAME_NAME`, `GAMUT_GAME_DIR`, `GAMUT_GAME_EXE`.
+- Settings → General → "Scripts for every game" (`script_before_all`/`script_after_all` in config): every game's before-script runs first and shares the 2-minute limit with the game's; after the game exits its own after-script runs, then every game's, one after the other on a thread. Not for Install clicks (game not installed).
+- Manual: a web link or a document file (`Game::manual_target`: http(s), or an absolute existing file with a document extension, never a program). The "Manual" chip on the details page and More → "Open manual" check it only on click (a file on a sleeping drive mustn't stall drawing); a bad one is a toast.
 
 ## Display mode (`core/src/display.rs`)
 - Launch tab "Display": screen, resolution, refresh rate (0 = keep). Applied before launch with `ChangeDisplaySettingsExW(CDS_FULLSCREEN)` (temporary; Windows undoes it if Gamut dies), restored on exit by resetting to the registry mode. Skipped while another game holds a change. Shown in the details Install card.
@@ -52,7 +54,7 @@ Columns on `games` (added in `db.rs` `ADDED_COLS`): `sort_name`, `user_score`, `
 - "Open save folder" uses `save_dir` if it exists, else looks it up, stores and opens it. `gamut-cli saves NAME [APPID]` checks it.
 
 ## Playnite
-- Import reads SortingName, Notes, UserScore, InstallSize, Links, Icon (.ico decodes too), every GameAction except the first play action, and Display Helper's `[RC]` features. Settings → Playnite → "Links, notes and more" fills these for already imported games, only where Gamut has none (`Library::import_extras`). Playnite must be closed (its files are locked). PreScript/PostScript are not imported: they use Playnite's runspace (`$Game`, `$PlayniteApi`) and would fail in plain PowerShell.
+- Import reads SortingName, Notes, UserScore, InstallSize, Links, Icon (.ico decodes too), Manual, AgeRatingIds (`ageratings.db`), RegionIds (`regions.db`), Features (without the helper plugins' `[SK]`/`[RC]`/`#…` markers), every GameAction except the first play action, and Display Helper's `[RC]` features. Settings → Playnite → "Links, notes and more" fills these for already imported games, only where Gamut has none (`Library::import_extras`). Playnite must be closed (its files are locked). PreScript/PostScript are not imported: they use Playnite's runspace (`$Game`, `$PlayniteApi`) and would fail in plain PowerShell.
 
 ## Uninstall
 `core/src/uninstall.rs`, `app/src/ui/uninstall.rs`. Menu item for installed Steam games and non-emulator games whose folder exists.

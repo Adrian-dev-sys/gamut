@@ -12,6 +12,7 @@ Review (2026-11): what Gamut trusts and how.
 - **Settings file**: `Config::load` moves an unreadable `config.toml` aside (`config.toml.bad-<time>`), restores `config.toml.good` (written after each good load or save) and says so at start; `save` never writes over a file that can't be read, and flushes before the rename. Deleting `config.toml` therefore doesn't reset settings: delete `config.toml.good` too.
 - **Gallery images** come only from Steam's and IGDB's image servers, and are kept only if they decode (`docs/gallery.md`).
 - **Links** on the details page open only when they're `http(s)://` (imported links could be file paths or other protocols).
+- **Manuals** open only as `http(s)://` links or existing document files (`Game::manual_target`), never programs. **Tools menu** programs and the every-game scripts are the user's own settings; tool arguments go to the program as typed, not through a shell.
 - **gamut:// links** (`docs/links.md`): any app or web page can open one, so they only play or show a game by its library id; a link must be gamut.exe's only argument, and requests older than 10 s are dropped. Browsers ask before opening them.
 - **Launching**: games, extra actions and before/after scripts run what the library says; that comes from the user, Steam or their Playnite import. Uninstall runs the registry's `UninstallString` only after showing it. `steam://` ids must be digits.
 - **Restores** extract only fixed file names from the zip.

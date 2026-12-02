@@ -100,6 +100,8 @@ pub fn load(dir: &Path) -> Result<Vec<Item>> {
         tags: names("tags.db")?,
         series: names("series.db")?,
         features: names("features.db").unwrap_or_default(),
+        ratings: names("ageratings.db").unwrap_or_default(),
+        regions: names("regions.db").unwrap_or_default(),
         completion: names("completionstatuses.db")?,
         emulators: read("emulators.db")?
             .into_iter()
@@ -120,6 +122,8 @@ struct Tables {
     tags: HashMap<String, String>,
     series: HashMap<String, String>,
     features: HashMap<String, String>,
+    ratings: HashMap<String, String>,
+    regions: HashMap<String, String>,
     completion: HashMap<String, String>,
     emulators: HashMap<String, Doc>,
     defs: EmuDefs,
@@ -214,6 +218,10 @@ impl Tables {
         g.notes = txt("Notes");
         g.user_score = d.get("UserScore").and_then(Value::int);
         g.install_size = d.get("InstallSize").and_then(Value::int).filter(|b| *b > 0);
+        g.manual = txt("Manual");
+        g.age_rating = Self::join(&self.ratings, d, "AgeRatingIds");
+        g.region = Self::join(&self.regions, d, "RegionIds");
+        g.features = Self::join(&self.features, d, "FeatureIds").and_then(|f| shown_features(&f));
         // PreScript/PostScript aren't imported: they use Playnite's runspace ($Game, $PlayniteApi).
         let links: Vec<Link> = d
             .get("Links")
@@ -647,6 +655,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn helper_markers_arent_features() {
+        assert_eq!(shown_features("Single Player, [SK] Global Mode Disable, [RC] 60Hz, #Category_X, VR").as_deref(), Some("Single Player, VR"));
+        assert_eq!(shown_features("[RC] 1920x1080"), None);
+    }
+
+    #[test]
     fn yaml_profiles() {
         let y = "\u{feff}Id: retroarch\nName: RetroArch\nProfiles:\n  - Name: mGBA\n    StartupArguments: '-L \".\\cores\\mgba_libretro.dll\" \"{ImagePath}\"'\n    StartupExecutable: ^retroarch\\.exe$\n  - Name: Script\n    ScriptGameImport: true\n";
         let p = parse_emulator_yaml(y);
@@ -663,6 +677,12 @@ mod tests {
         assert_eq!(normalize_date("2009"), "2009");
         assert_eq!(dir_name("D:\\Games\\Foo\\"), "Foo");
     }
+}
+
+/// Features worth showing: not the helper plugins' markers ("[SK] …", "[RC] …", "#Category_…").
+fn shown_features(all: &str) -> Option<String> {
+    let kept: Vec<&str> = all.split(", ").filter(|f| !f.starts_with('[') && !f.starts_with('#')).collect();
+    (!kept.is_empty()).then(|| kept.join(", "))
 }
 
 /// Special K Helper's per-game features; VAC games default to never (like its "stop if VAC" option).
