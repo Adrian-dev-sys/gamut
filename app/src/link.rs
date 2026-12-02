@@ -231,7 +231,9 @@ mod tests {
             l.cast::<IPersistFile>().unwrap().Save(&HSTRING::from(lnk.as_os_str()), true).unwrap();
         }
         let (t, a, w) = shortcut_target(&lnk).unwrap();
-        assert_eq!((t.to_lowercase(), a.as_str(), w.to_lowercase()), (exe.display().to_string().to_lowercase(), "-windowed -x", d.display().to_string().to_lowercase()));
+        // Compared as files: temp may be a short 8.3 path (runner~1) and the link gives the long one.
+        let same = |a: &str, b: &std::path::Path| std::fs::canonicalize(a).unwrap() == std::fs::canonicalize(b).unwrap();
+        assert!(same(&t, &exe) && a == "-windowed -x" && same(&w, &d), "{t} | {a} | {w}");
         assert_eq!(shortcut_target(&d.join("none.lnk")), None);
         let _ = std::fs::remove_dir_all(&d);
     }
