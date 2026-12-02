@@ -699,7 +699,7 @@ impl Editor {
                         }
                     });
                     if let Some(e) = &s.error {
-                        ui.label(RichText::new(e).color(theme::DANGER()));
+                        ui.label(RichText::new(e).color(theme::DANGER_TEXT()));
                     }
                     if let Some((d, igdb_id)) = &s.preview {
                         match preview(ui, d, s.src.name()) {

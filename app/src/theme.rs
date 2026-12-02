@@ -36,6 +36,13 @@ macro_rules! colors {
         $(#[allow(non_snake_case)] #[inline] pub fn $name() -> Color32 { color($i) })*
     };
 }
+/// Red for error text: `DANGER` is made for fills, and too faint as text on cards (4.5:1 needed).
+#[allow(non_snake_case)]
+pub fn DANGER_TEXT() -> Color32 {
+    let to = if crate::tint::luminance(CARD_HI()) > 0.3 { Color32::BLACK } else { Color32::WHITE };
+    crate::tint::until(DANGER(), to, CARD_HI(), 4.5)
+}
+
 colors!(ACCENT = 0, ACCENT_2 = 1, BG = 2, PANEL = 3, CARD = 4, CARD_HI = 5, BORDER = 6, TEXT = 7, TEXT_DIM = 8, GOOD = 9, DANGER = 10);
 
 /// Dim layer behind every dialog.
@@ -609,5 +616,20 @@ mod tests {
         let hint = hover.lerp_to_gamma(TEXT(), egui::Visuals::dark().weak_text_alpha);
         assert!(tint::contrast(TEXT(), hover) >= 7.0 && tint::contrast(hint, hover) >= 4.5);
         assert!(tint::contrast(focus, fill.lerp_to_gamma(ACCENT(), SELECTED)) >= 4.5, "selected text");
+    }
+}
+
+#[cfg(test)]
+mod danger_tests {
+    use super::*;
+
+    #[test]
+    fn error_text_is_readable_on_every_surface() {
+        for bg in [BG(), PANEL(), CARD(), CARD_HI()] {
+            assert!(crate::tint::contrast(DANGER_TEXT(), bg) >= 4.5, "{bg:?}");
+        }
+        // Still red.
+        let c = DANGER_TEXT();
+        assert!(c.r() > c.g() + 60 && c.r() > c.b() + 60, "{c:?}");
     }
 }

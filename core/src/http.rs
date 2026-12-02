@@ -8,6 +8,8 @@ pub fn agent() -> &'static ureq::Agent {
         ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(20)))
             .user_agent("gamut/0.1")
+            // Also for redirects: nothing Gamut fetches needs plain HTTP.
+            .https_only(true)
             .build()
             .into()
     })
@@ -57,15 +59,25 @@ pub fn throttle(url: &str) {
     }
 }
 
+/// `http://` addresses (some APIs still list them) as `https://`.
+pub fn secure(url: &str) -> std::borrow::Cow<'_, str> {
+    match url.get(..7) {
+        Some(p) if p.eq_ignore_ascii_case("http://") => format!("https://{}", &url[7..]).into(),
+        _ => url.into(),
+    }
+}
+
 pub fn get_json<T: serde::de::DeserializeOwned>(url: &str) -> anyhow::Result<T> {
-    throttle(url);
-    Ok(agent().get(url).call()?.body_mut().read_json()?)
+    let url = secure(url);
+    throttle(&url);
+    Ok(agent().get(&*url).call()?.body_mut().read_json()?)
 }
 
 pub fn get_bytes(url: &str) -> anyhow::Result<Vec<u8>> {
-    throttle(url);
+    let url = secure(url);
+    throttle(&url);
     Ok(agent()
-        .get(url)
+        .get(&*url)
         .call()?
         .body_mut()
         .with_config()
@@ -95,5 +107,20 @@ pub fn get_bytes_opt(url: &str) -> anyhow::Result<Option<Vec<u8>>> {
         Ok(b) => Ok(Some(b)),
         Err(e) if is_missing(&e) => Ok(None),
         Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_http_is_upgraded_or_refused() {
+        assert_eq!(secure("http://a.test/x"), "https://a.test/x");
+        assert_eq!(secure("HTTP://a.test/x"), "https://a.test/x");
+        assert_eq!(secure("https://a.test/x"), "https://a.test/x");
+        // Refused before any connection is made.
+        let e = agent().get("http://127.0.0.1:9/").call().unwrap_err();
+        assert!(matches!(e, ureq::Error::RequireHttpsOnly(_)), "{e}");
     }
 }

@@ -297,11 +297,11 @@ fn editor_popup(ctx: &egui::Context, e: &mut GroupEditor, games: &[Game], groups
             theme::card(ui, "Add a version", |ui| {
                 let w = ui.available_width();
                 ui.add(egui::TextEdit::singleline(&mut e.query).hint_text("Search your library").desired_width(w - 10.0));
-                let q = e.query.trim().to_lowercase();
+                let q = crate::util::Query::new(&e.query);
                 if q.is_empty() {
                     return;
                 }
-                let found: Vec<&Game> = games.iter().filter(|g| !g.hidden && !e.games.contains(&g.id) && g.name.to_lowercase().contains(&q)).collect();
+                let found: Vec<&Game> = games.iter().filter(|g| !g.hidden && !e.games.contains(&g.id) && q.matches(&g.name)).collect();
                 if found.is_empty() {
                     ui.label(theme::note("No other games match."));
                 }

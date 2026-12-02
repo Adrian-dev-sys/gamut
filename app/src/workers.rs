@@ -406,10 +406,10 @@ impl Workers {
         self.store_busy[store as usize].load(Ordering::Relaxed)
     }
 
-    /// Marks the store busy; None when it already is. Clear the flag when done.
-    fn start_store(&self, store: Store) -> Option<Arc<AtomicBool>> {
+    /// Marks the store busy; None when it already is. The flag clears when the guard drops.
+    fn start_store(&self, store: Store) -> Option<Busy> {
         let busy = &self.store_busy[store as usize];
-        (!busy.swap(true, Ordering::SeqCst)).then(|| busy.clone())
+        (!busy.swap(true, Ordering::SeqCst)).then(|| Busy(busy.clone()))
     }
 
     /// Reads a store and matches its games, for the review dialog.
@@ -418,7 +418,7 @@ impl Workers {
         let (paths, tx, ctx) = (self.paths.clone(), self.tx.clone(), self.ctx.clone());
         std::thread::spawn(move || {
             let r = store.scan(&paths.root).and_then(|games| gamut_core::stores::sync::plan(&Library::open(&paths.db)?, store, &games));
-            busy.store(false, Ordering::SeqCst);
+            drop(busy);
             // A failed read says why itself.
             if r.is_ok() {
                 sign_in_expired(store, &paths.root, &tx, true);
@@ -441,7 +441,7 @@ impl Workers {
                 Store::PlayStation => playstation::login(&root, &pasted),
                 _ => epic::login(&root, &pasted),
             };
-            busy.store(false, Ordering::SeqCst);
+            drop(busy);
             let _ = tx.send(match r {
                 Ok(name) => Event::SignedIn(store, name),
                 Err(e) => Event::Error(format!("{} sign-in failed: {e:#}", store.name())),
@@ -462,7 +462,7 @@ impl Workers {
                 _ => xbox_account::login(&root, &c).map(|name| Event::SignedIn(store, name)),
             };
             let r = crate::signin::ask(store).and_then(|code| code.map(finish).transpose());
-            busy.store(false, Ordering::SeqCst);
+            drop(busy);
             match r {
                 Ok(Some(done)) => _ = tx.send(done),
                 Ok(None) => {}
@@ -1051,7 +1051,7 @@ impl Workers {
             return;
         }
         let (cache, tx, ctx) = (self.reshade_cache(), self.tx.clone(), self.ctx.clone());
-        let (latest, busy) = (self.reshade_latest.clone(), self.reshade_busy.clone());
+        let (latest, busy) = (self.reshade_latest.clone(), Busy(self.reshade_busy.clone()));
         let _ = tx.send(Event::Info("Downloading ReShade…".into()));
         std::thread::spawn(move || {
             match gamut_core::reshade::download(&cache, force) {
@@ -1063,7 +1063,7 @@ impl Workers {
                     let _ = tx.send(Event::Error(format!("ReShade download failed: {e:#}")));
                 }
             }
-            busy.store(false, Ordering::SeqCst);
+            drop(busy);
             ctx.request_repaint();
         });
     }
@@ -1126,7 +1126,7 @@ impl Workers {
         if self.sk_installing.swap(true, Ordering::SeqCst) {
             return;
         }
-        let (tx, ctx, slot, busy) = (self.tx.clone(), self.ctx.clone(), self.sk_update.clone(), self.sk_installing.clone());
+        let (tx, ctx, slot, busy) = (self.tx.clone(), self.ctx.clone(), self.sk_update.clone(), Busy(self.sk_installing.clone()));
         std::thread::spawn(move || {
             match specialk::update::install(&dir, &u) {
                 Ok(()) => {
@@ -1140,7 +1140,7 @@ impl Workers {
                     let _ = tx.send(Event::Error(format!("Special K update failed: {e:#}")));
                 }
             }
-            busy.store(false, Ordering::SeqCst);
+            drop(busy);
             ctx.request_repaint();
         });
     }
@@ -1496,10 +1496,13 @@ impl Tracker {
                 let (g, ach, paths, tx, ctx) =
                     (g.clone(), self.ach.clone(), self.paths.clone(), self.tx.clone(), self.ctx.clone());
                 std::thread::spawn(move || {
-                    let played = wait_exit(&g);
+                    let dir = custom.then(|| paths.root.join("playing"));
+                    let played = wait_exit(&g, dir);
                     drop(hdr);
-                    if let (true, Some((start, mins))) = (custom, played) {
-                        record_playtime(&paths, &tx, &ctx, g.id, mins, start);
+                    if let (true, Some((start, mins, cp))) = (custom, played) {
+                        if record_playtime(&paths, &tx, &ctx, g.id, mins, start) {
+                            cp.into_iter().for_each(|c| c.done());
+                        }
                     }
                     std::thread::sleep(Duration::from_secs(15));
                     let _ = ach.send(g.id);
@@ -1516,16 +1519,24 @@ impl Tracker {
             release_specialk(sk, name.clone(), false);
             None
         };
+        let ticker = Ticker::start(&paths.root.join("playing"), id, TICK);
         std::thread::spawn(move || {
             let r = handle.join();
+            let cp = ticker.stop();
             release_specialk(sk, name, true);
             drop(hdr);
             // Only here, after the releases: the game can be started again once it's no longer running.
             sessions.lock().unwrap().remove(&id);
             running.lock().unwrap().remove(&id);
             ctx.request_repaint();
-            if let Ok(Some((mins, start))) = r {
-                record_playtime(&paths, &tx, &ctx, id, mins, start);
+            match r {
+                Ok(Some((mins, start))) => {
+                    if record_playtime(&paths, &tx, &ctx, id, mins, start) {
+                        cp.done();
+                    }
+                }
+                // Never started: nothing was played.
+                _ => cp.done(),
             }
             std::thread::sleep(Duration::from_secs(15));
             let _ = ach.send(id);
@@ -1533,19 +1544,93 @@ impl Tracker {
     }
 }
 
-fn record_playtime(paths: &Paths, tx: &Sender<Event>, ctx: &Context, id: i64, mins: i64, start: i64) {
+fn record_playtime(paths: &Paths, tx: &Sender<Event>, ctx: &Context, id: i64, mins: i64, start: i64) -> bool {
     match Library::open(&paths.db).and_then(|lib| lib.add_playtime(id, mins, start)) {
         Ok(()) => {
             let _ = tx.send(Event::GameUpdated(id));
             ctx.request_repaint();
+            true
         }
-        Err(e) => log::warn!("couldn't save playtime for game {id}: {e:#}"),
+        Err(e) => {
+            log::warn!("couldn't save playtime for game {id}: {e:#}");
+            false
+        }
+    }
+}
+
+/// A busy flag that clears when dropped, also when the job panics.
+struct Busy(Arc<AtomicBool>);
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// How often the time so far of a running game is saved.
+const TICK: Duration = Duration::from_secs(60);
+
+/// Saves a running game's minutes every `every`, so a quit or crash keeps them (`playing::leftovers`).
+pub struct Ticker {
+    stop: Option<std::sync::mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    cp: Option<gamut_core::playing::Checkpoint>,
+}
+
+impl Ticker {
+    pub fn start(dir: &std::path::Path, id: i64, every: Duration) -> Ticker {
+        Self::start_with(dir, id, every, gamut_core::playing::minutes)
+    }
+
+    fn start_with(dir: &std::path::Path, id: i64, every: Duration, mins: fn(Duration) -> i64) -> Ticker {
+        let (stop, rx) = std::sync::mpsc::channel::<()>();
+        let (t0, start) = (gamut_core::playing::Awake::now(), gamut_core::now());
+        let cp = gamut_core::playing::Checkpoint::new(dir, id, start);
+        let writer = gamut_core::playing::Checkpoint::new(dir, id, start);
+        let thread = std::thread::spawn(move || {
+            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(every) {
+                writer.save(mins(t0.elapsed()));
+            }
+        });
+        Ticker { stop: Some(stop), thread: Some(thread), cp: Some(cp) }
+    }
+
+    /// Stops saving; the checkpoint stays until `done`.
+    pub fn stop(mut self) -> gamut_core::playing::Checkpoint {
+        self.halt();
+        self.cp.take().expect("checkpoint")
+    }
+
+    fn halt(&mut self) {
+        drop(self.stop.take());
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+impl Drop for Ticker {
+    fn drop(&mut self) {
+        self.halt();
+    }
+}
+
+/// Adds the sessions a quit or crash cut short; the files go once they're in the library.
+pub fn recover_playtime(paths: &Paths, lib: &Library) {
+    for (id, mins, start, file) in gamut_core::playing::leftovers(&paths.root.join("playing")) {
+        match lib.add_playtime(id, mins, start) {
+            Ok(()) => {
+                log::info!("added {mins} min of an unfinished session of game {id}");
+                let _ = std::fs::remove_file(&file);
+            }
+            Err(e) => log::warn!("couldn't add an unfinished session of game {id}: {e:#}"),
+        }
     }
 }
 
 /// Waits until a game Gamut can't track directly (Steam, shortcuts) has started and exited again.
-/// Returns (start unix, minutes played), or None if it never seemed to start.
-fn wait_exit(g: &Game) -> Option<(i64, i64)> {
+/// Returns (start unix, minutes played, checkpoint to clear), or None if it never seemed to start.
+fn wait_exit(g: &Game, dir: Option<std::path::PathBuf>) -> Option<(i64, i64, Option<gamut_core::playing::Checkpoint>)> {
     let running: Box<dyn Fn() -> bool> = match (g.source, g.steam_appid()) {
         (gamut_core::Source::Steam, Some(app)) => Box::new(move || steam::running_appid() == Some(app)),
         _ => {
@@ -1561,12 +1646,13 @@ fn wait_exit(g: &Game) -> Option<(i64, i64)> {
         }
         std::thread::sleep(Duration::from_secs(2));
     }
-    let (t0, start_unix) = (Instant::now(), gamut_core::now());
+    let (t0, start_unix) = (gamut_core::playing::Awake::now(), gamut_core::now());
+    let ticker = dir.map(|d| Ticker::start(&d, g.id, TICK));
     while running() {
         std::thread::sleep(Duration::from_secs(3));
     }
     log::info!("{} exited", g.name);
-    Some((start_unix, (t0.elapsed().as_secs() as i64 + 30) / 60))
+    Some((start_unix, gamut_core::playing::minutes(t0.elapsed()), ticker.map(Ticker::stop)))
 }
 
 /// Deletes art whose game no longer exists, so a reused id never shows another game's cover.
@@ -1695,5 +1781,49 @@ fn scan_folders(paths: &Paths, c: &Config, tx: &Sender<Event>) {
         }
         Ok(_) => {}
         Err(e) => log::warn!("startup folder scan failed: {e:#}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn busy_clears_after_a_panic() {
+        let flag = Arc::new(AtomicBool::new(true));
+        let b = Busy(flag.clone());
+        let _ = std::thread::spawn(move || {
+            let _b = b;
+            panic!("job failed");
+        })
+        .join();
+        assert!(!flag.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn ticker_saves_time_so_far_until_done() {
+        let dir = std::env::temp_dir().join(format!("gamut-ticker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // Two games at once keep separate files.
+        let ms = |d: Duration| d.as_millis() as i64;
+        let (a, b) = (Ticker::start_with(&dir, 1, Duration::from_millis(10), ms), Ticker::start_with(&dir, 2, Duration::from_millis(10), |_| 7));
+        std::thread::sleep(Duration::from_millis(80));
+        let (a, b) = (a.stop(), b.stop());
+        let left = gamut_core::playing::leftovers(&dir);
+        assert_eq!(left.iter().map(|x| x.0).collect::<Vec<_>>(), vec![1, 2]);
+        assert!(left[0].1 >= 30, "{}", left[0].1);
+        assert_eq!(left[1].1, 7);
+        // Stopped: no more writes.
+        std::thread::sleep(Duration::from_millis(40));
+        assert_eq!(gamut_core::playing::leftovers(&dir)[0].1, left[0].1);
+        // Under a minute rounds to 0, which is never written.
+        let c = Ticker::start(&dir, 3, Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(30));
+        c.stop().done();
+        a.done();
+        assert_eq!(gamut_core::playing::leftovers(&dir).len(), 1);
+        b.done();
+        assert!(gamut_core::playing::leftovers(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

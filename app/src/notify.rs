@@ -24,9 +24,9 @@ pub struct Toasts {
 
 impl Toasts {
     /// Starts with an optional error already showing (e.g. a database repair notice).
-    pub fn with(first: Option<String>) -> Self {
+    pub fn with_all(first: impl IntoIterator<Item = Option<String>>) -> Self {
         let mut t = Self::default();
-        if let Some(m) = first {
+        for m in first.into_iter().flatten() {
             t.error(m);
         }
         t

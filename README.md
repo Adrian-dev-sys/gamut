@@ -8,16 +8,21 @@ Written in Rust with [egui](https://github.com/emilk/egui) (OpenGL) and SQLite. 
 one ~14 MB executable that opens in under half a second.
 
 ## Features
-- **Steam** – installed games from local Steam files; your full owned library and playtime via the Steam Web API.
-- **Custom games** – any exe, shortcut or URL, with arguments and working folder; playtime is tracked while it runs.
-- **Metadata & art** – descriptions, developer, publisher, genres and release dates from the Steam store; covers and
-  banners from Steam's local cache, Steam's CDN, or [SteamGridDB](https://www.steamgriddb.com/). Custom games are
-  matched to Steam by name, or found on SteamGridDB.
-- **Fast grid** – only visible rows are drawn; covers are pre-scaled thumbnails decoded on background threads with a
-  bounded GPU cache. Stays smooth with thousands of games.
-- **Playnite import** – games from every Playnite library, emulated ROMs with their emulator launch settings,
-  playtime, favorites, completion status, covers and backgrounds (Settings → Import from Playnite).
-- Search, filters (installed, favorites, hidden, source), sorting, favorites, hiding, per-game metadata refresh.
+- **Every store in one place** – Steam (installed and owned, with playtime), GOG, Epic, Ubisoft Connect, EA App,
+  Battle.net, Xbox and PlayStation, with an Install button that hands off to each store.
+- **Emulators and PC games** – folder scanners for PC games, an emulator scanner that finds ROMs per system (multi-disc
+  games included), and versions of one game (PC port, recomp, emulated) folded onto one tile.
+- **Playtime and statistics** – Gamut times the games it starts (not time asleep, and kept through a crash), and shows
+  play sessions, totals and trends.
+- **Achievements and DLC** – from Steam, RetroAchievements, GOG, Xbox, PlayStation and the EA App, with unlock
+  notifications; owned DLC per game.
+- **Metadata and art** – Steam store, IGDB, SteamGridDB, HowLongToBeat and PCGamingWiki; a gallery of store images and
+  your own screenshots (F12 capture, HDR tone-mapped) on each game page.
+- **Collections** – hand-filled or dynamic (saved filters), plus search, filters, sorting and bulk actions.
+- **Launch helpers** – automatic HDR, Special K and ReShade per game, scripts before and after a game.
+- **Big screen mode** with controller support, a tray icon, start with Windows, themes and backups.
+- **Playnite import** – games, emulator launch settings, playtime, statuses and art.
+- **Fast** – one native executable; the grid only draws visible rows from pre-scaled thumbnails.
 
 ## Getting started
 Requirements: Windows 10/11, [Rust](https://rustup.rs/) (stable, MSVC toolchain) and the Visual Studio C++ Build Tools.
@@ -37,7 +42,7 @@ Optional, in **Settings**:
 - **SteamGridDB API key** ([get one](https://www.steamgriddb.com/profile/preferences/api)) – covers for non-Steam games
   and anything Steam has no art for.
 
-Keys are stored locally in your data folder and never leave your machine except in requests to those services.
+Keys are stored locally in your data folder, encrypted for your Windows user, and never leave your machine except in requests to those services.
 
 ## Data
 `%LOCALAPPDATA%\Gamut\data\` holds `library.db`, `config.toml` and the image cache.
@@ -52,13 +57,12 @@ cargo run -p gamut-core --bin gamut-cli -- scan
 `gamut-cli [--data DIR] scan | list | fetch [N] | add NAME EXE | remove ID | launch ID | seed N | import-playnite [DIR] [--dry-run]` runs the core
 without the UI (`seed` creates stress-test entries).
 
-If the project lives in a very long path, the MSVC linker can fail with `LNK1104`; set `CARGO_TARGET_DIR` to a short
-path.
+If the project lives in a very long path, the MSVC linker can fail with `LNK1104`; clone it to a shorter path.
 
 ### Layout
-- `core/` – library: `steam.rs` (VDF/ACF parsing + Web API), `scrape.rs` (Steam store, SteamGridDB), `sync.rs`
-  (per-game fetch steps), `db.rs`, `images.rs`, `launch.rs`, `vdf.rs`.
-- `app/` – egui UI: `ui.rs` (panels, dialogs), `thumbs.rs` (texture loader/cache), `workers.rs` (background jobs).
+- `core/` – library: stores, scanners, metadata, launching, `db.rs` (SQLite). No UI.
+- `app/` – egui UI: `ui.rs` and `ui/` (pages, dialogs), `thumbs.rs` (cover cache), `workers.rs` (background jobs).
+- `docs/` – notes per feature (listed in `CLAUDE.md`).
 
 See [TODO.md](TODO.md) for the roadmap.
 

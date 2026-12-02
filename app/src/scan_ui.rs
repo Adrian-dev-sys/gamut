@@ -149,7 +149,7 @@ impl ScanDialog {
         if self.on_roms {
             self.roms.error_bar(ui);
         } else if let Some(e) = &self.error {
-            dialog::bar(ui, |ui| ui.colored_label(theme::DANGER(), e));
+            dialog::bar(ui, |ui| ui.colored_label(theme::DANGER_TEXT(), e));
         }
         dialog::body(ui, if self.on_roms { "emulators" } else { "scanner" }, true, true, |ui| {
             ui.horizontal_top(|ui| {

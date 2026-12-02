@@ -26,6 +26,7 @@ mod shots_view;
 mod signin;
 mod lookup;
 mod notify;
+mod page_images;
 mod palette;
 mod picker;
 mod sound;
@@ -38,6 +39,7 @@ mod tray;
 mod ui;
 mod util;
 mod video;
+mod web;
 mod workers;
 
 /// A backup restored at startup (or why it failed), shown as a toast.
@@ -111,7 +113,10 @@ fn main() -> eframe::Result {
             // Loaders for images in game descriptions (http URLs).
             avif::register();
             std::thread::spawn(video::remove_old_cache);
+            web::install(&cc.egui_ctx);
             egui_extras::install_image_loaders(&cc.egui_ctx);
+            // Drops an image's bytes and pixels once it's on the GPU.
+            cc.egui_ctx.options_mut(|o| o.reduce_texture_memory = true);
             gray::install(&cc.egui_ctx);
             let mut app = ui::GamutApp::new(cc, paths)?;
             if std::env::args().any(|a| a == "--tray") {

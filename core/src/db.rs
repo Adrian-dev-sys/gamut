@@ -730,24 +730,27 @@ impl Library {
         Ok(())
     }
 
+    /// All or nothing: a half-deleted game would leave data a new game with its id inherits.
     pub fn delete(&self, id: i64) -> Result<()> {
-        self.conn.execute("DELETE FROM games WHERE id = ?1", [id])?;
-        // Ids get reused; a new game must not inherit these.
-        self.conn.execute("DELETE FROM achievements WHERE game_id = ?1", [id])?;
-        self.conn.execute("DELETE FROM achievement_state WHERE game_id = ?1", [id])?;
-        self.conn.execute("DELETE FROM sessions WHERE game_id = ?1", [id])?;
-        self.conn.execute("DELETE FROM steam_seen WHERE game_id = ?1", [id])?;
-        self.conn.execute("DELETE FROM igdb_match WHERE game_id = ?1", [id])?;
-        self.conn.execute("DELETE FROM hltb WHERE game_id = ?1", [id])?;
-        self.conn.execute("DELETE FROM collection_games WHERE game_id = ?1", [id])?;
-        self.conn.execute("DELETE FROM steam_beaten WHERE game_id = ?1", [id])?;
-        self.conn.execute("DELETE FROM versions WHERE game_id = ?1", [id])?;
-        self.conn.execute("DELETE FROM versions_skip WHERE game_id = ?1", [id])?;
-        self.conn.execute(PRUNE_VERSIONS, [])?;
-        // Else the next store sync would import it again.
-        self.conn.execute("INSERT OR IGNORE INTO store_skipped (store, store_id) SELECT store, store_id FROM store_links WHERE game_id = ?1", [id])?;
-        self.conn.execute("DELETE FROM store_links WHERE game_id = ?1", [id])?;
-        Ok(())
+        self.atomic(|| {
+            self.conn.execute("DELETE FROM games WHERE id = ?1", [id])?;
+            // Ids get reused; a new game must not inherit these.
+            self.conn.execute("DELETE FROM achievements WHERE game_id = ?1", [id])?;
+            self.conn.execute("DELETE FROM achievement_state WHERE game_id = ?1", [id])?;
+            self.conn.execute("DELETE FROM sessions WHERE game_id = ?1", [id])?;
+            self.conn.execute("DELETE FROM steam_seen WHERE game_id = ?1", [id])?;
+            self.conn.execute("DELETE FROM igdb_match WHERE game_id = ?1", [id])?;
+            self.conn.execute("DELETE FROM hltb WHERE game_id = ?1", [id])?;
+            self.conn.execute("DELETE FROM collection_games WHERE game_id = ?1", [id])?;
+            self.conn.execute("DELETE FROM steam_beaten WHERE game_id = ?1", [id])?;
+            self.conn.execute("DELETE FROM versions WHERE game_id = ?1", [id])?;
+            self.conn.execute("DELETE FROM versions_skip WHERE game_id = ?1", [id])?;
+            self.conn.execute(PRUNE_VERSIONS, [])?;
+            // Else the next store sync would import it again.
+            self.conn.execute("INSERT OR IGNORE INTO store_skipped (store, store_id) SELECT store, store_id FROM store_links WHERE game_id = ?1", [id])?;
+            self.conn.execute("DELETE FROM store_links WHERE game_id = ?1", [id])?;
+            Ok(())
+        })
     }
 
     /// Store game id -> library game, for one store.
@@ -1223,13 +1226,30 @@ impl Library {
         Ok(())
     }
 
+    /// Runs `f` in one transaction (or the one already open).
+    pub fn atomic<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        if !self.conn.is_autocommit() {
+            return f();
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let v = f()?;
+        tx.commit()?;
+        Ok(v)
+    }
+
     pub fn add_playtime(&self, id: i64, minutes: i64, when: i64) -> Result<()> {
-        self.conn.execute(
+        self.atomic(|| self.add_playtime_now(id, minutes, when))
+    }
+
+    fn add_playtime_now(&self, id: i64, minutes: i64, when: i64) -> Result<()> {
+        let tx = &self.conn;
+        let n = tx.execute(
             "UPDATE games SET playtime_min = playtime_min + ?2, last_played = MAX(last_played, ?3) WHERE id = ?1",
             params![id, minutes, when],
         )?;
-        if minutes > 0 {
-            self.conn.execute(
+        // A game deleted meanwhile gets no session.
+        if minutes > 0 && n > 0 {
+            tx.execute(
                 "INSERT INTO sessions (game_id, start, minutes, kind) VALUES (?1, ?2, ?3, 0)",
                 params![id, when, minutes],
             )?;
@@ -1497,6 +1517,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn atomic_rolls_back_and_playtime_skips_deleted_games() {
+        let dir = std::env::temp_dir().join(format!("gamut-atomic-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut lib = Library::open(&dir.join("t.db")).unwrap();
+        lib.add_scanned(&[("A".to_string(), "a.exe".to_string(), None, String::new())], "").unwrap();
+        let id = lib.all().unwrap()[0].id;
+        let r: Result<()> = lib.atomic(|| {
+            lib.set_favorite(id, true)?;
+            anyhow::bail!("stop")
+        });
+        assert!(r.is_err());
+        assert!(!lib.get(id).unwrap().unwrap().favorite);
+        // Nested: runs in the open one.
+        lib.atomic(|| lib.atomic(|| lib.set_favorite(id, true))).unwrap();
+        assert!(lib.get(id).unwrap().unwrap().favorite);
+        lib.add_playtime(id, 5, 100).unwrap();
+        lib.delete(id).unwrap();
+        lib.add_playtime(id, 7, 200).unwrap();
+        assert!(lib.sessions_since(0).unwrap().is_empty());
+        drop(lib);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn collections_round_trip() {
         let dir = std::env::temp_dir().join(format!("gamut-coll-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1710,7 +1754,8 @@ mod tests {
 
     #[test]
     fn refreshes_only_unedited_descriptions() {
-        let dir = std::env::temp_dir().join(format!("gamut-desc-{}", std::process::id()));
+        // A reused process id can leave an old database here.
+        let dir = std::env::temp_dir().join(format!("gamut-desc-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut lib = Library::open(&dir.join("t.db")).unwrap();
         let g = |pid: &str, d: Option<&str>| {
@@ -1740,7 +1785,8 @@ world"));
 
     #[test]
     fn saves_details_fields() {
-        let dir = std::env::temp_dir().join(format!("gamut-test-extra-{}", std::process::id()));
+        // A reused process id can leave an old database here.
+        let dir = std::env::temp_dir().join(format!("gamut-test-extra-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut lib = Library::open(&dir.join("t.db")).unwrap();
         let id = lib.add_custom(&Game::new_custom("Hades".into(), Some(r"D:\G\Hades.exe".into()))).unwrap();

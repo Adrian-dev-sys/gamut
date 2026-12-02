@@ -42,5 +42,7 @@
 - Start with Windows writes `HKCU\...\Run\Gamut = "<exe>" --tray`. `--tray` starts hidden: the window is
   DWM-cloaked, `keep_hidden` re-sends Visible(false) for a few frames (eframe shows the window after its first
   paint), then uncloaks; a saved maximize waits for the first show.
-- `gamut.exe --quit` sets `Local\GamutQuit` so the running one exits for real (install.ps1 uses it).
+- `gamut.exe --quit` sets `Local\GamutQuit` so the running one exits for real (install.ps1 uses it), never asking.
+- Exit in the tray menu, or closing the window with `quit_on_close`, asks first while Gamut is timing a game
+  (`quit_window`); the time so far is kept either way (`docs/statistics.md`).
 - egui's `viewport().visible()` only tracks minimized/occluded, so `GamutApp::hidden` tracks the tray state.

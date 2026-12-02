@@ -5,6 +5,7 @@
   (Scan folders, Versions, Health and Refresh are under Tools). `fit` folds it step by step from measured widths: shorter search, no count,
   app buttons in Menu, size and Grid/List in View, and last the controls in a row of their own. Search always stays visible.
 - Status is `Game::status()` everywhere it's shown or filtered: a game with playtime or a last-played date and no status, or still Not Played, counts as Played. Saved statuses don't change. Launches don't count, as starting an install adds one.
+- Search (`util::Query`, also in Versions and the Achievements tab) ignores case, accents, ™/® and punctuation; every word must be in the name, in any order, or the whole query with spaces removed ("spiderman" finds "Spider-Man").
 - Changing the search, a filter, the sort or the collection jumps to the top and clears the cursor (`Shown` in `ui.rs`); game updates don't.
 - Filters panel (`filters`, `panel`): quick filters, store, platform, tag, status, Clear filters, Save as collection. The button is lit
   and shows how many are on (tooltip lists them); its X clears those only, not the search or the open collection.

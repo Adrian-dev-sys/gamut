@@ -355,7 +355,7 @@ impl Compare {
                     if c.busy {
                         ui.add(egui::Spinner::new().size(12.0));
                     } else if let Some(e) = &c.error {
-                        ui.label(RichText::new(e).color(theme::DANGER()).size(12.0));
+                        ui.label(RichText::new(e).color(theme::DANGER_TEXT()).size(12.0));
                     } else if c.hits.is_empty() {
                         ui.label(RichText::new("Nothing found").color(TEXT_DIM()).size(12.0));
                     } else if c.details.is_some() && ui.button("Use all from here").clicked() {

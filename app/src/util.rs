@@ -129,3 +129,90 @@ mod tests {
         assert_eq!(super::release("Coming soon"), "Coming soon");
     }
 }
+
+/// Lower case without accents, ™/® or punctuation, words split by single spaces: "Pokémon™: Let's Go" → "pokemon let s go".
+pub fn fold_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars().flat_map(char::to_lowercase) {
+        let c = match c {
+            'à'..='å' | 'ā' | 'ă' | 'ą' => 'a',
+            'ç' | 'ć' | 'č' => 'c',
+            'è'..='ë' | 'ē' | 'ė' | 'ę' | 'ě' => 'e',
+            'ì'..='ï' | 'ī' | 'į' | 'ı' => 'i',
+            'ñ' | 'ń' | 'ň' => 'n',
+            'ò'..='ö' | 'ø' | 'ō' | 'ő' => 'o',
+            'ù'..='ü' | 'ū' | 'ů' | 'ű' => 'u',
+            'ý' | 'ÿ' => 'y',
+            'ś' | 'š' | 'ș' | 'ş' => 's',
+            'ț' | 'ţ' | 'ť' => 't',
+            'ź' | 'ż' | 'ž' => 'z',
+            'ł' => 'l',
+            'ß' => {
+                out.push_str("ss");
+                continue;
+            }
+            'æ' => {
+                out.push_str("ae");
+                continue;
+            }
+            c if c.is_alphanumeric() => c,
+            _ => ' ',
+        };
+        if c != ' ' || (!out.ends_with(' ') && !out.is_empty()) {
+            out.push(c);
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+/// A search: every word somewhere in the name, in any order ("batman lego"), or the whole query
+/// with spaces ignored ("spiderman" finds "Spider-Man").
+pub struct Query {
+    words: Vec<String>,
+    joined: String,
+}
+
+impl Query {
+    pub fn new(q: &str) -> Self {
+        let f = fold_text(q);
+        Query { joined: f.replace(' ', ""), words: f.split(' ').filter(|w| !w.is_empty()).map(str::to_string).collect() }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.words.is_empty()
+    }
+
+    pub fn matches(&self, name: &str) -> bool {
+        if self.is_empty() {
+            return true;
+        }
+        let n = fold_text(name);
+        self.words.iter().all(|w| n.contains(w.as_str())) || n.replace(' ', "").contains(&self.joined)
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+
+    #[test]
+    fn search_ignores_symbols_accents_and_order() {
+        assert_eq!(fold_text("  Pokémon™: Let's Go!  "), "pokemon let s go");
+        let hit = |q: &str, n: &str| Query::new(q).matches(n);
+        assert!(hit("lego batman", "LEGO® Batman™: The Videogame"));
+        assert!(hit("batman lego", "LEGO® Batman™: The Videogame"));
+        assert!(hit("pokemon", "Pokémon Violet"));
+        assert!(hit("POKÉMON", "Pokemon Violet"));
+        assert!(hit("spiderman", "Marvel's Spider-Man 2"));
+        assert!(hit("spider-man", "Marvel's Spiderman 2"));
+        assert!(hit("marvels", "Marvel's Spider-Man 2"));
+        assert!(hit("", "Anything"));
+        assert!(hit("™", "Anything"));
+        assert!(!hit("lego superman", "LEGO® Batman™"));
+        assert!(!hit("zelda", "Pokémon Violet"));
+        assert!(hit("strasse", "Straße Racer"));
+    }
+}

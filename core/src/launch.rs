@@ -127,7 +127,7 @@ const STUB: Duration = Duration::from_secs(150);
 
 /// Waits for the started program, then for a game it may have handed over to. Returns (minutes, start_unix).
 fn watch(mut child: Child, name: &str, dirs: &[PathBuf], s: &Session) -> Option<(i64, i64)> {
-    let (t0, start_unix) = (Instant::now(), crate::now());
+    let (t0, start_unix) = (crate::playing::Awake::now(), crate::now());
     let status = child.wait();
     let mut played = t0.elapsed();
     // Cleared while `child` still holds its handle, so Windows can't have reused the id yet.
@@ -142,7 +142,7 @@ fn watch(mut child: Child, name: &str, dirs: &[PathBuf], s: &Session) -> Option<
             log::info!("{name}: the program it started exited too");
         }
     }
-    Some(((played.as_secs() as i64 + 30) / 60, start_unix))
+    Some((crate::playing::minutes(played), start_unix))
 }
 
 /// How long to wait for another program after the started one exits. Launchers can be slow to start their game.

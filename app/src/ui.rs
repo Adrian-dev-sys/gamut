@@ -147,14 +147,14 @@ fn matches(g: &Game, filter: Filter, store: &str, platform: &str, tag: &str, com
 
 /// The library's tiles in order (indexes into `gs`): filtered, then one per group of versions, then sorted.
 fn tiles_for(gs: &[Game], folds: &gamut_core::versions::Folds, s: &Shown, coll: Option<&Collection>) -> Vec<usize> {
-    let q = s.search.to_lowercase();
+    let q = util::Query::new(&s.search);
     let [store, platform, tag, completion] = &s.picked;
     let found = (0..gs.len())
         .filter(|&i| {
             let g = &gs[i];
             matches(g, s.filter, store, platform, tag, completion)
                 && coll.is_none_or(|c| collections::contains(c, g))
-                && (q.is_empty() || g.name.to_lowercase().contains(&q))
+                && q.matches(&g.name)
         })
         .collect();
     let mut v = folds.fold(gs, found, unplayed(completion) || coll.is_some_and(collections::unplayed_only));
@@ -382,6 +382,8 @@ pub struct GamutApp {
     confirm_play: Option<(i64, i64)>,
     /// Vulkan game about to get both Special K and ReShade: asks which to use (once per game).
     confirm_hooks: Option<i64>,
+    /// Quit asked while a game is being timed.
+    confirm_quit: bool,
     /// Games whose discs are being looked for, and whether the choice brings the window to the front.
     disc_wait: HashMap<i64, bool>,
     /// The game about to start, and its discs to choose from.
@@ -483,6 +485,7 @@ impl GamutApp {
         let saved_coll = loaded.collection;
         let cfg = Arc::new(RwLock::new(loaded));
         let (lib, repair_notice) = Library::open_checked(&paths.db)?;
+        crate::workers::recover_playtime(&paths, &lib);
         let games = lib.all()?;
         let (platforms, tags) = facets(&games);
         let mixed = mixed_platforms(&games);
@@ -564,6 +567,7 @@ impl GamutApp {
             health: None,
             confirm_play: None,
             confirm_hooks: None,
+            confirm_quit: false,
             disc_wait: HashMap::new(),
             disc_pick: None,
             disc_front: false,
@@ -583,7 +587,7 @@ impl GamutApp {
             sign_in: Default::default(),
             picker: None,
             ctx_handle: cc.egui_ctx.clone(),
-            toasts: Toasts::with(repair_notice.or(theme_err)),
+            toasts: Toasts::with_all([gamut_core::config::take_load_warning(), repair_notice, theme_err]),
             playnite: None,
             playnite_sure: false,
             focus_search: false,
@@ -933,8 +937,8 @@ impl GamutApp {
                 Action::Bulk(op) => {
                     let ids: Vec<i64> = self.view.iter().map(|&i| self.games[i].id).filter(|id| self.multi.contains(id)).collect();
                     match op {
-                        Bulk::Fav(on) => ids.iter().try_for_each(|&id| self.lib.set_favorite(id, on))?,
-                        Bulk::Hide(on) => ids.iter().try_for_each(|&id| self.lib.set_hidden(id, on))?,
+                        Bulk::Fav(on) => self.lib.atomic(|| ids.iter().try_for_each(|&id| self.lib.set_favorite(id, on)))?,
+                        Bulk::Hide(on) => self.lib.atomic(|| ids.iter().try_for_each(|&id| self.lib.set_hidden(id, on)))?,
                         Bulk::Refresh => {
                             self.confirm_refresh = Some(ids);
                             return Ok(());
@@ -1190,6 +1194,7 @@ impl GamutApp {
             || self.filter_pop.is_some()
             || self.confirm_play.is_some()
             || self.confirm_hooks.is_some()
+            || self.confirm_quit
             || self.disc_pick.is_some()
             || self.game_menu.is_some()
             || self.scans.is_some()
@@ -1562,6 +1567,7 @@ impl GamutApp {
 
     fn details(&mut self, ui: &mut Ui, id: i64, actions: &mut Vec<Action>) {
         let Some(g) = self.game(id).cloned() else { return };
+        crate::page_images::touch(ui.ctx(), "game", id);
         let colls = self.collections.clone();
         let running = self.running();
         let is_running = running.contains(&id);
@@ -2229,6 +2235,41 @@ impl GamutApp {
         // Some items only close the menu.
         if !open || actions.len() > before || resp.response.should_close() {
             self.game_menu = None;
+        }
+    }
+
+    /// Names of the games Gamut is timing now.
+    fn timed_games(&self) -> Vec<String> {
+        let ids: Vec<i64> = self.workers.running.lock().unwrap().iter().copied().collect();
+        ids.into_iter().filter_map(|id| self.game(id).map(|g| g.name.clone())).collect()
+    }
+
+    fn quit(&mut self, ctx: &egui::Context) {
+        log::info!("exiting from the tray");
+        self.quitting = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        ctx.request_repaint();
+    }
+
+    /// Quitting stops timing the running games; their time so far is kept.
+    fn quit_window(&mut self, ctx: &egui::Context) {
+        if !self.confirm_quit {
+            return;
+        }
+        let names = self.timed_games();
+        if names.is_empty() {
+            self.confirm_quit = false;
+            return;
+        }
+        let text = format!("Gamut is timing \"{}\".", names.join("\", \""));
+        let note = "If you exit, it stops timing now. The time so far is kept and added when Gamut starts again.";
+        let buttons = [("Cancel", Look::Plain, ""), ("Exit", Look::Main, "")];
+        let a = dialog::ask(ctx, "confirm_quit", "A game is running", self.selected.is_some(), &text, note, |_| {}, &buttons);
+        if a.clicked == Some(1) {
+            self.quit(ctx);
+        }
+        if a.clicked.is_some() || a.closed {
+            self.confirm_quit = false;
         }
     }
 
@@ -3083,6 +3124,7 @@ impl eframe::App for GamutApp {
         dialog::esc_once(&ctx);
         self.handle_events();
         self.dlc_view.free(&ctx);
+        crate::page_images::free_closed(&ctx);
         match self.theme_watch.poll(&ctx) {
             Some(Ok(())) => self.toasts.info("Theme applied."),
             Some(Err(e)) => self.toasts.error(e),
@@ -3206,6 +3248,7 @@ impl eframe::App for GamutApp {
                 let clicked = match (self.ach_tab.as_mut(), self.stats_tab.as_mut()) {
                     (Some(ov), _) => {
                         let busy = !self.workers.ach_busy.lock().unwrap().is_empty();
+                        crate::page_images::touch(ui.ctx(), "achievements", 0);
                         let open = crate::ach_tab::show(ui, ov, &mut self.small_thumbs, busy);
                         if open.is_some() {
                             // The game's own achievements.
@@ -3360,6 +3403,7 @@ impl eframe::App for GamutApp {
         }
         self.play_window(&ctx, &mut actions);
         self.hooks_window(&ctx, &mut actions);
+        self.quit_window(&ctx);
         if let Some((g, discs)) = &self.disc_pick {
             let a = disc_popup(&ctx, self.selected.is_some(), &g.name, discs);
             if let Some(i) = a.clicked {
@@ -3435,15 +3479,18 @@ impl eframe::App for GamutApp {
                         *front = true;
                     }
                 }
-                Cmd::Quit => {
-                    log::info!("exiting from the tray");
-                    self.quitting = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    ctx.request_repaint();
+                Cmd::QuitAsk if !self.timed_games().is_empty() => {
+                    self.confirm_quit = true;
+                    self.show_window(ctx);
                 }
+                Cmd::Quit | Cmd::QuitAsk => self.quit(ctx),
             }
         }
         let to_tray = self.tray.is_some() && !self.quitting && !self.cfg.read().unwrap().quit_on_close;
+        if !to_tray && !self.quitting && ctx.input(|i| i.viewport().close_requested()) && !self.timed_games().is_empty() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.confirm_quit = true;
+        }
         if to_tray && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
@@ -3491,12 +3538,14 @@ fn description(ui: &mut Ui, d: &str) {
                 if !crate::video::gif_failed(url) {
                     let size = crate::video::gif_dims(url).map_or(placeholder, |s| s * (w / s.x).min(1.0));
                     ui.add_space(if first { 4.0 } else { 16.0 });
+                    crate::page_images::keep(ui.ctx(), "game", url);
                     crate::video::show_gif(ui, url, size);
                     ui.add_space(6.0);
                     (first, blank, prev_bullet) = (false, false, false);
                 }
                 continue;
             }
+            crate::page_images::keep(ui.ctx(), "game", url);
             let img = egui::Image::new(url.to_string()).corner_radius(6);
             // Exact size from the image itself: in a scroll area egui would otherwise fit it to the
             // visible space left, which is zero below the fold. Broken/unsupported images are skipped.

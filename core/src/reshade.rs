@@ -71,6 +71,7 @@ fn get(url: &str) -> Result<Vec<u8>> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(600)))
         .user_agent("gamut/0.1")
+        .https_only(true)
         .build()
         .into();
     Ok(agent.get(url).call()?.body_mut().with_config().limit(256 * 1024 * 1024).read_to_vec()?)
@@ -110,14 +111,32 @@ pub fn download(cache: &Path, force: bool) -> Result<String> {
         f.read_to_end(&mut buf)?;
         std::fs::write(staging.join(dll), buf)?;
     }
+    let signer = check_signer(cache, &staging).inspect_err(|_| _ = std::fs::remove_dir_all(&staging))?;
     for url in PACKAGES {
         let bytes = get(url).with_context(|| format!("downloading {url}"))?;
         extract_package(&bytes, &staging.join("reshade-shaders"))?;
     }
     std::fs::write(staging.join("version.txt"), &ver)?;
     replace(cache, &staging)?;
+    let _ = std::fs::write(cache.with_extension("signer"), &signer.thumbprint);
     log::info!("ReShade {ver} downloaded with Standard effects + SweetFX");
     Ok(ver)
+}
+
+/// The DLLs must be intact and signed like before: the certificate seen first (`reshade.signer`, else
+/// the DLLs already there) is the one expected.
+fn check_signer(cache: &Path, staging: &Path) -> Result<crate::signer::Signer> {
+    let pinned = std::fs::read_to_string(cache.with_extension("signer"))
+        .ok()
+        .or_else(|| crate::signer::of(&cache.join("ReShade64.dll")).ok().map(|s| s.thumbprint));
+    let mut last = None;
+    for dll in ["ReShade64.dll", "ReShade32.dll"] {
+        let s = crate::signer::of(&staging.join(dll)).context("checking ReShade's signature")?;
+        crate::signer::same(pinned.as_deref(), &s, "ReShade's download")?;
+        anyhow::ensure!(last.as_ref().is_none_or(|l: &crate::signer::Signer| l.thumbprint == s.thumbprint), "ReShade's DLLs are signed by different certificates");
+        last = Some(s);
+    }
+    Ok(last.expect("two DLLs"))
 }
 
 /// Puts the new download in place of the old one, with the Vulkan layer's files if there were any.
@@ -283,6 +302,19 @@ pub fn uninstall(g: &Game) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unsigned_downloads_are_refused() {
+        let dir = std::env::temp_dir().join(format!("gamut-rs-sign-{}", std::process::id()));
+        let (cache, staging) = (dir.join("reshade"), dir.join("reshade.new"));
+        std::fs::create_dir_all(&staging).unwrap();
+        for dll in ["ReShade64.dll", "ReShade32.dll"] {
+            std::fs::write(staging.join(dll), b"MZ fake").unwrap();
+        }
+        let e = check_signer(&cache, &staging).unwrap_err();
+        assert!(format!("{e:#}").contains("signature"), "{e:#}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn temp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("gamut-rs-{name}-{}", std::process::id()));

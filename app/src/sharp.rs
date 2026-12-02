@@ -187,7 +187,7 @@ impl Sharp {
 impl Drop for Sharp {
     fn drop(&mut self) {
         if let Some(q) = &self.queue {
-            q.0.lock().unwrap().stop = true;
+            q.0.lock().unwrap_or_else(|e| e.into_inner()).stop = true;
             q.1.notify_all();
         }
     }

@@ -129,9 +129,17 @@ struct Clip {
 
 static PLAYING: AtomicUsize = AtomicUsize::new(0);
 
+static CLIPS: OnceLock<Mutex<HashMap<String, Arc<Clip>>>> = OnceLock::new();
+
 fn clip_for(key: &str) -> Arc<Clip> {
-    static CLIPS: OnceLock<Mutex<HashMap<String, Arc<Clip>>>> = OnceLock::new();
     CLIPS.get_or_init(Default::default).lock().unwrap().entry(key.to_string()).or_default().clone()
+}
+
+/// Drops a clip and its last frame; a decoder still running stops once it's idle.
+pub fn forget(key: &str) {
+    if let Some(m) = CLIPS.get() {
+        m.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
+    }
 }
 
 /// A GIF's pixel size once its header has been read; None while unknown.

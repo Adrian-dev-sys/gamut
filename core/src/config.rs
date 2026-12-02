@@ -1,5 +1,26 @@
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// Set when `load` found an unreadable config.toml; the app shows it once.
+static LOAD_WARNING: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn take_load_warning() -> Option<String> {
+    LOAD_WARNING.lock().ok()?.take()
+}
+
+/// The last config.toml that loaded or saved fine.
+fn good_copy(path: &Path) -> PathBuf {
+    path.with_extension("toml.good")
+}
+
+fn parse(path: &Path) -> Result<Option<Config>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(s) => toml::from_str(&s).map(Some).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -99,11 +120,36 @@ impl Config {
         std::mem::replace(v, on) != on
     }
 
+    /// A missing file gives defaults (or the good copy). An unreadable one is moved aside, never
+    /// overwritten, and the good copy takes its place.
     pub fn load(path: &Path) -> Config {
-        let mut c: Config = std::fs::read_to_string(path)
-            .ok()
-            .and_then(|s| toml::from_str(&s).ok())
-            .unwrap_or_default();
+        let good = good_copy(path);
+        let mut c = match parse(path) {
+            Ok(Some(c)) => {
+                let _ = std::fs::copy(path, &good);
+                c
+            }
+            Ok(None) => parse(&good).ok().flatten().unwrap_or_default(),
+            Err(e) => {
+                let bad = path.with_extension(format!("toml.bad-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)));
+                let moved = std::fs::rename(path, &bad).is_ok();
+                log::error!("config.toml can't be read ({e}); moved aside: {moved}");
+                let back = parse(&good).ok().flatten();
+                let name = bad.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let msg = match (&back, moved) {
+                    (Some(_), true) => format!("Settings file was damaged: restored the last good copy. The damaged one is kept as {name}."),
+                    (None, true) => format!("Settings file was damaged and no good copy exists: using defaults. The damaged one is kept as {name}."),
+                    _ => "Settings file can't be read: using defaults for now; it won't be overwritten.".to_string(),
+                };
+                if let Ok(mut w) = LOAD_WARNING.lock() {
+                    *w = Some(msg);
+                }
+                if let (Some(b), true) = (&back, moved) {
+                    let _ = b.save(path);
+                }
+                back.unwrap_or_default()
+            }
+        };
         if c.card_width <= 0.0 {
             c.card_width = 170.0;
         }
@@ -112,9 +158,18 @@ impl Config {
 
     /// Writes via a temp file + rename so a crash never leaves a half-written config.
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
+        use std::io::Write;
+        // A file still there that can't be read is the user's data: never write over it.
+        if path.exists() && parse(path).is_err() {
+            anyhow::bail!("config.toml can't be read; not overwriting it");
+        }
         let tmp = path.with_extension("toml.tmp");
-        std::fs::write(&tmp, toml::to_string_pretty(self)?)?;
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(toml::to_string_pretty(self)?.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
         std::fs::rename(&tmp, path)?;
+        let _ = std::fs::copy(path, good_copy(path));
         Ok(())
     }
 
@@ -184,6 +239,31 @@ mod tests {
         Config::default().save_ui_prefs(&path).unwrap();
         let back = Config::load(&path);
         assert_eq!((back.roms, back.scanners), (c.roms, c.scanners));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn damaged_file_is_kept_and_good_copy_restored() {
+        let dir = std::env::temp_dir().join(format!("gamut-cfg-bad-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        Config { steam_id: "123".into(), ..Default::default() }.save(&path).unwrap();
+        std::fs::write(&path, "steam_id = [broken").unwrap();
+        // A save from a defaulted copy must not overwrite the damaged file.
+        assert!(Config::default().save(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "steam_id = [broken");
+        let c = Config::load(&path);
+        assert_eq!(c.steam_id, "123");
+        assert_eq!(Config::load(&path).steam_id, "123");
+        let bad: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".bad-")).collect();
+        assert_eq!(bad.len(), 1);
+        assert_eq!(std::fs::read_to_string(bad[0].path()).unwrap(), "steam_id = [broken");
+        assert!(take_load_warning().is_some_and(|w| w.contains("restored")));
+        // Missing file: the good copy is used.
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(Config::load(&path).steam_id, "123");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

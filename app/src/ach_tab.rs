@@ -299,7 +299,7 @@ impl Overview {
         if view.sort == Sort::Points && self.points == 0 {
             (view.sort, view.reverse) = (Sort::Completion, false);
         }
-        let q = view.search.trim().to_lowercase();
+        let q = crate::util::Query::new(&view.search);
         let keep = |e: &Entry| {
             let status = match view.status {
                 Status::Started => e.p.unlocked > 0,
@@ -308,7 +308,7 @@ impl Overview {
                 Status::NotStarted => e.p.unlocked == 0,
                 Status::All => true,
             };
-            status && (view.store.is_empty() || e.store == view.store) && (q.is_empty() || e.name.to_lowercase().contains(&q))
+            status && (view.store.is_empty() || e.store == view.store) && q.matches(&e.name)
         };
         self.shown = (0..self.games.len()).filter(|&i| keep(&self.games[i])).collect();
         order(&self.games, &mut self.shown, view.sort, view.reverse);
@@ -617,6 +617,7 @@ fn unlock_row(ui: &mut Ui, a: &Achievement, game: &str, rare: bool) -> bool {
     let bg = raised(ui, rect, &resp);
     let icon = Rect::from_min_size(rect.min + vec2(8.0, (h - ICON) / 2.0), vec2(ICON, ICON));
     if a.icon.starts_with("http") {
+        crate::page_images::keep(ui.ctx(), "achievements", &a.icon);
         egui::Image::new(a.icon.as_str()).corner_radius(6).texture_options(ICON_TEX).paint_at(ui, icon);
     } else {
         ui.painter().rect_filled(icon, 6.0, theme::well());

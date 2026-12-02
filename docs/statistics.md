@@ -10,6 +10,10 @@ Hidden games don't count.
     process; if it exits within 2 min (launcher stub) while something still runs from the game folder, timing
     continues until that folder is quiet. Waiting for a game that never appears isn't counted. Shortcuts/URLs/ROM associations are timed by `wait_exit` watching the
     game folders (`procs::game_dirs`); without a known folder they aren't timed.
+  - Timed with `playing::Awake` (QueryUnbiasedInterruptTime), so time asleep or hibernated doesn't count.
+  - While a game runs, `Ticker` writes its minutes so far each minute to `<data>\playing\<id>-<start>.txt`; it's
+    deleted once the session is saved. Files left by a quit or crash are added as sessions at the next start
+    (`recover_playtime`). `add_playtime` runs in one transaction and skips games deleted meanwhile.
   - kind 1: Steam playtime growth seen by a scan (`sync_steam`). Baseline per game in `steam_seen(game_id, minutes,
     since)`: the last API total and when it was first seen. Growth is a session only if it fits in the time since
     then (+10 min), so first sightings and imports never count, while a session still running during one scan is

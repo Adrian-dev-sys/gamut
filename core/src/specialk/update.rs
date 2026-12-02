@@ -105,6 +105,7 @@ pub fn install(sk_dir: &Path, u: &Update) -> Result<()> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(600)))
         .user_agent("gamut/0.1")
+        .https_only(true)
         .build()
         .into();
     let bytes = agent

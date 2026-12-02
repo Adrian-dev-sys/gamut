@@ -15,7 +15,10 @@ pub enum Cmd {
     Show,
     BigScreen,
     Play(i64),
+    /// From `--quit` (installs): never asks.
     Quit,
+    /// From the menu: asks first while a game is timed.
+    QuitAsk,
 }
 
 pub struct Tray {
@@ -33,7 +36,7 @@ impl Tray {
             let cmd = match e.id.0.as_str() {
                 "show" => Cmd::Show,
                 "big" => Cmd::BigScreen,
-                "quit" => Cmd::Quit,
+                "quit" => Cmd::QuitAsk,
                 s => match s.strip_prefix("play:").and_then(|n| n.parse().ok()) {
                     Some(id) => Cmd::Play(id),
                     None => return,

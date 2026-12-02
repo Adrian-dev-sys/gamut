@@ -115,6 +115,7 @@ mod tests {
     fn egui_loads_steam_avif() {
         super::register();
         let ctx = egui::Context::default();
+        crate::web::install(&ctx);
         egui_extras::install_image_loaders(&ctx);
         let url = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/3265700/extras/a299aff2fbc72e320fc259435c5330ef.poster.avif?t=1776925935";
         for _ in 0..200 {

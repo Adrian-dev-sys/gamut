@@ -119,7 +119,7 @@ impl RomPage {
 
     pub fn error_bar(&self, ui: &mut Ui) {
         if let Some(e) = &self.error {
-            dialog::bar(ui, |ui| ui.colored_label(theme::DANGER(), e));
+            dialog::bar(ui, |ui| ui.colored_label(theme::DANGER_TEXT(), e));
         }
     }
 
@@ -236,7 +236,7 @@ fn change_row(ui: &mut Ui, w: &mut Row) {
         ui.checkbox(&mut w.on, RichText::new(name).color(TEXT()));
         ui.label(theme::note(&text));
         if removes {
-            ui.label(RichText::new("Removes an entry").color(theme::DANGER()));
+            ui.label(RichText::new("Removes an entry").color(theme::DANGER_TEXT()));
         }
     });
 }
@@ -286,7 +286,7 @@ fn review(ui: &mut Ui, r: &mut Review) -> Option<bool> {
             }
         });
         for p in &r.problems {
-            ui.colored_label(theme::DANGER(), p);
+            ui.colored_label(theme::DANGER_TEXT(), p);
         }
     });
     dialog::body(ui, "rom_review", true, true, |ui| {

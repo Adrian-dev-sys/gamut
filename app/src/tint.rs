@@ -148,7 +148,7 @@ pub fn contrast(a: Color32, b: Color32) -> f32 {
 }
 
 /// `color`, moved towards `to` only until it has that contrast with `bg`.
-fn until(color: Color32, to: Color32, bg: Color32, ratio: f32) -> Color32 {
+pub fn until(color: Color32, to: Color32, bg: Color32, ratio: f32) -> Color32 {
     (0..=20).map(|i| color.lerp_to_gamma(to, i as f32 / 20.0)).find(|c| contrast(*c, bg) >= ratio).unwrap_or(to)
 }
 

@@ -113,7 +113,7 @@ impl KeyChecks {
             }
             Check::Err(m) => {
                 dot(ui, DANGER());
-                ui.add(egui::Label::new(RichText::new(m).color(DANGER())).wrap());
+                ui.add(egui::Label::new(RichText::new(m).color(crate::theme::DANGER_TEXT())).wrap());
             }
         }
     }

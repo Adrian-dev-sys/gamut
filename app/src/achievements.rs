@@ -260,6 +260,7 @@ fn card(ui: &mut Ui, a: &Achievement, w: f32) {
                 if icon.starts_with("http") {
                     // Locked ones in greyscale, also the store's own (some are only dimmed or in color).
                     let uri = if open { icon.clone() } else { format!("{}{icon}", crate::gray::PREFIX) };
+                    crate::page_images::keep(ui.ctx(), "game", &uri);
                     let img = egui::Image::new(uri)
                         .corner_radius(6)
                         .texture_options(ICON_TEX)
@@ -355,7 +356,7 @@ impl RetroPick {
                 crate::editor::field_ui(ui, |ui| ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search").desired_width(w)));
                 match &self.list {
                     None => _ = ui.add(egui::Spinner::new()),
-                    Some(Err(e)) => _ = ui.label(RichText::new(e).color(theme::DANGER())),
+                    Some(Err(e)) => _ = ui.label(RichText::new(e).color(theme::DANGER_TEXT())),
                     Some(Ok(_)) => {}
                 }
             });
