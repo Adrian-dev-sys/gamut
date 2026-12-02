@@ -47,14 +47,20 @@ fn wait(child: &mut Child, until: Instant, what: &str) -> Result<bool> {
 pub fn before(g: &Game, all: &str, limit: Duration) -> Result<()> {
     let until = Instant::now() + limit;
     let what = [(set(Some(all)), "the script before every game".to_string()), (set(g.script_before.as_deref()), format!("the script before {}", g.name))];
+    // A failing one doesn't skip the other; the first error is reported.
+    let mut first = Ok(());
     for (s, what) in what {
         let Some(s) = s else { continue };
-        if !wait(&mut spawn(s, g)?, until, &what)? {
-            log::warn!("{what} still running after {limit:?}; starting the game");
-            return Ok(());
+        match spawn(s, g).and_then(|mut c| wait(&mut c, until, &what)) {
+            Ok(true) => {}
+            Ok(false) => {
+                log::warn!("{what} still running after {limit:?}; starting the game");
+                return first;
+            }
+            Err(e) => first = first.and(Err(e)),
         }
     }
-    Ok(())
+    first
 }
 
 /// Runs the "after" scripts when dropped (when the game has exited): the game's, then every game's.
@@ -118,7 +124,10 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
         }
         assert_eq!(std::fs::read_to_string(&log).unwrap().lines().collect::<Vec<_>>(), ["all before", "all before", "game before", "game after", "all after"]);
+        let mark = dir.join("mark.txt");
+        g.script_before = Some(format!("Set-Content -LiteralPath '{}' -Value 1", mark.display()));
         assert!(before(&g, "exit 2", Duration::from_secs(60)).unwrap_err().to_string().contains("every game"));
+        assert!(mark.exists(), "the game's own still ran");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

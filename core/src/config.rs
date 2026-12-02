@@ -146,6 +146,11 @@ pub struct WindowState {
 }
 
 impl Config {
+    /// The Tools menu's programs: rows with a program set (Settings may hold blank ones).
+    pub fn menu_tools(&self) -> impl Iterator<Item = &Tool> {
+        self.tools.iter().filter(|t| !t.path.trim().is_empty())
+    }
+
     /// Whether to import games a store only has by subscription.
     pub fn subscription_games(&self, store: crate::stores::Store) -> bool {
         if store == crate::stores::Store::Ea { self.ea_play } else { self.psn_plus }

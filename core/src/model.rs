@@ -197,6 +197,9 @@ impl Game {
     /// The manual to open: a web link, or a document file that exists (never a program).
     pub fn manual_target(&self) -> Option<&str> {
         let m = self.manual.as_deref()?.trim();
+        if m.chars().any(|c| c == '"' || c.is_control()) {
+            return None;
+        }
         if ["https://", "http://"].iter().any(|p| m.get(..p.len()).is_some_and(|u| u.eq_ignore_ascii_case(p))) {
             return Some(m);
         }
@@ -364,7 +367,8 @@ mod manual_tests {
         let p = pdf.display().to_string();
         assert_eq!(with(&p).manual_target(), Some(p.as_str()));
         assert_eq!(with(" HTTPS://example.com/manual.zip ").manual_target(), Some("HTTPS://example.com/manual.zip"));
-        for bad in [exe.display().to_string(), dir.join("gone.pdf").display().to_string(), "Manual.pdf".into(), "file:///C:/x.pdf".into(), "steam://run/1".into()] {
+        for bad in [exe.display().to_string(), dir.join("gone.pdf").display().to_string(), "Manual.pdf".into(), "file:///C:/x.pdf".into(), "steam://run/1".into(), "https://x/\" --flag".into(), "https://x/a
+b".into()] {
             assert_eq!(with(&bad).manual_target(), None, "{bad}");
         }
         std::fs::remove_dir_all(&dir).ok();

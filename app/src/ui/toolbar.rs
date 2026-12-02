@@ -643,7 +643,7 @@ impl GamutApp {
             shown,
             count: count_text(shown, all, narrowed),
         });
-        let tools: Vec<String> = self.cfg.read().unwrap().tools.iter().map(|t| t.label()).collect();
+        let tools: Vec<String> = self.cfg.read().unwrap().menu_tools().map(|t| t.label()).collect();
         let asks = bar(ui, Some(tab), controls, scanning, shown > 0, &tools);
         if (card_w, list) != cfg {
             let mut c = self.cfg.write().unwrap();
@@ -680,7 +680,7 @@ impl GamutApp {
     }
 
     fn start_tool(&mut self, i: usize) {
-        let t = self.cfg.read().unwrap().tools.get(i).cloned();
+        let t = self.cfg.read().unwrap().menu_tools().nth(i).cloned();
         if let Some(t) = t {
             self.workers.start_tool(t);
         }

@@ -116,9 +116,19 @@ fn write_jump_list(exe: &Path, items: &[(String, String, PathBuf)]) -> windows::
         let r = (|| {
             let list: ICustomDestinationList = CoCreateInstance(&DestinationList, None, CLSCTX_INPROC_SERVER)?;
             let mut slots = 0u32;
-            let _removed: IObjectArray = list.BeginList(&mut slots)?;
+            // Entries the user removed from the list can't be added back (AppendCategory would fail).
+            let removed: IObjectArray = list.BeginList(&mut slots)?;
+            let mut gone = Vec::new();
+            for i in 0..removed.GetCount()? {
+                let Ok(l) = removed.GetAt::<IShellLinkW>(i) else { continue };
+                let mut buf = [0u16; 512];
+                if l.GetArguments(&mut buf).is_ok() {
+                    gone.push(String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(buf.len())]));
+                }
+            }
             let coll: IObjectCollection = CoCreateInstance(&EnumerableObjectCollection, None, CLSCTX_INPROC_SERVER)?;
-            for (url, name, icon) in items {
+            let items: Vec<_> = items.iter().filter(|(url, ..)| !gone.contains(url)).collect();
+            for (url, name, icon) in &items {
                 let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
                 link.SetPath(&HSTRING::from(exe.as_os_str()))?;
                 link.SetArguments(&HSTRING::from(url.as_str()))?;

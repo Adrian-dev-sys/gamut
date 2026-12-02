@@ -37,5 +37,8 @@ mod tests {
         // A missing program isn't started.
         assert!(start(&Tool { path: r"C:\Nowhere\gamut-no-such-tool.exe".into(), ..Default::default() }).is_err());
         assert!(start(&Tool::default()).is_err());
+        // Rows left blank in Settings aren't in the menu.
+        let c = gamut_core::Config { tools: vec![Tool::default(), Tool { path: r"C:\Tools\Pad.exe".into(), ..Default::default() }], ..Default::default() };
+        assert_eq!(c.menu_tools().map(|t| t.label()).collect::<Vec<_>>(), ["Pad"]);
     }
 }

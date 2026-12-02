@@ -1023,6 +1023,7 @@ impl GamutApp {
                 Action::OpenManual(id) => {
                     let Some(g) = self.game(id) else { return Ok(()) };
                     match g.manual_target() {
+                        Some(m) if m.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("http")) => self.ctx_handle.open_url(egui::OpenUrl::new_tab(m)),
                         Some(m) => open::that_detached(m)?,
                         None => self.toasts.error(format!("The manual isn't a web link or a document that's there: {}", g.manual.as_deref().unwrap_or(""))),
                     }
