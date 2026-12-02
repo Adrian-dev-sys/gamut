@@ -1400,7 +1400,15 @@ impl GamutApp {
     fn next_drop(&mut self) {
         if self.editor.is_none() && !self.drop_queue.is_empty() {
             let (name, exe) = self.drop_queue.remove(0);
-            self.editor = Some(Editor::from_game(&Game::new_custom(name, Some(exe))));
+            let mut g = Game::new_custom(name, Some(exe.clone()));
+            // A shortcut's own program, so the game's folder isn't where the shortcut sits (the Desktop).
+            if exe.to_ascii_lowercase().ends_with(".lnk") {
+                let program = |t: &str| [".exe", ".bat", ".cmd"].iter().any(|x| t.to_ascii_lowercase().ends_with(x));
+                if let Some((target, args, dir)) = crate::link::shortcut_target(std::path::Path::new(&exe)).filter(|t| program(&t.0)) {
+                    (g.exe, g.args, g.work_dir) = (Some(target), util::opt(&args), util::opt(&dir));
+                }
+            }
+            self.editor = Some(Editor::from_game(&g));
             self.ed_lists = editor_facets(&self.games);
         }
     }

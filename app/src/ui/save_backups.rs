@@ -82,9 +82,9 @@ impl GamutApp {
                     self.toasts.error(format!("Close {} first.", d.name));
                 } else {
                     let (tx, rx) = unbounded();
-                    let (paths, id, dir, zip, s, ctx2) = (self.paths.clone(), d.id, d.dir.clone(), e.path.clone(), self.cfg.read().unwrap().saves.clone(), ctx.clone());
+                    let (paths, id, dir, zip, ctx2) = (self.paths.clone(), d.id, d.dir.clone(), e.path.clone(), ctx.clone());
                     std::thread::spawn(move || {
-                        let _ = tx.send(saves::restore(&paths, id, &dir, &zip, &s));
+                        let _ = tx.send(saves::restore(&paths, id, &dir, &zip));
                         ctx2.request_repaint();
                     });
                     d.busy = Some(rx);

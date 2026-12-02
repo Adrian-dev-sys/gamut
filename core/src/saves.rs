@@ -29,7 +29,7 @@ pub fn dir(paths: &Paths, id: i64) -> PathBuf {
 
 /// Folders too broad to be one game's saves: a drive, the profile and its well-known folders.
 pub fn too_broad(p: &Path) -> bool {
-    let norm = |p: &Path| p.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase();
+    let norm = |p: &Path| p.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase();
     let p = norm(p);
     if p.len() < 4 || !Path::new(&p).is_absolute() {
         return true;
@@ -100,19 +100,41 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
+/// The folder's file list (names, sizes, times), stored as the zip's comment: equal means nothing changed,
+/// deleted files and files with old times included. FNV-1a, so it's the same across Rust versions.
+fn fingerprint(all: &[(PathBuf, u64, u64)]) -> String {
+    let mut v: Vec<String> = all.iter().map(|(p, n, t)| format!("{}|{n}|{t}", p.to_string_lossy().to_lowercase())).collect();
+    v.sort();
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in v.join("\n").bytes() {
+        h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3);
+    }
+    format!("gamut-saves {h:016x}")
+}
+
+fn comment(zip: &Path) -> Option<String> {
+    let z = zip::ZipArchive::new(fs::File::open(zip).ok()?).ok()?;
+    Some(String::from_utf8_lossy(z.comment()).into_owned())
+}
+
 /// Zips `save_dir` as a new backup of game `id`. None when nothing changed since the newest backup.
 pub fn backup(paths: &Paths, id: i64, save_dir: &Path, label: &str, s: &Settings) -> Result<Option<PathBuf>> {
+    make(paths, id, save_dir, label, s.max_mb, Some(s.keep), false)
+}
+
+/// `keep` None: nothing is pruned. `force`: made even when unchanged.
+fn make(paths: &Paths, id: i64, save_dir: &Path, label: &str, max_mb: u64, keep: Option<usize>, force: bool) -> Result<Option<PathBuf>> {
     if too_broad(save_dir) {
         bail!("{} is too broad to back up as one game's saves", save_dir.display());
     }
     let all = files(save_dir)?;
     let total: u64 = all.iter().map(|f| f.1).sum();
-    if total > s.max_mb << 20 {
-        bail!("the save folder is {} MB, over the {} MB limit", total >> 20, s.max_mb);
+    if total > max_mb.saturating_mul(1 << 20) {
+        bail!("the save folder is {} MB, over the {max_mb} MB limit", total >> 20);
     }
-    let newest = all.iter().map(|f| f.2).max().unwrap_or(0);
+    let print = fingerprint(&all);
     let old = list(paths, id);
-    if old.first().is_some_and(|b| b.at >= newest) {
+    if !force && old.first().and_then(|b| comment(&b.path)).is_some_and(|c| c == print) {
         return Ok(None);
     }
     let d = dir(paths, id);
@@ -132,24 +154,27 @@ pub fn backup(paths: &Paths, id: i64, save_dir: &Path, label: &str, s: &Settings
             z.start_file(name, opt)?;
             z.write_all(&fs::read(save_dir.join(rel))?)?;
         }
+        z.set_comment(print);
         z.finish()?;
     }
     fs::rename(&tmp, &out)?;
-    for b in list(paths, id).iter().skip(s.keep.max(1)) {
-        let _ = fs::remove_file(&b.path);
+    if let Some(k) = keep {
+        for b in list(paths, id).iter().skip(k.max(1)) {
+            let _ = fs::remove_file(&b.path);
+        }
     }
     Ok(Some(out))
 }
 
 /// Puts a backup back: the current saves are backed up first, the zip goes to a folder next to the saves,
 /// and the two are swapped by renaming (put back as they were on any error). Never while the game runs.
-pub fn restore(paths: &Paths, id: i64, save_dir: &Path, zip_path: &Path, s: &Settings) -> Result<()> {
+pub fn restore(paths: &Paths, id: i64, save_dir: &Path, zip_path: &Path) -> Result<()> {
     if too_broad(save_dir) {
         bail!("{} is too broad to restore into", save_dir.display());
     }
     if save_dir.is_dir() {
-        // No size limit here: this copy is the way back.
-        backup(paths, id, save_dir, "before-restore", &Settings { max_mb: u64::MAX >> 21, keep: s.keep + 1, ..s.clone() })?;
+        // Always made, with no size limit and no pruning (that could take the zip being restored): the way back.
+        make(paths, id, save_dir, "before-restore", u64::MAX, None, true)?;
     }
     let name = save_dir.file_name().context("no folder name")?.to_string_lossy().to_string();
     let parent = save_dir.parent().context("no parent folder")?;
@@ -181,7 +206,10 @@ pub fn restore(paths: &Paths, id: i64, save_dir: &Path, zip_path: &Path, s: &Set
     let _ = fs::remove_dir_all(&old);
     let had = save_dir.exists();
     if had {
-        fs::rename(save_dir, &old).context("the save folder is in use")?;
+        if let Err(e) = fs::rename(save_dir, &old) {
+            let _ = fs::remove_dir_all(&new);
+            return Err(anyhow::Error::from(e).context("the save folder is in use"));
+        }
     }
     if let Err(e) = fs::rename(&new, save_dir) {
         if had {
@@ -230,7 +258,7 @@ mod tests {
         // Changed since the last backup: restoring keeps a copy first.
         std::thread::sleep(std::time::Duration::from_millis(20));
         fs::write(saves.join("unsaved.dat"), "u").unwrap();
-        restore(&paths, 7, &saves, &l[1].path, &s).unwrap();
+        restore(&paths, 7, &saves, &l[1].path).unwrap();
         assert_eq!(fs::read_to_string(saves.join("slot1").join("save.dat")).unwrap(), "level 1");
         assert!(!saves.join("new.dat").exists(), "the folder is as it was");
         assert!(!root.join("Game Saves.gamut-old").exists() && !root.join("Game Saves.gamut-restore").exists());
@@ -238,11 +266,25 @@ mod tests {
         let l = list(&paths, 7);
         assert_eq!(l.len(), 3);
         assert_eq!(l[0].label, "before-restore");
+        // Even unchanged since the last backup, a restore keeps a copy first, and prunes nothing (the zip
+        // being restored could go).
+        assert!(backup(&paths, 7, &saves, "after", &s).unwrap().is_some(), "the restored files are new");
+        let l = list(&paths, 7);
+        assert_eq!(l.iter().map(|e| e.label.as_str()).collect::<Vec<_>>(), ["after", "before-restore", "after"]);
+        restore(&paths, 7, &saves, &l[2].path).unwrap();
+        let l = list(&paths, 7);
+        assert_eq!(l.iter().map(|e| e.label.as_str()).collect::<Vec<_>>(), ["before-restore", "after", "before-restore", "after"]);
+        // A deleted file is a change, though no file is newer.
+        assert!(backup(&paths, 7, &saves, "after", &s).unwrap().is_some(), "the restored files are new");
+        assert!(backup(&paths, 7, &saves, "after", &s).unwrap().is_none());
+        fs::remove_file(saves.join("options.ini")).unwrap();
+        assert!(backup(&paths, 7, &saves, "after", &s).unwrap().is_some());
+        assert_eq!(list(&paths, 7).len(), 3, "a normal backup prunes to `keep`");
         // A broken zip changes nothing.
         let bad = root.join("bad.zip");
         fs::write(&bad, "not a zip").unwrap();
-        assert!(restore(&paths, 7, &saves, &bad, &s).is_err());
-        assert_eq!(fs::read_to_string(saves.join("slot1").join("save.dat")).unwrap(), "level 1");
+        assert!(restore(&paths, 7, &saves, &bad).is_err());
+        assert_eq!(fs::read_to_string(saves.join("slot1").join("save.dat")).unwrap(), "level 2", "as the last restore left it");
         // Over the limit: refused.
         fs::write(saves.join("big.bin"), vec![1u8; 2 << 20]).unwrap();
         assert!(backup(&paths, 7, &saves, "after", &s).unwrap_err().to_string().contains("limit"));
@@ -259,6 +301,7 @@ mod tests {
             assert!(too_broad(&h));
             assert!(too_broad(&h.join("Documents")));
             assert!(too_broad(&h.join("Saved Games\\")));
+            assert!(too_broad(Path::new(&h.join("Documents").to_string_lossy().replace('\\', "/"))), "either slash");
             assert!(!too_broad(&h.join("Saved Games").join("A Game")));
         }
     }

@@ -907,7 +907,7 @@ impl Workers {
             (c.specialk.clone(), c.reshade.clone(), c.script_before_all.clone(), c.script_after_all.clone(), c.saves.clone())
         };
         // Save folder backups around the game (not for Install clicks).
-        let save_dir = g.save_dir.as_deref().map(std::path::PathBuf::from).filter(|d| saves.enabled && g.installed && d.is_dir());
+        let save_dir = g.save_dir.as_deref().map(std::path::PathBuf::from).filter(|_| saves.enabled && g.installed);
         // Install clicks don't run scripts.
         let (before_all, after_all) = if g.installed { (before_all, after_all) } else { Default::default() };
         // Its store's launcher, when starting the game may open it and it isn't open yet.
@@ -951,6 +951,8 @@ impl Workers {
                     .flatten(),
                 None => None,
             };
+            // Checked here, not on the UI thread: the folder may be on a sleeping drive.
+            let save_dir = save_dir.filter(|d| d.is_dir());
             if let Some(d) = &save_dir {
                 save_backup(&t.paths, &g, d, "before", &saves, &t.tx);
             }
@@ -1051,7 +1053,7 @@ impl Workers {
     /// Looks up HowLongToBeat times for every game that never had them, slowly, in the background.
     /// Stops for this run after 3 failures in a row or when the site refuses us; resumes next start.
     pub fn hltb_bulk(&self) {
-        let (paths, busy, running) = (self.paths.clone(), self.hltb_busy.clone(), self.running.clone());
+        let (paths, busy, running, steam) = (self.paths.clone(), self.hltb_busy.clone(), self.running.clone(), self.steam_running.clone());
         std::thread::spawn(move || {
             // Let startup's own work go first.
             std::thread::sleep(Duration::from_secs(60));
@@ -1064,7 +1066,7 @@ impl Workers {
             let (mut done, mut fails) = (0, 0);
             for (id, name) in todo {
                 // Not while a game runs: its network and disk come first.
-                while !running.lock().unwrap().is_empty() {
+                while !running.lock().unwrap().is_empty() || steam.load(Ordering::Relaxed) != 0 {
                     std::thread::sleep(Duration::from_secs(30));
                 }
                 // The game page may be looking it up right now.

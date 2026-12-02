@@ -107,8 +107,8 @@ pub fn is_blocked(e: &anyhow::Error) -> bool {
 
 fn search(name: &str) -> Result<Vec<Hit>> {
     match search_with(name) {
-        // A stale token: once more with a new one.
-        Err(e) if e.chain().any(|c| matches!(c.downcast_ref::<ureq::Error>(), Some(ureq::Error::StatusCode(401 | 403)))) => {
+        // A stale token (403 then) or a passing error: once more with a new one.
+        Err(e) if e.chain().any(|c| matches!(c.downcast_ref::<ureq::Error>(), Some(ureq::Error::StatusCode(_)))) => {
             *INIT.lock().unwrap() = None;
             search_with(name)
         }

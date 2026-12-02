@@ -70,6 +70,32 @@ pub fn shortcut(paths: &Paths, g: &Game) -> anyhow::Result<PathBuf> {
     Ok(path)
 }
 
+/// A `.lnk` file's target, arguments and working folder (None if it has no file target, e.g. a store link).
+#[cfg(windows)]
+pub fn shortcut_target(lnk: &Path) -> Option<(String, String, String)> {
+    use windows::core::{Interface, HSTRING};
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, STGM_READ};
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    let text = |b: &[u16]| String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]);
+    unsafe {
+        // The UI thread already has COM (single-threaded); this is a no-op there.
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        link.cast::<IPersistFile>().ok()?.Load(&HSTRING::from(lnk.as_os_str()), STGM_READ).ok()?;
+        let (mut target, mut args, mut dir) = ([0u16; 1024], [0u16; 1024], [0u16; 1024]);
+        link.GetPath(&mut target, std::ptr::null_mut(), 0).ok()?;
+        let _ = link.GetArguments(&mut args);
+        let _ = link.GetWorkingDirectory(&mut dir);
+        let target = text(&target);
+        (!target.trim().is_empty()).then(|| (target, text(&args), text(&dir)))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn shortcut_target(_: &Path) -> Option<(String, String, String)> {
+    None
+}
+
 /// Games for the jump list: the one just started first, then the most recently played. (id, name)
 pub fn recent(games: &[Game], first: Option<i64>) -> Vec<(i64, String)> {
     let mut list: Vec<&Game> = games.iter().filter(|g| !g.hidden && (g.last_played > 0 || Some(g.id) == first)).collect();
@@ -183,6 +209,31 @@ mod tests {
     fn only_the_installed_exe_registers() {
         assert!(installed(Path::new(r"C:\Users\A\AppData\Local\Programs\Gamut\gamut.exe")));
         assert!(!installed(Path::new(r"C:\src\gamut\target\release\gamut.exe")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shortcuts_give_their_program() {
+        use windows::core::{Interface, HSTRING};
+        use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+        use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+        let d = std::env::temp_dir().join(format!("gamut-lnk-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&d).unwrap();
+        let exe = d.join("Game.exe");
+        std::fs::write(&exe, "x").unwrap();
+        let lnk = d.join("A Game.lnk");
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            l.SetPath(&HSTRING::from(exe.as_os_str())).unwrap();
+            l.SetArguments(&HSTRING::from("-windowed -x")).unwrap();
+            l.SetWorkingDirectory(&HSTRING::from(d.as_os_str())).unwrap();
+            l.cast::<IPersistFile>().unwrap().Save(&HSTRING::from(lnk.as_os_str()), true).unwrap();
+        }
+        let (t, a, w) = shortcut_target(&lnk).unwrap();
+        assert_eq!((t.to_lowercase(), a.as_str(), w.to_lowercase()), (exe.display().to_string().to_lowercase(), "-windowed -x", d.display().to_string().to_lowercase()));
+        assert_eq!(shortcut_target(&d.join("none.lnk")), None);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
