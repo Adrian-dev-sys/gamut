@@ -12,6 +12,7 @@ pub enum Kind {
     Quarantine,
     OldCopies,
     Backups,
+    SaveBackups,
     Caches,
     Logs,
 }
@@ -36,6 +37,7 @@ pub fn measure(paths: &Paths, backups: &Path) -> Vec<Usage> {
         (Kind::Quarantine, "Quarantined art", "Art set aside by an earlier repair; not used.", true),
         (Kind::OldCopies, "Old library copies", "Safety copies left by repairs, imports and restores.", true),
         (Kind::Backups, "Backups", "Settings → Backups.", false),
+        (Kind::SaveBackups, "Save folder backups", "Settings → General; up to the set number per game.", false),
         (Kind::Caches, "Downloads and caches", "ReShade, RetroAchievements; fetched again when needed.", false),
         (Kind::Logs, "Logs", "", false),
     ];
@@ -99,6 +101,7 @@ fn files_of(paths: &Paths, backups: &Path, kind: Kind) -> Vec<PathBuf> {
                 n == "art" || (n.starts_with("gamut-backup-") && n.ends_with(".zip"))
             })
             .collect(),
+        Kind::SaveBackups => vec![root.join("save-backups")],
         Kind::Caches => vec![root.join("reshade"), root.join("ra")],
         Kind::Logs => vec![root.join("gamut.log"), root.join("gamut.old.log")],
     }

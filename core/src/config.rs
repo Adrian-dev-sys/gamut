@@ -95,6 +95,8 @@ pub struct Config {
     pub reshade: crate::reshade::Settings,
     pub health: crate::health::Settings,
     pub backup: crate::backup::Settings,
+    /// Save folder backups before and after playing.
+    pub saves: crate::saves::Settings,
     /// Stores kept in sync (`Store::key`), turned on by their first review.
     pub stores: Vec<String>,
     /// PlayStation: also import games only claimed with PlayStation Plus.

@@ -16,3 +16,10 @@ Code: `core/src/backup.rs` (create, list, rotate, stage/apply restore), `app/src
 
 ## Storage (Settings → General)
 `core/src/storage.rs`, `app/src/ui/storage.rs`: sizes measured on a thread each time Settings opens. Backups counts only `gamut-backup-*.zip` and `art` in the backup folder (it may be shared). Clearable: thumbnails (regenerated; loaded textures dropped), gallery images (`docs/gallery.md`), `art-quarantine`, old copies (`library.db.*` except `.restoring`, and `*.pre-restore-*`; asks twice).
+
+## Save folder backups (`core/src/saves.rs`)
+- Off by default (Settings → General → "Save folder backups": skip folders over N MB, keep N per game). Only games with a save folder (`Game::save_dir`), not for Install clicks.
+- `<data>\save-backups\<id>\<ms>-<before|after|before-restore>.zip`: "before" is made in the play thread before scripts and launch, "after" when the game exits (`scripts::After::then`, after the after-scripts). Skipped when no file changed since the newest backup. Links/junctions aren't followed. A problem is a toast once per game per run, then only logged.
+- Refused for folders too broad to be one game's (`saves::too_broad`: drive roots, the profile, Documents, Saved Games, AppData…).
+- Restore (More → "Save backups…", asks first, refused while the game runs): the current saves are backed up first (no size limit), the zip is unpacked next to the folder (`<name>.gamut-restore`, `enclosed_name` only), then folders are swapped by renaming (`<name>.gamut-old` removed after; put back on error).
+- Removed with the game (ids get reused); the Remove dialog says so. Shown in Settings → Storage as "Save folder backups".

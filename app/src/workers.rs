@@ -902,10 +902,12 @@ impl Workers {
 
     /// Starts a game on a worker thread: HDR, ReShade and Special K first, then the game.
     pub fn play(&self, g: Game) -> anyhow::Result<()> {
-        let (sk, rs, before_all, after_all) = {
+        let (sk, rs, before_all, after_all, saves) = {
             let c = self.cfg.read().unwrap();
-            (c.specialk.clone(), c.reshade.clone(), c.script_before_all.clone(), c.script_after_all.clone())
+            (c.specialk.clone(), c.reshade.clone(), c.script_before_all.clone(), c.script_after_all.clone(), c.saves.clone())
         };
+        // Save folder backups around the game (not for Install clicks).
+        let save_dir = g.save_dir.as_deref().map(std::path::PathBuf::from).filter(|d| saves.enabled && g.installed && d.is_dir());
         // Install clicks don't run scripts.
         let (before_all, after_all) = if g.installed { (before_all, after_all) } else { Default::default() };
         // Its store's launcher, when starting the game may open it and it isn't open yet.
@@ -949,6 +951,9 @@ impl Workers {
                     .flatten(),
                 None => None,
             };
+            if let Some(d) = &save_dir {
+                save_backup(&t.paths, &g, d, "before", &saves, &t.tx);
+            }
             if let Err(e) = gamut_core::scripts::before(&g, &before_all, Duration::from_secs(120)) {
                 let _ = t.tx.send(Event::Error(format!("{e:#}")));
             }
@@ -963,7 +968,7 @@ impl Workers {
                         }
                         Err(e) => log::warn!("couldn't count the launch of {}: {e:#}", g.name),
                     }
-                    t.track(&g, l, guard, (hdr, display, gamut_core::scripts::After::new(&g, &after_all)), launcher)
+                    t.track(&g, l, guard, (hdr, display, gamut_core::scripts::After::new(&g, &after_all).then(after_backup(&t.paths, &g, save_dir.clone(), &saves, &t.tx))), launcher)
                 }
                 Err(e) => {
                     t.running.lock().unwrap().remove(&g.id);
@@ -1542,6 +1547,27 @@ fn release_specialk(sk: SkGuard, name: String, exited: bool) {
             });
         }
     }
+}
+
+/// Backs up a game's save folder; a problem is a toast once per game per run, then only logged.
+fn save_backup(paths: &gamut_core::Paths, g: &Game, dir: &std::path::Path, label: &str, s: &gamut_core::saves::Settings, tx: &Sender<Event>) {
+    static TOLD: Mutex<Option<HashSet<i64>>> = Mutex::new(None);
+    match gamut_core::saves::backup(paths, g.id, dir, label, s) {
+        Ok(Some(p)) => log::info!("backed up the saves of {} ({label}): {}", g.name, p.display()),
+        Ok(None) => {}
+        Err(e) => {
+            log::warn!("couldn't back up the saves of {}: {e:#}", g.name);
+            if TOLD.lock().unwrap().get_or_insert_with(HashSet::new).insert(g.id) {
+                let _ = tx.send(Event::Error(format!("Couldn't back up the saves of {}: {e:#}", g.name)));
+            }
+        }
+    }
+}
+
+fn after_backup(paths: &gamut_core::Paths, g: &Game, dir: Option<std::path::PathBuf>, s: &gamut_core::saves::Settings, tx: &Sender<Event>) -> Option<Box<dyn FnOnce() + Send>> {
+    let (paths, g, s, tx) = (paths.clone(), g.clone(), s.clone(), tx.clone());
+    let dir = dir?;
+    Some(Box::new(move || save_backup(&paths, &g, &dir, "after", &s, &tx)))
 }
 
 impl Tracker {

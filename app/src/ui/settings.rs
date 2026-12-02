@@ -397,6 +397,20 @@ fn general(ui: &mut Ui, s: &mut Config, info: &Info, asks: &mut Vec<Ask>) {
     gap(ui);
     tools_card(ui, &mut s.tools);
     gap(ui);
+    theme::card(ui, "Save folder backups", |ui| {
+        ui.checkbox(&mut s.saves.enabled, "Back up a game's save folder when it starts and when it exits");
+        ui.label(theme::note("Only games with a save folder (Edit game → Installation, or Find). Restore from the game's More menu → Save backups…"));
+        ui.add_enabled_ui(s.saves.enabled, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Skip folders over");
+                number(ui, &mut s.saves.max_mb, 1..=20_000, " MB");
+                ui.add_space(12.0);
+                ui.label("Keep");
+                number(ui, &mut s.saves.keep, 1..=100, " per game");
+            });
+        });
+    });
+    gap(ui);
     theme::card(ui, "Screenshots", |ui| {
         check_not(ui, &mut s.no_screenshot_key, "F12 takes screenshots of non-Steam games (Steam games use Steam's key)");
         ui.add_enabled_ui(!s.no_screenshot_key, |ui| check_not(ui, &mut s.no_screenshot_sound, "Play a shutter sound when a screenshot is taken"));

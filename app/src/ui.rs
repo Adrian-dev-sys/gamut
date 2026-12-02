@@ -27,6 +27,7 @@ pub(crate) mod details;
 mod list;
 mod pages;
 mod play_pick;
+mod save_backups;
 mod settings;
 mod storage;
 mod stores;
@@ -275,6 +276,7 @@ enum Action {
     OpenFolder(i64),
     OpenSaves(i64),
     OpenManual(i64),
+    SaveBackups(i64),
     ToggleFav(i64),
     ToggleHidden(i64),
     Refresh(i64),
@@ -392,6 +394,7 @@ pub struct GamutApp {
     confirm_refresh: Option<Vec<i64>>,
     bulk_edit: Option<bulk_edit::BulkEdit>,
     play_pick: Option<play_pick::PlayPick>,
+    save_backups: Option<save_backups::SaveBackups>,
     /// A desktop shortcut being made (off the UI thread).
     shortcut_done: Option<Receiver<anyhow::Result<std::path::PathBuf>>>,
     /// The taskbar jump list was filled this run.
@@ -604,6 +607,7 @@ impl GamutApp {
             confirm_refresh: None,
             bulk_edit: None,
             play_pick: None,
+            save_backups: None,
             shortcut_done: None,
             jump_list_set: false,
             away_for: None,
@@ -1021,6 +1025,11 @@ impl GamutApp {
                     match g.save_dir.as_deref().filter(|d| std::path::Path::new(d).is_dir()) {
                         Some(d) => open::that_detached(d)?,
                         None => self.workers.find_saves(g),
+                    }
+                }
+                Action::SaveBackups(id) => {
+                    if let Some(g) = self.game(id) {
+                        self.save_backups = save_backups::SaveBackups::new(&self.paths, g);
                     }
                 }
                 Action::OpenManual(id) => {
@@ -2134,7 +2143,8 @@ impl GamutApp {
         let Some(id) = self.confirm_remove else { return };
         let name = self.game(id).map(|g| g.name.clone()).unwrap_or_default();
         let text = format!("Remove \"{name}\" from the library?");
-        let note = format!("The game's files aren't touched.{}", self.version_note(id));
+        let saves = if gamut_core::saves::list(&self.paths, id).is_empty() { "" } else { " Its save folder backups in Gamut are deleted." };
+        let note = format!("The game's files aren't touched.{saves}{}", self.version_note(id));
         // Health can be behind it.
         let a = dialog::ask(ctx, "Remove game", "Remove game", self.health.is_some(), &text, &note, |_| {}, &[("Remove", Look::Danger, ""), ("Cancel", Look::Plain, "")]);
         if a.clicked == Some(0) {
@@ -2153,6 +2163,7 @@ impl GamutApp {
         let r = ids.iter().try_for_each(|&id| {
             self.lib.delete(id)?;
             self.dlc.remove(&id); // ids can be reused
+            gamut_core::saves::remove_all(&self.paths, id);
             let ico = self.paths.icons.join(format!("{id}.ico"));
             for p in [self.paths.cover(id), self.paths.thumb(id), self.paths.hero(id), self.paths.icon(id), ico] {
                 let _ = std::fs::remove_file(p);
@@ -2731,6 +2742,9 @@ fn context_menu(ui: &mut Ui, g: &Game, vers: &versions::Versions, games: &[Game]
         item(ui, actions, "Open install folder", Action::OpenFolder(id));
     }
     item(ui, actions, "Open save folder", Action::OpenSaves(id));
+    if g.save_dir.is_some() {
+        item(ui, actions, "Save backups…", Action::SaveBackups(id));
+    }
     if g.manual.as_deref().is_some_and(|m| !m.trim().is_empty()) {
         item(ui, actions, "Open manual", Action::OpenManual(id));
     }
@@ -3615,6 +3629,7 @@ impl eframe::App for GamutApp {
         self.refresh_window(&ctx);
         self.bulk_edit_window(&ctx);
         self.play_pick_window(&ctx);
+        self.save_backups_window(&ctx);
         self.stop_window(&ctx);
         self.playnite_window(&ctx);
         self.game_menu_window(&ctx, &mut actions);

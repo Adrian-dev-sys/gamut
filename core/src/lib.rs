@@ -35,6 +35,7 @@ pub mod retro;
 pub mod roms;
 pub mod scrape;
 pub mod screenshots;
+pub mod saves;
 pub mod scripts;
 pub mod specialk;
 pub mod steam;

@@ -200,7 +200,7 @@ mod tests {
         let out = std::cell::Cell::new(None);
         let mut run = crate::dialog::testing::Run::new(vec2(900.0, 900.0));
         let mut draw = |ctx: &egui::Context| {
-            egui::Area::new(egui::Id::new("pick")).show(ctx, |ui| {
+            egui::Area::new(egui::Id::unique("pick")).show(ctx, |ui| {
                 ui.set_width(600.0);
                 if let Some(o) = p.borrow_mut().ui(ui, &games) {
                     out.set(Some(o));

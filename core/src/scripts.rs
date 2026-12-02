@@ -63,16 +63,24 @@ pub fn before(g: &Game, all: &str, limit: Duration) -> Result<()> {
     first
 }
 
-/// Runs the "after" scripts when dropped (when the game has exited): the game's, then every game's.
-pub struct After(Option<(Game, Vec<String>)>);
+/// Work after the game, done once it has exited.
+type Then = Box<dyn FnOnce() + Send>;
+
+/// Runs the "after" scripts when dropped (when the game has exited): the game's, then every game's;
+/// then `then` (the save backup).
+pub struct After(Option<(Game, Vec<String>)>, Option<Then>);
 
 impl After {
     pub fn new(g: &Game, all: &str) -> Self {
         let list: Vec<String> = [set(g.script_after.as_deref()), set(Some(all))].into_iter().flatten().map(str::to_string).collect();
-        After((!list.is_empty()).then(|| (g.clone(), list)))
+        After((!list.is_empty()).then(|| (g.clone(), list)), None)
+    }
+    pub fn then(mut self, f: Option<Then>) -> Self {
+        self.1 = f;
+        self
     }
     pub fn is_some(&self) -> bool {
-        self.0.is_some()
+        self.0.is_some() || self.1.is_some()
     }
 }
 
@@ -112,6 +120,9 @@ mod tests {
         let mut g = Game::new_custom("A Game".into(), None);
         assert!(!After::new(&g, "").is_some());
         assert!(After::new(&g, "$null").is_some(), "only every game's");
+        let (tx, rx) = std::sync::mpsc::channel();
+        drop(After::new(&g, "").then(Some(Box::new(move || tx.send(()).unwrap()))));
+        rx.recv_timeout(Duration::from_secs(10)).expect("runs without scripts too");
         before(&g, &add("all before"), Duration::from_secs(60)).unwrap();
         g.script_before = Some(add("game before"));
         g.script_after = Some(format!("Start-Sleep -Milliseconds 300; {}", add("game after")));
@@ -134,15 +145,23 @@ mod tests {
 
 impl Drop for After {
     fn drop(&mut self) {
-        let Some((g, list)) = self.0.take() else { return };
+        let (scripts, then) = (self.0.take(), self.1.take());
+        if scripts.is_none() && then.is_none() {
+            return;
+        }
         // One after the other, off the thread that dropped it.
         std::thread::spawn(move || {
+            let Some((g, list)) = scripts else {
+                then.into_iter().for_each(|f| f());
+                return;
+            };
             for s in list {
                 let r = spawn(&s, &g).and_then(|mut c| wait(&mut c, Instant::now() + Duration::from_secs(120), "a script after the game"));
                 if let Err(e) = r {
                     log::warn!("script after {} failed: {e:#}", g.name);
                 }
             }
+            then.into_iter().for_each(|f| f());
         });
     }
 }

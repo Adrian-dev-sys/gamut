@@ -27,7 +27,7 @@ Build only in the repo's `target`: never set `CARGO_TARGET_DIR` or make other bu
 - `docs/achievements.md` – achievement cache, Steam, RetroAchievements and store (GOG, Xbox, PlayStation, EA App) fetching, refresh rules, Achievements tab.
 - `docs/statistics.md` – Statistics tab, play session logging (Gamut-timed + Steam scan deltas), Steam as playtime master.
 - `docs/grid.md` – top bar and Filters panel, grid sort order, list mode, keyboard cursor, multi-select, bulk actions, controller, big screen.
-- `docs/backups.md` – backups: DB snapshot zip + settings, art mirror, rotation, schedule, staged restore on restart; data folder storage and clearing.
+- `docs/backups.md` – backups: DB snapshot zip + settings, art mirror, rotation, schedule, staged restore on restart; save folder backups around play; data folder storage and clearing.
 - `docs/themes.md` – theme.toml: palette, corner radius, spacing, text size, fonts, hot reload.
 - `docs/security.md` – API key encryption (DPAPI), download checks, link/launch trust.
 - `docs/stores.md` – store imports (GOG, Epic, Ubisoft Connect, EA App, Battle.net, Xbox, PlayStation): links table, matching/review, install button, sync, per-store notes.
