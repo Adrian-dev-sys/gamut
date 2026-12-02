@@ -89,11 +89,12 @@ pub(super) fn split(gs: &[Game], view: Vec<usize>, group: Group, folded: &HashSe
     if group == Group::None {
         return (view, Vec::new());
     }
-    let mut keyed: Vec<((u8, Vec<util::NatPart>), String, usize)> = view
+    // The lowercase name breaks ties, so names with equal keys ("Studio 2", "Studio 02") don't interleave.
+    let mut keyed: Vec<((u8, Vec<util::NatPart>, String), String, usize)> = view
         .into_iter()
         .map(|i| {
             let (rank, k) = group_key(&gs[i], group);
-            ((rank, util::nat_key(&k)), k, i)
+            ((rank, util::nat_key(&k), k.to_lowercase()), k, i)
         })
         .collect();
     keyed.sort_by(|a, b| a.0.cmp(&b.0));
@@ -249,7 +250,10 @@ mod tests {
         assert_eq!(s.iter().map(|s| (s.label.as_str(), s.count, s.folded)).collect::<Vec<_>>(), [("Action", 1, false), ("RPG", 2, true), ("No genre", 1, false)]);
         let (_, s) = split(&gs, view.clone(), Group::Year, &HashSet::new());
         assert_eq!(s.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(), ["2020", "2018", "No date"]);
-        assert_eq!(split(&gs, view.clone(), Group::None, &HashSet::new()), (view, Vec::new()));
+        assert_eq!(split(&gs, view.clone(), Group::None, &HashSet::new()), (view.clone(), Vec::new()));
+        // All folded: no tiles, but the headers stay to unfold them.
+        let (v, s) = split(&gs, view, Group::Platform, &["pc".to_string(), "nintendo switch".to_string()].into());
+        assert!(v.is_empty() && s.len() == 2);
     }
 
     #[test]

@@ -141,8 +141,8 @@ fn random() -> u64 {
 }
 
 /// Plus the number of games, so new ones show up.
-/// Plus the folded groups, which don't jump to the top.
-type ViewKey = (Shown, usize, Vec<String>);
+/// Plus the groups shown (none in list or big screen) and the folded ones; changes there don't jump to the top.
+type ViewKey = (Shown, usize, groups::Group, Vec<String>);
 
 /// The library filters (hidden games only under Hidden); empty strings mean any.
 fn matches(g: &Game, filter: Filter, store: &str, platform: &str, tag: &str, completion: &str) -> bool {
@@ -847,28 +847,29 @@ impl GamutApp {
             sort: self.sort,
             picked: [&self.store, &self.platform, &self.tag, &self.completion].map(String::clone),
             collection: self.collection,
-            // Groups only in the cover grid, not the list or big screen.
-            extra: Extra { group: if self.cfg.read().unwrap().list_view || self.big.is_some() { groups::Group::None } else { self.extra.group }, ..self.extra.clone() },
+            extra: self.extra.clone(),
         };
         // Not over a place something else just picked.
         if shown.replaces(&mut self.view_shown) && self.scroll_to.is_none() {
             self.scroll_to = Some(0.0);
             (self.cursor, self.anchor) = (None, None);
         }
+        // Folds are by name, so another kind of group starts unfolded.
+        if self.folded_for != self.extra.group {
+            (self.folded, self.folded_for) = (HashSet::new(), self.extra.group);
+        }
         let mut folded: Vec<String> = self.folded.iter().cloned().collect();
         folded.sort();
-        let key = (shown, self.games.len(), folded);
+        // Groups only in the cover grid, not the list or big screen.
+        let group = if self.cfg.read().unwrap().list_view || self.big.is_some() { groups::Group::None } else { self.extra.group };
+        let key = (shown, self.games.len(), group, folded);
         if self.view_key.as_ref() == Some(&key) {
             return;
         }
         self.vers.update(&self.games);
         let coll = self.collection.and_then(|id| self.collections.iter().find(|c| c.id == id));
         let v = tiles_for(&self.games, &self.vers.folds, &key.0, coll);
-        // Folds are by name, so another kind of group starts unfolded.
-        if self.folded_for != key.0.extra.group {
-            (self.folded, self.folded_for) = (HashSet::new(), key.0.extra.group);
-        }
-        let (v, sections) = groups::split(&self.games, v, key.0.extra.group, &self.folded);
+        let (v, sections) = groups::split(&self.games, v, group, &self.folded);
         self.sections = sections;
         let gs = &self.games;
         // Selected games that left the view (filtered, hidden) drop out of the selection.
@@ -2864,7 +2865,8 @@ fn facet_picker(ui: &mut Ui, id: &str, all: &str, current: &str, query: &mut Str
     if Popup::is_id_open(ui.ctx(), pid) {
         ui.ctx().move_to_top(egui::LayerId::new(egui::Order::Foreground, pid));
     }
-    if !current.is_empty() && !editing && theme::x_button(ui, 22.0).on_hover_text(format!("Show {}", all.to_lowercase())).clicked() {
+    let tip = if all.starts_with("Leave") { all.to_string() } else { format!("Show {}", all.to_lowercase()) };
+    if !current.is_empty() && !editing && theme::x_button(ui, 22.0).on_hover_text(tip).clicked() {
         pick = Some(String::new());
     }
     if pick.is_some() {
@@ -3867,9 +3869,12 @@ Text after the image";
             Shown { filter: Filter::Installed, ..a.clone() },
             Shown { picked: ["", "", "", "Played"].map(String::from), ..a.clone() },
             Shown { collection: Some(1), ..a.clone() },
+            Shown { extra: Extra { desc: true, ..Default::default() }, ..a.clone() },
+            Shown { extra: Extra { group: super::groups::Group::Genre, ..Default::default() }, ..a.clone() },
         ] {
             assert!(b.replaces(&mut last) && !b.replaces(&mut last));
         }
+        // Big screen or list mode hide the groups through the view key, not `Shown`: no jump, folds kept.
     }
 
     #[test]

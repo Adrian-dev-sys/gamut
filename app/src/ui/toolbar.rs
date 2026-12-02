@@ -747,7 +747,7 @@ fn bulk(ui: &mut Ui, n: usize) -> Option<BulkAsk> {
                 ask = Some(BulkAsk::Do(op));
             }
         }
-        if ui.button(format!("Edit {n} games…")).on_hover_text("Status, tags and platform").clicked() {
+        if ui.button(format!("Edit {n} game{}…", if n == 1 { "" } else { "s" })).on_hover_text("Status, tags and platform").clicked() {
             ask = Some(BulkAsk::Do(Bulk::Edit));
         }
         ui.add_space(12.0);
