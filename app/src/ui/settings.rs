@@ -250,6 +250,12 @@ fn library(ui: &mut Ui, s: &mut Config, info: &Info, checks: &KeyChecks, asks: &
         ));
     });
     gap(ui);
+    theme::card(ui, "DLsite", |ui| {
+        ui.label(theme::note("Edit game → Fill from DLsite… looks up doujin and indie games."));
+        ui.checkbox(&mut s.dlsite_adult, "Include 18+ works")
+            .on_hover_text("I'm 18 or older: Gamut answers DLsite's age check for me and also searches its 18+ store.");
+    });
+    gap(ui);
     theme::card(ui, "Playnite", |ui| {
         ui.label(theme::note("Copies games, playtime, favorites, covers and launch settings. Close Playnite first."));
         ui.add_enabled_ui(!info.importing, |ui| {
@@ -560,6 +566,7 @@ impl GamutApp {
         let base = std::mem::take(&mut self.settings_base);
         let new = Config::with_changes(&self.cfg.read().unwrap(), &base, &edited);
         let old = std::mem::replace(&mut *self.cfg.write().unwrap(), new.clone());
+        gamut_core::dlsite::set_adult(new.dlsite_adult);
         if new.steam_collections_ignored != old.steam_collections_ignored {
             log::info!("Steam collections not synced: {:?} → {:?} (Settings)", old.steam_collections_ignored, new.steam_collections_ignored);
         }

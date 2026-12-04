@@ -85,6 +85,8 @@ pub struct Config {
     pub no_screenshot_key: bool,
     /// No shutter sound when a screenshot is taken.
     pub no_screenshot_sound: bool,
+    /// DLsite lookups include 18+ works (sends DLsite's age confirmation).
+    pub dlsite_adult: bool,
     /// Don't mirror Steam's library collections (Favorites as "To play", the user's own).
     pub no_steam_collections: bool,
     /// Steam collections deleted in Gamut: no longer synced.

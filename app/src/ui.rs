@@ -558,6 +558,7 @@ impl GamutApp {
         let theme_watch = theme::Watcher::new(&paths.root, &cc.egui_ctx);
         theme::apply(&cc.egui_ctx);
         let loaded = Config::load(&paths.config);
+        gamut_core::dlsite::set_adult(loaded.dlsite_adult);
         let tray = crate::tray::Tray::new(&cc.egui_ctx);
         let (sort, filter) = (from_key(&SORTS, &loaded.sort), from_key(&FILTERS, &loaded.filter));
         let window = loaded.window;

@@ -39,7 +39,7 @@ impl Src {
             Src::Gog => "GOG store page",
             Src::Igdb => "IGDB, the broadest database incl. consoles",
             Src::Vndb => "VNDB, for visual novels",
-            Src::Dlsite => "DLsite, for doujin and indie games (all ages; a product code like RJ01234567 works too)",
+            Src::Dlsite => "DLsite, for doujin and indie games (a product code like RJ01234567 works too)",
         }
     }
 }

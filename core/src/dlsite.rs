@@ -1,12 +1,23 @@
-//! DLsite (doujin and indie games): search page and work page, no account. All-ages works only.
+//! DLsite (doujin and indie games): search page and work page, no account. 18+ works only when the user allows them.
 use crate::http::{agent, encode, throttle};
 use crate::model::Metadata;
 use crate::scrape::strip_html;
 use crate::vndb::VnDetails;
 use anyhow::{bail, Result};
 use serde_json::Value;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const BASE: &str = "https://www.dlsite.com";
+/// Settings → "Include 18+ works": the user confirmed they're 18 or older.
+static ADULT: AtomicBool = AtomicBool::new(false);
+
+pub fn set_adult(on: bool) {
+    ADULT.store(on, Ordering::Relaxed);
+}
+
+fn adult() -> bool {
+    ADULT.load(Ordering::Relaxed)
+}
 /// DLsite's work types for games (action, quiz, adventure, RPG, table, digital novel, simulation, typing, shooting, puzzle, other).
 const GAME_TYPES: [&str; 11] = ["ACN", "QIZ", "ADV", "RPG", "TBL", "DNV", "SLN", "TYP", "STG", "PZL", "ETC"];
 
@@ -20,9 +31,16 @@ pub struct Work {
     pub url: String,
 }
 
-fn get_text(url: &str) -> Result<String> {
+fn call(url: &str) -> Result<ureq::http::Response<ureq::Body>> {
     throttle(url);
-    Ok(agent().get(url).call()?.body_mut().with_config().limit(8 << 20).read_to_string()?)
+    let req = agent().get(url);
+    // DLsite's own "I'm over 18" answer, as its age check sets it.
+    let req = if adult() { req.header("Cookie", "adultchecked=1") } else { req };
+    Ok(req.call()?)
+}
+
+fn get_text(url: &str) -> Result<String> {
+    Ok(call(url)?.body_mut().with_config().limit(8 << 20).read_to_string()?)
 }
 
 /// "RJ01234567" from a code or a work URL in `q`.
@@ -46,7 +64,17 @@ pub fn search(q: &str) -> Result<Vec<Work>> {
     if kw.is_empty() {
         return Ok(Vec::new());
     }
-    Ok(parse_search(&get_text(&format!("{BASE}/home/fsr/=/keyword/{}/?locale=en_US", kw.join("+")))?))
+    let sites: &[&str] = if adult() { &["home", "maniax"] } else { &["home"] };
+    let mut out: Vec<Work> = Vec::new();
+    for site in sites {
+        let found = parse_search(&get_text(&search_url(site, &kw.join("+")))?);
+        out.extend(found.into_iter().filter(|w| !out.iter().any(|o| o.id == w.id)).collect::<Vec<_>>());
+    }
+    Ok(out)
+}
+
+fn search_url(site: &str, kw: &str) -> String {
+    format!("{BASE}/{site}/fsr/=/keyword/{kw}/?locale=en_US")
 }
 
 fn parse_search(html: &str) -> Vec<Work> {
@@ -78,8 +106,7 @@ pub fn details(w: &Work) -> Result<VnDetails> {
     if !w.url.starts_with(BASE) {
         bail!("not a DLsite page: {}", w.url);
     }
-    throttle(&w.url);
-    let mut r = agent().get(&w.url).call()?;
+    let mut r = call(&w.url)?;
     let to = ureq::ResponseExt::get_uri(&r).to_string();
     // A redirect to another storefront drops the locale: ask again in English.
     let html = if to.contains("locale=") || !to.starts_with(BASE) {
@@ -90,7 +117,8 @@ pub fn details(w: &Work) -> Result<VnDetails> {
     match parse_work(&html) {
         Some(d) => Ok(d),
         // 18+ works sit behind DLsite's age check.
-        None => bail!("DLsite didn't show {} (18+ works aren't supported)", w.id),
+        None if adult() => bail!("DLsite didn't show {}", w.id),
+        None => bail!("DLsite didn't show {} (18+ works need Settings → DLsite → \"Include 18+ works\")", w.id),
     }
 }
 
@@ -161,6 +189,7 @@ mod tests {
         assert_eq!(product_id("rj01234567").as_deref(), Some("RJ01234567"));
         assert_eq!(product_id("https://www.dlsite.com/soft/work/=/product_id/VJ012345.html").as_deref(), Some("VJ012345"));
         assert_eq!(product_id("Made-up Game 2"), None);
+        assert_eq!(search_url("maniax", "a+b"), "https://www.dlsite.com/maniax/fsr/=/keyword/a+b/?locale=en_US");
     }
 
     #[test]
