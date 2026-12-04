@@ -23,6 +23,7 @@ Hidden games don't count.
     within 2 h of that while it still runs, or within 45 min after it stopped (Steam's total can lag), extends that
     session instead of starting a new one, so long play isn't cut at each hourly scan. Growth seen while it's not
     running ends the session (`running_at` = 0). Sessions logged before this stay split.
+  - kind 2: Playnite Game Activity history (`playnite::activity`, `Library::import_activity`), from Settings → Playnite → "Play history" and every full Playnite import. Matched on `playnite_id`; under a minute is skipped. Each run replaces a game's kind-2 rows, and a session overlapping a kind 0/1 one (an hour's slack around Steam's) is left out. Totals aren't touched (the import brought them).
 - Steam is the source of truth for Steam playtime: every scan overwrites the total. The Steam watcher thread
   (`workers.rs`) rescans 30 s and 3 min after any Steam game stops running (started from Gamut or Steam), and hourly;
   these automatic scans log failures instead of toasting.

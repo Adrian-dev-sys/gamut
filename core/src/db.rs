@@ -147,7 +147,7 @@ impl Library {
                 percent REAL, points INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (game_id, key)
              );
-             -- Play sessions for statistics. kind 0 = timed by Gamut, 1 = Steam total grew between scans.
+             -- Play sessions for statistics. kind 0 = timed by Gamut, 1 = Steam total grew between scans, 2 = Playnite Game Activity.
              CREATE TABLE IF NOT EXISTS sessions (
                 id INTEGER PRIMARY KEY, game_id INTEGER NOT NULL, start INTEGER NOT NULL,
                 minutes INTEGER NOT NULL, kind INTEGER NOT NULL DEFAULT 0
@@ -1363,6 +1363,42 @@ impl Library {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Replaces Playnite Game Activity sessions (kind 2) from (Playnite id, start, minutes), skipping ones that
+    /// overlap Gamut's or Steam's (an hour's slack for Steam's approximate starts). Returns (sessions, games).
+    pub fn import_activity(&mut self, list: &[(String, i64, i64)]) -> Result<(usize, usize)> {
+        self.atomic(|| {
+            let c = &self.conn;
+            let mut find = c.prepare("SELECT id FROM games WHERE playnite_id = ?1")?;
+            let mut clear = c.prepare("DELETE FROM sessions WHERE game_id = ?1 AND kind = 2")?;
+            let mut busy = c.prepare(
+                "SELECT 1 FROM sessions WHERE game_id = ?1 AND kind IN (0, 1)
+                 AND start < ?3 + (kind = 1) * 3600 AND start + MAX(minutes, 1) * 60 + (kind = 1) * 3600 > ?2",
+            )?;
+            let mut add = c.prepare("INSERT INTO sessions (game_id, start, minutes, kind) VALUES (?1, ?2, ?3, 2)")?;
+            let (mut ids, mut games, mut n) = (HashMap::new(), HashSet::new(), 0);
+            for (pid, start, mins) in list.iter().filter(|s| s.2 > 0) {
+                let id = match ids.get(pid) {
+                    Some(id) => *id,
+                    None => {
+                        let id: Option<i64> = find.query_row([pid], |r| r.get(0)).optional()?;
+                        if let Some(id) = id {
+                            clear.execute([id])?;
+                        }
+                        *ids.entry(pid.clone()).or_insert(id)
+                    }
+                };
+                let Some(id) = id else { continue };
+                if busy.exists(params![id, start, start + mins * 60])? {
+                    continue;
+                }
+                add.execute(params![id, start, mins])?;
+                games.insert(id);
+                n += 1;
+            }
+            Ok((n, games.len()))
+        })
+    }
+
     /// One game's play sessions, newest first: (start, minutes, kind).
     pub fn game_sessions(&self, id: i64) -> Result<Vec<(i64, i64, i64)>> {
         let mut st = self.conn.prepare("SELECT start, minutes, kind FROM sessions WHERE game_id = ?1 ORDER BY start DESC, id DESC")?;
@@ -2208,6 +2244,28 @@ world"));
         drop(lib);
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn game_activity_import_skips_overlaps_and_replaces_itself() {
+        let dir = std::env::temp_dir().join(format!("gamut-activity-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut lib = Library::open(&dir.join("t.db")).unwrap();
+        lib.add_scanned(&[("A".to_string(), "a.exe".to_string(), None, String::new())], "").unwrap();
+        let id = lib.all().unwrap()[0].id;
+        lib.conn.execute("UPDATE games SET playnite_id = 'abc' WHERE id = ?1", [id]).unwrap();
+        let h = 3600;
+        lib.conn.execute("INSERT INTO sessions (game_id, start, minutes, kind) VALUES (?1, ?2, 30, 1)", [id, 10 * h]).unwrap();
+        lib.conn.execute("INSERT INTO sessions (game_id, start, minutes, kind) VALUES (?1, ?2, 30, 0)", [id, 20 * h]).unwrap();
+        let s = |t: i64, m: i64| ("abc".to_string(), t, m);
+        // Near Steam's (slack), inside Gamut's, just after Gamut's, zero minutes, unknown game, a clean one.
+        let mut list = vec![s(11 * h, 20), s(20 * h + 60, 5), s(20 * h + 1800, 10), s(5 * h, 0), ("zzz".into(), h, 9), s(h, 15)];
+        assert_eq!(lib.import_activity(&list).unwrap(), (2, 1));
+        list.truncate(3);
+        assert_eq!(lib.import_activity(&list).unwrap(), (1, 1), "runs again without doubling");
+        assert_eq!(lib.game_sessions(id).unwrap(), [(20 * h + 1800, 10, 2), (20 * h, 30, 0), (10 * h, 30, 1)]);
+        drop(lib);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn split_steam_sessions_are_merged_once() {
         let dir = std::env::temp_dir().join(format!("gamut-sess-merge-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));

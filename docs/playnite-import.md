@@ -49,3 +49,6 @@ tables, and `playnite::report` formats it as text for the CLI.
 
 ## Confirmation
 The import dialog asks twice: **Import** shows a warning on top with what will be overwritten (metadata including Gamut edits, covers, backgrounds, launch settings of non-Steam games), and **Yes, overwrite** runs it. "Update descriptions only" is separate and keeps edited descriptions.
+
+## Play history
+Game Activity's sessions (`ExtensionsData\afbb1a0d-…\GameActivity\<game id>.json`) are imported with every full import and from Settings → Playnite → "Play history"; see `docs/statistics.md` (kind 2).

@@ -64,6 +64,27 @@ pub fn store_ids(dir: &Path, plugin: &str) -> Result<HashMap<String, String>> {
     Ok(ids.filter_map(|d| Some((s(d, "_id")?.to_lowercase(), s(d, "GameId")?.to_string()))).collect())
 }
 
+/// Game Activity's play sessions: (Playnite id, lowercase; start, unix UTC; whole minutes).
+pub fn activity(dir: &Path) -> Result<Vec<(String, i64, i64)>> {
+    let folder = dir.join("ExtensionsData").join("afbb1a0d-04a1-4d0c-9afa-c6e42ca855b4").join("GameActivity");
+    let files = std::fs::read_dir(&folder).with_context(|| format!("no Game Activity data in {}", folder.display()))?;
+    let mut out = Vec::new();
+    for p in files.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("json"))) {
+        let Ok(text) = std::fs::read_to_string(&p) else { continue };
+        out.extend(parse_activity(text.trim_start_matches('\u{feff}')));
+    }
+    Ok(out)
+}
+
+fn parse_activity(text: &str) -> Vec<(String, i64, i64)> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else { return Vec::new() };
+    let Some(id) = v["Id"].as_str().map(str::to_lowercase) else { return Vec::new() };
+    let items = v["Items"].as_array().into_iter().flatten();
+    items
+        .filter_map(|it| Some((id.clone(), crate::retro::unix(it["DateSession"].as_str()?)?, it["ElapsedSeconds"].as_i64()? / 60)))
+        .collect()
+}
+
 /// Default Playnite data folder for installed (non-portable) Playnite.
 pub fn default_dir() -> Option<PathBuf> {
     let d = PathBuf::from(std::env::var_os("APPDATA")?).join("Playnite");
@@ -658,6 +679,13 @@ mod tests {
     fn helper_markers_arent_features() {
         assert_eq!(shown_features("Single Player, [SK] Global Mode Disable, [RC] 60Hz, #Category_X, VR").as_deref(), Some("Single Player, VR"));
         assert_eq!(shown_features("[RC] 1920x1080"), None);
+    }
+
+    #[test]
+    fn game_activity_file() {
+        let j = r#"{"Id":"AB-12","Name":"Made-up","Items":[{"DateSession":"2026-04-25T10:07:06.2787313Z","ElapsedSeconds":269},{"DateSession":"bad","ElapsedSeconds":60},{"DateSession":"1970-01-01T00:01:00Z","ElapsedSeconds":3599}]}"#;
+        assert_eq!(parse_activity(j), [("ab-12".to_string(), 1_777_111_626, 4), ("ab-12".to_string(), 60, 59)]);
+        assert!(parse_activity("{}").is_empty());
     }
 
     #[test]

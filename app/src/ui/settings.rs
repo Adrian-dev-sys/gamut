@@ -34,6 +34,7 @@ enum Ask {
     PlayniteFolder,
     PlayniteDescriptions,
     PlayniteExtras,
+    PlayniteActivity,
     PreviewPopup,
     InstallSpecialK,
     DownloadReShade,
@@ -265,6 +266,11 @@ fn library(ui: &mut Ui, s: &mut Config, info: &Info, checks: &KeyChecks, asks: &
                         "Links, notes and more",
                         "Brings over links, notes, your score, sorting names, other actions, scripts, install sizes and icons, for games that don't have them in Gamut yet.",
                         Ask::PlayniteExtras,
+                    ),
+                    (
+                        "Play history",
+                        "Brings over the play sessions Playnite's Game Activity recorded, for Statistics and the Sessions tab. Sessions Gamut or Steam already logged aren't doubled; playtime totals don't change.",
+                        Ask::PlayniteActivity,
                     ),
                 ] {
                     let r = ui.button(label);
@@ -518,6 +524,7 @@ impl GamutApp {
                 }
                 Ask::PlayniteDescriptions => self.workers.playnite_descriptions(None),
                 Ask::PlayniteExtras => self.workers.playnite_extras(),
+                Ask::PlayniteActivity => self.workers.playnite_activity(),
                 Ask::PreviewPopup => crate::popup::show(crate::popup::preview(!no_ach_sound)),
                 Ask::InstallSpecialK => self.workers.install_sk_update(),
                 Ask::DownloadReShade => self.workers.reshade_download(true),

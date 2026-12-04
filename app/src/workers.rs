@@ -316,8 +316,11 @@ impl Workers {
                     }
                 };
                 let st = gamut_core::playnite::import(&mut lib, &paths, &items, &tick)?;
+                // Game Activity is optional: without it the import still counts.
+                let played = gamut_core::playnite::activity(&dir).and_then(|l| lib.import_activity(&l));
+                let played = played.map(|(n, _)| format!(" and {n} play sessions")).unwrap_or_default();
                 anyhow::Ok(format!(
-                    "Imported {} games from Playnite, with {} covers and {} backgrounds.",
+                    "Imported {} games from Playnite, with {} covers, {} backgrounds{played}.",
                     st.games, st.covers, st.backgrounds
                 ))
             })();
@@ -374,6 +377,30 @@ impl Workers {
                 }
                 Err(e) => {
                     let _ = tx.send(Event::Error(format!("Reading from Playnite failed: {e:#}")));
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    /// Imports Playnite Game Activity's play sessions (history only; totals are left alone).
+    pub fn playnite_activity(&self) {
+        let (paths, tx, ctx) = (self.paths.clone(), self.tx.clone(), self.ctx.clone());
+        let _ = tx.send(Event::Info("Reading play history from Playnite…".into()));
+        std::thread::spawn(move || {
+            let r = (|| {
+                let dir = gamut_core::playnite::default_dir().ok_or_else(|| anyhow::anyhow!("Playnite folder not found"))?;
+                let list = gamut_core::playnite::activity(&dir)?;
+                Library::open(&paths.db)?.import_activity(&list)
+            })();
+            match r {
+                Ok((n, games)) => {
+                    log::info!("Game Activity: {n} sessions for {games} games");
+                    let _ = tx.send(Event::LibraryChanged);
+                    let _ = tx.send(Event::Info(format!("Imported {n} play sessions for {games} games. Playtime totals didn't change.")));
+                }
+                Err(e) => {
+                    let _ = tx.send(Event::Error(format!("Reading play history failed: {e:#}")));
                 }
             }
             ctx.request_repaint();

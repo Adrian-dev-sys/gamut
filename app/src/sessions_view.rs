@@ -9,7 +9,7 @@ const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 pub struct GameSessions {
     pub id: i64,
-    /// (start, minutes, kind), newest first; kind 1 = picked up from Steam's total.
+    /// (start, minutes, kind), newest first; kind 1 = picked up from Steam's total, 2 = Playnite's Game Activity.
     list: Vec<(i64, i64, i64)>,
     since: Option<i64>,
     show_all: bool,
@@ -54,7 +54,7 @@ pub fn section(ui: &mut Ui, s: &mut GameSessions) {
         let n = if s.show_all { s.list.len() } else { s.list.len().min(SHOWN) };
         ui.spacing_mut().item_spacing.y = 0.0;
         for (i, &(start, mins, kind)) in s.list[..n].iter().enumerate() {
-            row(ui, start + off, mins, kind == 1, i % 2 == 0);
+            row(ui, start + off, mins, kind, i % 2 == 0);
         }
         if s.list.len() > SHOWN {
             ui.add_space(12.0);
@@ -67,7 +67,8 @@ pub fn section(ui: &mut Ui, s: &mut GameSessions) {
 }
 
 /// `local` is the start in local seconds.
-fn row(ui: &mut Ui, local: i64, mins: i64, steam: bool, striped: bool) {
+fn row(ui: &mut Ui, local: i64, mins: i64, kind: i64, striped: bool) {
+    let steam = kind == 1;
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
     if !ui.is_rect_visible(rect) {
         return;
@@ -87,7 +88,7 @@ fn row(ui: &mut Ui, local: i64, mins: i64, steam: bool, striped: bool) {
     let hm = |t: i64| format!("{:02}:{:02}", t.rem_euclid(86_400) / 3600, t.rem_euclid(3600) / 60);
     let time = if steam { format!("~{}", hm(local)) } else { format!("{} – {}", hm(local), hm(local + mins * 60)) };
     p.text(at(10.0), egui::Align2::LEFT_CENTER, time, font(b), TEXT_DIM());
-    let src = if steam { "Steam" } else { "Gamut" };
+    let src = match kind { 1 => "Steam", 2 => "Playnite", _ => "Gamut" };
     if width > b * 29.0 {
         p.text(at(19.5), egui::Align2::LEFT_CENTER, src, font(b), TEXT_DIM());
     }
