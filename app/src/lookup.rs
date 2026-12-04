@@ -1,9 +1,10 @@
-//! Metadata lookups for the editor: Steam, GOG, IGDB and VNDB searches, and the "Compare all" view.
+//! Metadata lookups for the editor: Steam, GOG, IGDB, VNDB and DLsite searches, and the "Compare all" view.
 use crate::editor::field_ui;
 use crate::theme::{self, ACCENT, CARD_HI, TEXT, TEXT_DIM};
 use crate::util;
 use crossbeam_channel::{unbounded, Receiver};
 use egui::{CornerRadius, RichText, Stroke, Ui};
+use gamut_core::dlsite::{self, Work};
 use gamut_core::gog::{self, GogGame};
 use gamut_core::igdb::{self, IgdbGame};
 use gamut_core::model::Metadata;
@@ -16,10 +17,11 @@ pub enum Src {
     Gog,
     Igdb,
     Vndb,
+    Dlsite,
 }
 
 impl Src {
-    pub const ALL: [Src; 4] = [Src::Steam, Src::Gog, Src::Igdb, Src::Vndb];
+    pub const ALL: [Src; 5] = [Src::Steam, Src::Gog, Src::Igdb, Src::Vndb, Src::Dlsite];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -27,6 +29,7 @@ impl Src {
             Src::Gog => "GOG",
             Src::Igdb => "IGDB",
             Src::Vndb => "VNDB",
+            Src::Dlsite => "DLsite",
         }
     }
 
@@ -36,6 +39,7 @@ impl Src {
             Src::Gog => "GOG store page",
             Src::Igdb => "IGDB, the broadest database incl. consoles",
             Src::Vndb => "VNDB, for visual novels",
+            Src::Dlsite => "DLsite, for doujin and indie games (all ages; a product code like RJ01234567 works too)",
         }
     }
 }
@@ -46,6 +50,7 @@ pub enum Hit {
     Gog(GogGame),
     Igdb(IgdbGame),
     Vndb(Vn),
+    Dlsite(Work),
 }
 
 impl Hit {
@@ -55,6 +60,7 @@ impl Hit {
             Hit::Gog(g) => &g.title,
             Hit::Igdb(g) => &g.name,
             Hit::Vndb(v) => &v.title,
+            Hit::Dlsite(w) => &w.title,
         }
     }
 
@@ -65,6 +71,7 @@ impl Hit {
             Hit::Gog(g) => (g.year, if g.kind == "pack" { "Edition/bundle".into() } else { String::new() }),
             Hit::Igdb(g) => (g.year, g.platforms.join(", ")),
             Hit::Vndb(v) => (v.year(), v.platforms.join(", ").to_uppercase()),
+            Hit::Dlsite(w) => (None, [w.kind.as_str(), w.maker.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(", ")),
         };
         let year = year.map(|y| format!(" ({y})")).unwrap_or_default();
         format!("{}{year}{}{extra}", self.title(), if extra.is_empty() { "" } else { " · " })
@@ -76,6 +83,7 @@ pub fn search(src: Src, cfg: Option<&Config>, q: &str) -> anyhow::Result<Vec<Hit
         Src::Steam => scrape::steam_find(q)?.into_iter().map(|(id, n)| Hit::Steam(id, n)).collect(),
         Src::Gog => gog::search(q)?.into_iter().map(Hit::Gog).collect(),
         Src::Vndb => vndb::search(q)?.into_iter().map(Hit::Vndb).collect(),
+        Src::Dlsite => dlsite::search(q)?.into_iter().map(Hit::Dlsite).collect(),
         Src::Igdb => match cfg {
             Some(c) => igdb::search(c, q)?.into_iter().map(Hit::Igdb).collect(),
             None => anyhow::bail!("IGDB isn't set up"),
@@ -87,6 +95,7 @@ pub fn search(src: Src, cfg: Option<&Config>, q: &str) -> anyhow::Result<Vec<Hit
 pub fn fetch_details(h: Hit) -> anyhow::Result<VnDetails> {
     match h {
         Hit::Vndb(v) => vndb::details(&v.id),
+        Hit::Dlsite(w) => dlsite::details(&w),
         Hit::Steam(id, title) => {
             let d = scrape::steam_details(id)?.ok_or_else(|| anyhow::anyhow!("Steam has no store page for {title}"))?;
             Ok(VnDetails { title, meta: d.meta, tags: Vec::new() })

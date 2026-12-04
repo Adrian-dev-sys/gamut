@@ -159,7 +159,7 @@ fn images(v: &Value, k: &str) -> Vec<String> {
 }
 
 /// Unix seconds to "YYYY-MM-DD" (UTC).
-fn ymd(t: i64) -> String {
+pub(crate) fn ymd(t: i64) -> String {
     let z = t.div_euclid(86_400) + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;

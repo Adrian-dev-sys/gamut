@@ -1,4 +1,4 @@
-//! Headless tool: gamut-cli [--data DIR] <scan|list|health|status|igdb NAME [PLATFORM]|vndb NAME|gog NAME|steam NAME|fetch [N]|add NAME EXE|remove ID|launch ID|seed N|find TEXT|achievements APPID|status|import-playnite [DIR] [--dry-run] [--verbose]>
+//! Headless tool: gamut-cli [--data DIR] <scan|list|health|status|igdb NAME [PLATFORM]|vndb NAME|dlsite NAME|gog NAME|steam NAME|fetch [N]|add NAME EXE|remove ID|launch ID|seed N|find TEXT|achievements APPID|status|import-playnite [DIR] [--dry-run] [--verbose]>
 use gamut_core::{model::Game, sync, Config, Library, Paths};
 
 fn main() -> anyhow::Result<()> {
@@ -97,6 +97,21 @@ fn main() -> anyhow::Result<()> {
                 println!("\n{:#?}\ntags: {}", d.meta, d.tags.join(", "));
             }
         }
+        // dlsite NAME|CODE: game results, then the first one's details.
+        Some("dlsite") if args.len() >= 2 => {
+            use gamut_core::dlsite;
+            let list = dlsite::search(&args[1])?;
+            for w in &list {
+                println!("{:>10}  {}  [{}] {}", w.id, w.title, w.kind, w.maker);
+            }
+            if let Some(w) = list.first() {
+                let d = dlsite::details(w)?;
+                println!("
+{}
+{:#?}
+tags: {}", d.title, d.meta, d.tags.join(", "));
+            }
+        }
         Some("hltb") if args.len() >= 2 => {
             let t = gamut_core::hltb::lookup(&args[1])?;
             let h = gamut_core::hltb::hours;
@@ -137,7 +152,7 @@ fn main() -> anyhow::Result<()> {
         }
         _ => {}
     }
-    if matches!(args.first().map(String::as_str), Some("status" | "igdb" | "vndb" | "gog" | "steam" | "scanfolder" | "hltb" | "saves")) {
+    if matches!(args.first().map(String::as_str), Some("status" | "igdb" | "vndb" | "dlsite" | "gog" | "steam" | "scanfolder" | "hltb" | "saves")) {
         return Ok(());
     }
     // Writing commands must not run alongside the app.
@@ -284,7 +299,7 @@ fn main() -> anyhow::Result<()> {
             let id = lib.add_custom(&Game::new_custom(args[1].clone(), Some(args[2].clone())))?;
             println!("added #{id}");
         }
-        _ => eprintln!("usage: gamut-cli [--data DIR] <scan|list|health|status|igdb NAME [PLATFORM]|vndb NAME|gog NAME|steam NAME|fetch [N]|add NAME EXE|remove ID|launch ID|seed N>"),
+        _ => eprintln!("usage: gamut-cli [--data DIR] <scan|list|health|status|igdb NAME [PLATFORM]|vndb NAME|dlsite NAME|gog NAME|steam NAME|fetch [N]|add NAME EXE|remove ID|launch ID|seed N>"),
     }
     Ok(())
 }

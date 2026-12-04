@@ -14,6 +14,7 @@ pub mod playing;
 pub mod signer;
 pub mod db;
 pub mod display;
+pub mod dlsite;
 pub mod gallery;
 pub mod gog;
 pub mod scanner;

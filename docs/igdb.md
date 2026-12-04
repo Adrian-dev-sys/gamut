@@ -49,13 +49,14 @@ Metadata and art for games not on Steam (`core/src/igdb.rs`).
 - Editor → "Fill from GOG…" (`gog.rs`, public catalog, no account): developer, publisher, date, genres,
   rating (stars ×20) and up to 10 store tags from the catalog, description from `api.gog.com/products/{id}`.
   "Edition/bundle" marks packs. Steam/GOG/VNDB picks fetch details after the click; none is stored as a match.
+- Editor → "Fill from DLsite…" (`dlsite.rs`, no account, all-ages works only): the search page (`/home/fsr`, spaces as `+` since DLsite refuses `%20`) keeps game work types; a product code (RJ/RE/BJ/VJ) or work URL goes straight to that work. Details come from the work page's `__NUXT_DATA__` (Nuxt payload: values are indexes into one array): sections as `## ` headings, circle as developer and publisher, work type as genre, DLsite genres as tags (up to 10), release date (midnight in Japan), average rating ×20. A redirect to another storefront drops the locale, so the final page is fetched again in English. 18+ works need DLsite's age check and aren't supported.
 - Picking any result opens a preview first (`editor::preview`: every field, "N of 9 fields", description
   word/image count); "Fill form" applies it, "Back to results" returns. Source tabs in the panel re-run the
   same query, so one game can be compared across sources.
-- "Compare all…" (`app/src/lookup.rs`): searches all four sources at once, auto-picks each one's likeliest
+- "Compare all…" (`app/src/lookup.rs`): searches all five sources at once, auto-picks each one's likeliest
   entry (IGDB's strict match, else exact title preferring games over bundles, else first; a dropdown switches
   it), and shows a field × source grid. ★ = most fields (longer description breaks ties); cells start on the
   ★ source where it has the field, else the first source that does. Clicking cells mixes sources; "Fill N
   fields" applies only selected cells. Taking any field from IGDB stores that entry as the match.
-- `gamut-cli vndb|gog|steam NAME` prints results and the first one's details.
+- `gamut-cli vndb|dlsite|gog|steam NAME` prints results and the first one's details.
 - `gamut-cli igdb NAME [PLATFORM]` prints search results and marks the automatic pick; `gamut-cli status` checks keys.

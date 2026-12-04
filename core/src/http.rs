@@ -34,6 +34,7 @@ fn min_gap(host: &str) -> Duration {
         "api.igdb.com" => Duration::from_millis(300),
         // Unofficial / community sites: be gentle.
         "howlongtobeat.com" | "www.pcgamingwiki.com" => Duration::from_millis(1200),
+        "www.dlsite.com" => Duration::from_millis(1000),
         // CDNs (Steam images, SteamGridDB image hosting).
         _ => Duration::from_millis(100),
     }

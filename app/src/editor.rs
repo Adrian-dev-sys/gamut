@@ -108,7 +108,7 @@ pub struct Editor {
 
 enum Msg {
     Results(Result<Vec<Hit>, String>),
-    /// A picked Steam/GOG/VNDB entry's details (fetched after the pick).
+    /// A picked Steam/GOG/VNDB/DLsite entry's details (fetched after the pick).
     Details(Result<VnDetails, String>),
 }
 
@@ -625,7 +625,7 @@ impl Editor {
         });
     }
 
-    /// "Fill from Steam/GOG/IGDB/VNDB…": search by name, preview an entry, then fill the form with it.
+    /// "Fill from Steam/GOG/IGDB/VNDB/DLsite…": search by name, preview an entry, then fill the form with it.
     fn lookup_panel(&mut self, ui: &mut Ui, cfg: Option<&Config>) {
         if let Some(c) = self.compare.as_mut() {
             let mut out = None;
