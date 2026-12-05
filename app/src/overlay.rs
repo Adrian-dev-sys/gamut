@@ -1,6 +1,6 @@
 //! In-game overlay: a topmost panel over the running game, opened with Alt+G or PS/Guide (View) + L1.
 //! A hidden egui viewport made at startup, so it can be shown while Gamut's window is minimized or in the tray.
-//! It never takes focus on its own (games pause or drop input when they lose it); only typing notes does.
+//! It never takes focus (games pause or drop input when they lose it): clicks and keys come through the hooks in `shots.rs`.
 use crate::gamepad::Pad;
 use crate::ui::Nav;
 use egui::{vec2, Color32, ColorImage, RichText, TextureHandle, Ui, ViewportBuilder, ViewportCommand, ViewportId};
@@ -34,6 +34,69 @@ static ARMED: AtomicBool = AtomicBool::new(false);
 /// Controller presses for the open panel (straight from the gamepad thread: a hidden root repaints slowly).
 static PADS: Mutex<Vec<Pad>> = Mutex::new(Vec::new());
 static CTX: OnceLock<egui::Context> = OnceLock::new();
+/// Keys from the keyboard hook while the panel is open (the game doesn't get them).
+static KEYS: Mutex<Vec<KeyIn>> = Mutex::new(Vec::new());
+
+/// One key press or release for the panel.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeyIn {
+    pub key: Option<egui::Key>,
+    pub down: bool,
+    pub repeat: bool,
+    pub mods: egui::Modifiers,
+    /// What it types, with the current keyboard layout.
+    pub text: Option<String>,
+}
+
+/// Hands a key to the open panel.
+pub fn send_key(k: KeyIn) {
+    KEYS.lock().unwrap().push(k);
+    if let Some(c) = CTX.get() {
+        c.request_repaint_of(id());
+    }
+}
+
+/// The egui key for a Windows virtual-key code.
+pub fn key_of(vk: u32) -> Option<egui::Key> {
+    use egui::Key::*;
+    let letters = [A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z];
+    let digits = [Num0, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9];
+    Some(match vk {
+        0x41..=0x5A => letters[(vk - 0x41) as usize],
+        0x30..=0x39 => digits[(vk - 0x30) as usize],
+        0x60..=0x69 => digits[(vk - 0x60) as usize],
+        0x08 => Backspace,
+        0x09 => Tab,
+        0x0D => Enter,
+        0x1B => Escape,
+        0x20 => Space,
+        0x21 => PageUp,
+        0x22 => PageDown,
+        0x23 => End,
+        0x24 => Home,
+        0x25 => ArrowLeft,
+        0x26 => ArrowUp,
+        0x27 => ArrowRight,
+        0x28 => ArrowDown,
+        0x2D => Insert,
+        0x2E => Delete,
+        _ => return None,
+    })
+}
+
+/// A key as a controller press, when Notes isn't being typed in.
+fn key_pad(k: egui::Key) -> Option<Pad> {
+    use egui::Key::*;
+    Some(match k {
+        ArrowUp => Pad::Nav(Nav::Up),
+        ArrowDown => Pad::Nav(Nav::Down),
+        ArrowLeft => Pad::Nav(Nav::Left),
+        ArrowRight => Pad::Nav(Nav::Right),
+        Enter | Space => Pad::Confirm,
+        Backspace => Pad::Back,
+        _ => return None,
+    })
+}
 
 pub fn init(ctx: &egui::Context) {
     let _ = CTX.set(ctx.clone());
@@ -179,7 +242,7 @@ pub struct Shared {
     tex: HashMap<Slot, TextureHandle>,
     /// The first frame of this opening was drawn (logged once).
     drawn: bool,
-    /// Notes took focus; the panel stops taking it again once the game is back in front.
+    /// Notes has egui's focus: keys go to it.
     typing: bool,
 }
 
@@ -190,6 +253,7 @@ impl Shared {
         let generation = self.generation + 1;
         *self = Shared { open: true, shown: true, notes_before: snap.notes.clone(), snap, game, front, generation, slide: Some((Instant::now(), true)), ..Default::default() };
         PADS.lock().unwrap().clear();
+        KEYS.lock().unwrap().clear();
         OPEN.store(true, Ordering::Relaxed);
     }
 
@@ -453,6 +517,7 @@ fn draw(ui: &mut Ui, h: &Handle) {
         sh.slide = None;
         if !sh.open {
             sys::hide();
+            crate::shots::watch_mouse(false);
             sh.shown = false;
             sh.tex.clear();
             return;
@@ -471,15 +536,39 @@ fn draw(ui: &mut Ui, h: &Handle) {
     if sh.open {
         // Clock and session time; and noticing another window coming to front.
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
-        let pads = std::mem::take(&mut *PADS.lock().unwrap());
+        let mut pads = std::mem::take(&mut *PADS.lock().unwrap());
+        // Keys: typed into Notes, else they move like a controller.
+        let keys = std::mem::take(&mut *KEYS.lock().unwrap());
+        // The window never gets focus, but egui only shows a text cursor in a focused one.
+        ctx.input_mut(|i| i.focused = true);
+        if sh.typing {
+            ctx.input_mut(|i| {
+                for k in keys {
+                    // Clipboard shortcuts are events of their own in egui.
+                    let clip = match k.key.filter(|_| k.down && k.mods.command) {
+                        Some(egui::Key::C) => Some(egui::Event::Copy),
+                        Some(egui::Key::X) => Some(egui::Event::Cut),
+                        Some(egui::Key::V) => arboard::Clipboard::new().and_then(|mut c| c.get_text()).ok().map(egui::Event::Paste),
+                        _ => None,
+                    };
+                    if let Some(e) = clip {
+                        i.events.push(e);
+                    } else if let Some(key) = k.key {
+                        i.events.push(egui::Event::Key { key, physical_key: None, pressed: k.down, repeat: k.repeat, modifiers: k.mods });
+                    }
+                    if let Some(t) = k.text.filter(|_| k.down) {
+                        i.events.push(egui::Event::Text(t));
+                    }
+                }
+            });
+        } else {
+            pads.extend(keys.into_iter().filter(|k| k.down && k.mods.is_none()).filter_map(|k| key_pad(k.key?)));
+        }
         acts.extend(pads.into_iter().filter_map(|p| pad(sh, p, now)));
         let fg = sys::foreground();
         if fg.is_some() && fg != sh.front && fg != sys::panel_id() {
             log::info!("overlay: another window came to front");
             acts.push(Act::Close { front: false });
-        } else if sh.typing && fg == sh.front {
-            sh.typing = false;
-            sys::no_focus();
         }
         if sh.pending.is_some_and(|(_, at)| now - at > ARM_FOR) {
             sh.pending = None;
@@ -496,7 +585,9 @@ fn draw(ui: &mut Ui, h: &Handle) {
     let paint = |ui: &mut Ui, sh: &mut Shared, acts: &mut Vec<Act>| {
         let fill = crate::tint::mix(crate::theme::BG(), crate::tint::HEADER * 0.5);
         let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(shifted));
-        egui::Frame::NONE.fill(fill).inner_margin(16.0).show(ui, |ui| {
+        // Windows' own border is off (it showed before the slide); this one moves with the content.
+        let stroke = egui::Stroke::new(1.0, Color32::from_white_alpha(40));
+        egui::Frame::NONE.fill(fill).stroke(stroke).inner_margin(16.0).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             if let Some(i) = sh.view {
                 viewer(ui, sh, i, acts);
@@ -678,11 +769,8 @@ fn body(ui: &mut Ui, sh: &mut Shared, now: f64, acts: &mut Vec<Act>) {
     ui.add_space(8.0);
     crate::theme::card(ui, "Notes", |ui| {
         let r = ui.add(egui::TextEdit::multiline(&mut sh.snap.notes).desired_rows(4).desired_width(f32::INFINITY).hint_text("Passwords, routes, where you stopped…"));
-        // Typing needs the keyboard: only now does the panel take focus from the game.
-        if r.clicked() || r.gained_focus() {
-            sh.typing = true;
-            sys::activate();
-        }
+        // The keyboard hook sends keys here while it has focus; the game keeps the window focus.
+        sh.typing = ui.memory(|m| m.has_focus(r.id));
     });
     ui.add_space(8.0);
     crate::theme::card(ui, "Actions", |ui| {
@@ -768,6 +856,7 @@ fn viewer(ui: &mut Ui, sh: &mut Shared, i: usize, acts: &mut Vec<Act>) {
 /// Shows the panel on the game's monitor without taking focus; `game` is the game's window.
 pub fn show(game: Option<isize>) {
     sys::place(game, WIDTH);
+    crate::shots::watch_mouse(true);
     if let Some(c) = CTX.get() {
         c.request_repaint_of(id());
     }
@@ -783,11 +872,20 @@ pub fn foreground() -> Option<isize> {
     sys::foreground()
 }
 
+/// The panel's window when the screen point is on it (for the mouse hook).
+pub fn panel_at(x: i32, y: i32) -> Option<isize> {
+    sys::panel_at(x, y)
+}
+
+pub fn panel_hwnd() -> Option<isize> {
+    sys::panel_hwnd()
+}
+
 #[cfg(windows)]
 mod sys {
     use std::sync::Mutex;
     use windows_sys::Win32::Foundation::*;
-    use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
+    use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND};
     use windows_sys::Win32::Graphics::Gdi::*;
     use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId};
     use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -802,6 +900,19 @@ mod sys {
         wide: bool,
     }
     static SPOT: Mutex<Option<Spot>> = Mutex::new(None);
+    static PANEL: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+    pub fn panel_hwnd() -> Option<isize> {
+        Some(PANEL.load(std::sync::atomic::Ordering::Relaxed)).filter(|p| *p != 0)
+    }
+
+    /// The panel's window when (x, y) is on it, for the mouse hook.
+    pub fn panel_at(x: i32, y: i32) -> Option<isize> {
+        let s = (*SPOT.try_lock().ok()?)?;
+        let r = if s.wide { s.big } else { s.panel };
+        let p = PANEL.load(std::sync::atomic::Ordering::Relaxed);
+        (p != 0 && x >= r.left && x < r.right && y >= r.top && y < r.bottom).then_some(p)
+    }
 
     /// The panel's window (hidden windows included).
     fn panel() -> Option<HWND> {
@@ -886,11 +997,15 @@ mod sys {
             let big = RECT { left: r.left + m, top: r.top + m, right: r.right - m, bottom: r.bottom - m };
             *SPOT.lock().unwrap() = Some(Spot { panel, big, wide: false });
             set_style(p, true);
-            // Our own slide instead of Windows' fade; rounded corners on Windows 11.
+            PANEL.store(p as isize, std::sync::atomic::Ordering::Relaxed);
+            // Our own slide instead of Windows' fade. Windows 11's border and corners ignore the slide's
+            // clip region (the border showed up first), so they're off and egui draws the border.
             let off: i32 = 1;
             DwmSetWindowAttribute(p, DWMWA_TRANSITIONS_FORCEDISABLED as u32, &off as *const i32 as _, 4);
-            let round = DWMWCP_ROUND;
-            DwmSetWindowAttribute(p, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &round as *const _ as _, 4);
+            let square = DWMWCP_DONOTROUND;
+            DwmSetWindowAttribute(p, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &square as *const _ as _, 4);
+            let none = DWMWA_COLOR_NONE;
+            DwmSetWindowAttribute(p, DWMWA_BORDER_COLOR as u32, &none as *const u32 as _, 4);
             // Kept out of screenshots and recordings.
             SetWindowDisplayAffinity(p, WDA_EXCLUDEFROMCAPTURE);
             slide(0.0);
@@ -921,24 +1036,6 @@ mod sys {
         unsafe {
             SetWindowRgn(p, std::ptr::null_mut(), 1);
             SetWindowPos(p, HWND_TOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE);
-        }
-    }
-
-    /// Back to not taking focus when clicked.
-    pub fn no_focus() {
-        if let Some(p) = panel() {
-            set_style(p, true);
-        }
-    }
-
-    /// Lets the panel take keyboard focus (for typing notes).
-    pub fn activate() {
-        if let Some(p) = panel() {
-            // SAFETY: plain query.
-            if unsafe { GetForegroundWindow() } != p {
-                set_style(p, false);
-                front(p);
-            }
         }
     }
 
@@ -976,8 +1073,12 @@ mod sys {
     pub fn place(_: Option<isize>, _: f32) {}
     pub fn slide(_: f32) {}
     pub fn expand(_: bool) {}
-    pub fn activate() {}
-    pub fn no_focus() {}
+    pub fn panel_at(_: i32, _: i32) -> Option<isize> {
+        None
+    }
+    pub fn panel_hwnd() -> Option<isize> {
+        None
+    }
     pub fn give_back(_: Option<isize>) {}
     pub fn hide() {}
     pub fn panel_id() -> Option<isize> {
@@ -1038,6 +1139,17 @@ mod tests {
         pad(&mut s, Pad::Nav(Nav::Down), 22.0);
         assert_eq!(pad(&mut s, Pad::Confirm, 22.0), None);
         assert_eq!(pad(&mut s, Pad::Confirm, 23.0), Some(Act::ForceClose));
+    }
+
+    #[test]
+    fn keys_map_to_egui_and_the_controller() {
+        assert_eq!(key_of(0x41), Some(egui::Key::A));
+        assert_eq!(key_of(0x65), Some(egui::Key::Num5), "numpad");
+        assert_eq!(key_of(0x08), Some(egui::Key::Backspace));
+        assert_eq!(key_of(0x10), None, "Shift itself");
+        assert_eq!(key_pad(egui::Key::ArrowDown), Some(Pad::Nav(Nav::Down)));
+        assert_eq!(key_pad(egui::Key::Enter), Some(Pad::Confirm));
+        assert_eq!(key_pad(egui::Key::A), None);
     }
 
     #[test]

@@ -445,7 +445,7 @@ fn general(ui: &mut Ui, s: &mut Config, info: &Info, asks: &mut Vec<Ask>) {
     gap(ui);
     theme::card(ui, "In-game overlay", |ui| {
         check_not(ui, &mut s.no_overlay, "Alt+G or PS/View + L1 opens the overlay over the running game");
-        ui.label(theme::note("Session time, achievements, screenshots, notes, volume and close. The game keeps focus. Not shown over exclusive fullscreen."));
+        ui.label(theme::note("Session time, achievements, screenshots, notes, volume and close. The game keeps focus; clicks and keys on the overlay don't reach it. Not shown over exclusive fullscreen."));
     });
     gap(ui);
     theme::card(ui, "Appearance", |ui| {
