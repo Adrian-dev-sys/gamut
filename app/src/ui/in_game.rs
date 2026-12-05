@@ -39,7 +39,7 @@ impl GamutApp {
                 overlay::load(&self.overlay, sh.generation, jobs);
                 ctx.request_repaint_of(overlay::id());
             }
-            sh.open.then_some(id)
+            sh.is_shown().then_some(id)
         };
         crate::page_images::open(ctx, "overlay", open);
         let jobs = std::mem::take(&mut self.overlay.lock().unwrap().jobs);
@@ -183,7 +183,7 @@ fn ach_info(list: &[Achievement]) -> AchInfo {
 fn close_to_get(list: &[Achievement], progress: &HashMap<String, Progress>) -> Vec<AchRow> {
     let mut v: Vec<(f32, AchRow)> = list
         .iter()
-        .filter(|a| a.unlocked == 0)
+        .filter(|a| a.unlocked == 0 && !a.hidden)
         .filter_map(|a| {
             let p = progress.get(&a.key).filter(|p| p.value > 0.0 && p.value < p.max)?;
             Some((p.value / p.max, AchRow { progress: Some((p.value, p.max)), ..row(a, true) }))

@@ -177,6 +177,10 @@ pub struct Shared {
     view: Option<usize>,
     loaded: Vec<(u64, Slot, ColorImage)>,
     tex: HashMap<Slot, TextureHandle>,
+    /// The first frame of this opening was drawn (logged once).
+    drawn: bool,
+    /// Notes took focus; the panel stops taking it again once the game is back in front.
+    typing: bool,
 }
 
 pub type Handle = Arc<Mutex<Shared>>;
@@ -193,12 +197,19 @@ impl Shared {
         self.sel.and_then(|s| list.iter().position(|i| *i == s)).unwrap_or(0)
     }
 
+    /// The window is up (also while sliding out).
+    pub fn is_shown(&self) -> bool {
+        self.shown
+    }
+
     /// New screenshot list; their thumbnails load again.
     pub fn set_shots(&mut self, shots: Vec<Shot>, count: usize) {
         self.snap.shots = shots;
         self.snap.shot_count = count;
         self.tex.retain(|s, _| *s == Slot::Icon);
-        self.view = None;
+        if self.view.take().is_some() {
+            sys::expand(false);
+        }
         self.shot_sel = self.shot_sel.min(self.snap.shots.len().saturating_sub(1));
     }
 
@@ -466,6 +477,9 @@ fn draw(ui: &mut Ui, h: &Handle) {
         if fg.is_some() && fg != sh.front && fg != sys::panel_id() {
             log::info!("overlay: another window came to front");
             acts.push(Act::Close { front: false });
+        } else if sh.typing && fg == sh.front {
+            sh.typing = false;
+            sys::no_focus();
         }
         if sh.pending.is_some_and(|(_, at)| now - at > ARM_FOR) {
             sh.pending = None;
@@ -476,8 +490,12 @@ fn draw(ui: &mut Ui, h: &Handle) {
         }
     }
     let tint = sh.snap.tint;
+    // Sliding: the window stays put, its visible part (`sys::slide`) and the content move together.
+    let full = ui.max_rect();
+    let shifted = full.translate(vec2(((1.0 - pos) * full.width()).round(), 0.0));
     let paint = |ui: &mut Ui, sh: &mut Shared, acts: &mut Vec<Act>| {
         let fill = crate::tint::mix(crate::theme::BG(), crate::tint::HEADER * 0.5);
+        let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(shifted));
         egui::Frame::NONE.fill(fill).inner_margin(16.0).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             if let Some(i) = sh.view {
@@ -490,6 +508,10 @@ fn draw(ui: &mut Ui, h: &Handle) {
     match tint {
         Some(c) => crate::tint::scoped(c, 1.0, || paint(ui, sh, &mut acts)),
         None => paint(ui, sh, &mut acts),
+    }
+    if !sh.drawn {
+        sh.drawn = true;
+        log::info!("overlay: first frame drawn ({:.0}x{:.0} pt)", full.width(), full.height());
     }
     for a in acts {
         if !sh.open {
@@ -658,6 +680,7 @@ fn body(ui: &mut Ui, sh: &mut Shared, now: f64, acts: &mut Vec<Act>) {
         let r = ui.add(egui::TextEdit::multiline(&mut sh.snap.notes).desired_rows(4).desired_width(f32::INFINITY).hint_text("Passwords, routes, where you stopped…"));
         // Typing needs the keyboard: only now does the panel take focus from the game.
         if r.clicked() || r.gained_focus() {
+            sh.typing = true;
             sys::activate();
         }
     });
@@ -771,12 +794,11 @@ mod sys {
     use windows_sys::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-    /// Where the panel goes: its rect (x, y, w, h), the viewer's, and the monitor's right edge.
+    /// Where the panel goes, and the viewer's rect.
     #[derive(Clone, Copy)]
     struct Spot {
         panel: RECT,
         big: RECT,
-        right: i32,
         wide: bool,
     }
     static SPOT: Mutex<Option<Spot>> = Mutex::new(None);
@@ -862,7 +884,7 @@ mod sys {
             let h = (r.bottom - r.top - 2 * m).max(200);
             let panel = RECT { left: r.right - w - m, top: r.top + m, right: r.right - m, bottom: r.top + m + h };
             let big = RECT { left: r.left + m, top: r.top + m, right: r.right - m, bottom: r.bottom - m };
-            *SPOT.lock().unwrap() = Some(Spot { panel, big, right: r.right, wide: false });
+            *SPOT.lock().unwrap() = Some(Spot { panel, big, wide: false });
             set_style(p, true);
             // Our own slide instead of Windows' fade; rounded corners on Windows 11.
             let off: i32 = 1;
@@ -871,13 +893,14 @@ mod sys {
             DwmSetWindowAttribute(p, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &round as *const _ as _, 4);
             // Kept out of screenshots and recordings.
             SetWindowDisplayAffinity(p, WDA_EXCLUDEFROMCAPTURE);
-            SetWindowPos(p, HWND_TOPMOST, panel.left, panel.top, w, h, SWP_NOACTIVATE);
             slide(0.0);
+            SetWindowPos(p, HWND_TOPMOST, panel.left, panel.top, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
             log::info!("overlay shown at {},{} {w}x{h} (scale {dpi}); game still in front: {}", panel.left, panel.top, game.is_none_or(|g| GetForegroundWindow() as isize == g));
         }
     }
 
-    /// `pos` 0 = partly past the monitor's right edge (clipped there), 1 = in place.
+    /// How much of the panel shows, from its right edge: 0 = none, 1 = all. The window itself never moves
+    /// (no stretched GL frames, never onto the next monitor).
     pub fn slide(pos: f32) {
         let (Some(p), Some(s)) = (panel(), *SPOT.lock().unwrap()) else { return };
         if s.wide {
@@ -885,14 +908,9 @@ mod sys {
         }
         let r = s.panel;
         let (w, h) = (r.right - r.left, r.bottom - r.top);
-        // Under half of it past the edge, so Windows never moves it to the next monitor's DPI.
-        let x = r.left + ((1.0 - pos) * (w * 2 / 5 + (s.right - r.right)) as f32) as i32;
+        let vis = (w as f32 * pos).round() as i32;
         // SAFETY: our own window; the region belongs to the window afterwards.
-        unsafe {
-            SetWindowPos(p, HWND_TOPMOST, x, r.top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-            let vis = (s.right - x).min(w);
-            SetWindowRgn(p, if vis < w { CreateRectRgn(0, 0, vis, h) } else { std::ptr::null_mut() }, 1);
-        }
+        unsafe { SetWindowRgn(p, if vis < w { CreateRectRgn(w - vis, 0, w, h) } else { std::ptr::null_mut() }, 1) };
     }
 
     /// The viewer's size (most of the monitor) or the panel's.
@@ -903,6 +921,13 @@ mod sys {
         unsafe {
             SetWindowRgn(p, std::ptr::null_mut(), 1);
             SetWindowPos(p, HWND_TOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE);
+        }
+    }
+
+    /// Back to not taking focus when clicked.
+    pub fn no_focus() {
+        if let Some(p) = panel() {
+            set_style(p, true);
         }
     }
 
@@ -952,6 +977,7 @@ mod sys {
     pub fn slide(_: f32) {}
     pub fn expand(_: bool) {}
     pub fn activate() {}
+    pub fn no_focus() {}
     pub fn give_back(_: Option<isize>) {}
     pub fn hide() {}
     pub fn panel_id() -> Option<isize> {

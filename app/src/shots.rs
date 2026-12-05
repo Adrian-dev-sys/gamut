@@ -185,6 +185,12 @@ mod sys {
                     if down && (chord || OVERLAY_DOWN.load(Ordering::Relaxed)) {
                         if !OVERLAY_DOWN.swap(true, Ordering::Relaxed) {
                             crate::overlay::trigger();
+                            // With the G gone, a lone Alt press would put the game's window in menu mode.
+                            std::thread::spawn(|| {
+                                use windows_sys::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYEVENTF_KEYUP};
+                                keybd_event(0xE8, 0, 0, 0);
+                                keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
+                            });
                         }
                         return 1;
                     } else if !down && OVERLAY_DOWN.swap(false, Ordering::Relaxed) {
