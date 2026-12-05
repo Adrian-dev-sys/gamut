@@ -23,6 +23,7 @@ mod bulk_edit;
 mod big;
 mod collections;
 mod groups;
+mod in_game;
 pub(crate) mod details;
 mod list;
 mod pages;
@@ -416,6 +417,12 @@ pub struct GamutApp {
     drop_queue: Vec<(String, String)>,
     /// A desktop shortcut being made (off the UI thread).
     shortcut_done: Option<Receiver<anyhow::Result<std::path::PathBuf>>>,
+    /// The in-game overlay's state, shared with its window.
+    overlay: crate::overlay::Handle,
+    /// The game window the overlay was opened over.
+    overlay_game: Option<isize>,
+    /// When each running game was first seen running (unix seconds).
+    seen_running: HashMap<i64, i64>,
     /// The taskbar jump list was filled this run.
     jump_list_set: bool,
     /// The game the window stepped aside for (Settings → After a game starts); it comes back when that game exits.
@@ -634,9 +641,15 @@ impl GamutApp {
             save_backups: None,
             drop_queue: Vec::new(),
             shortcut_done: None,
+            overlay: Default::default(),
+            overlay_game: None,
+            seen_running: HashMap::new(),
             jump_list_set: false,
             away_for: None,
-            pad: crate::gamepad::start(cc.egui_ctx.clone()),
+            pad: {
+                crate::overlay::init(&cc.egui_ctx);
+                crate::gamepad::start(cc.egui_ctx.clone())
+            },
             pad_buf: Vec::new(),
             focus_play: false,
             detail_scroll: None,
@@ -1206,7 +1219,7 @@ impl GamutApp {
                 Pad::Scroll(d) if self.page() => self.page_focus.scroll += d as f32 * 60.0,
                 Pad::Nav(Nav::PageUp) if self.page() => self.page_focus.scroll -= 420.0,
                 Pad::Nav(Nav::PageDown) if self.page() => self.page_focus.scroll += 420.0,
-                Pad::Scroll(_) | Pad::Screenshot => {}
+                Pad::Scroll(_) | Pad::Screenshot | Pad::Overlay => {}
                 Pad::Nav(_) => {}
                 Pad::Search if !self.popup() => {
                     (self.ach_tab, self.stats_tab, self.shots_tab, self.coll_tab) = (None, None, false, false);
@@ -2588,45 +2601,51 @@ impl GamutApp {
             _ => None,
         };
         if let Some(force) = act {
-            let session = self.workers.sessions.lock().unwrap().get(&id).cloned();
-            let mut pids: Vec<u32> = gamut_core::procs::under(&gamut_core::procs::game_dirs(&g)).into_iter().map(|(p, _)| p).collect();
-            // The started program may be outside the game's folder (cmd.exe for a .bat).
-            let child = session.as_ref().and_then(|s| s.pid()).filter(|p| !pids.contains(p));
-            pids.extend(child);
-            if pids.is_empty() {
-                let starting = self.workers.running.lock().unwrap().contains(&id)
-                    || g.steam_appid().is_some_and(|a| self.workers.steam_starting.lock().unwrap().contains_key(&a));
-                if let Some(s) = session {
-                    s.stop();
-                    log::info!("{} had already closed; no longer waiting for it", g.name);
-                    self.toasts.info(format!("{} had already closed.", g.name));
-                } else if starting {
-                    self.toasts.info(format!("{} is still starting. Try again in a moment.", g.name));
-                } else if self.running().contains(&id) {
-                    self.toasts.error(format!("Steam says {} is running, but Gamut can't find it. Close it from Steam.", g.name));
-                } else {
-                    self.toasts.info(format!("{} had already closed.", g.name));
-                }
-            } else if force {
-                let n = gamut_core::procs::kill(&pids);
-                log::info!("force closed {} ({n}/{} processes)", g.name, pids.len());
-                if n == 0 {
-                    self.toasts.error(format!("Couldn't force close {}. It may be running as administrator.", g.name));
-                } else {
-                    // Nothing is left to wait for.
-                    if let Some(s) = session.filter(|_| n == pids.len()) {
-                        s.stop();
-                    }
-                    self.toasts.success(format!("Closed {}.", g.name));
-                }
-            } else if gamut_core::procs::close(&pids) == 0 {
-                self.toasts.error(format!("{} has no window to close; use Force close.", g.name));
-            } else {
-                log::info!("asked {} to close", g.name);
-            }
+            self.stop_game(&g, force);
         }
         if a.clicked.is_some() || a.closed {
             self.confirm_stop = None;
+        }
+    }
+
+    /// Closes a running game: politely (WM_CLOSE) or by force.
+    fn stop_game(&mut self, g: &Game, force: bool) {
+        let id = g.id;
+        let session = self.workers.sessions.lock().unwrap().get(&id).cloned();
+        let mut pids: Vec<u32> = gamut_core::procs::under(&gamut_core::procs::game_dirs(g)).into_iter().map(|(p, _)| p).collect();
+        // The started program may be outside the game's folder (cmd.exe for a .bat).
+        let child = session.as_ref().and_then(|s| s.pid()).filter(|p| !pids.contains(p));
+        pids.extend(child);
+        if pids.is_empty() {
+            let starting = self.workers.running.lock().unwrap().contains(&id)
+                || g.steam_appid().is_some_and(|a| self.workers.steam_starting.lock().unwrap().contains_key(&a));
+            if let Some(s) = session {
+                s.stop();
+                log::info!("{} had already closed; no longer waiting for it", g.name);
+                self.toasts.info(format!("{} had already closed.", g.name));
+            } else if starting {
+                self.toasts.info(format!("{} is still starting. Try again in a moment.", g.name));
+            } else if self.running().contains(&id) {
+                self.toasts.error(format!("Steam says {} is running, but Gamut can't find it. Close it from Steam.", g.name));
+            } else {
+                self.toasts.info(format!("{} had already closed.", g.name));
+            }
+        } else if force {
+            let n = gamut_core::procs::kill(&pids);
+            log::info!("force closed {} ({n}/{} processes)", g.name, pids.len());
+            if n == 0 {
+                self.toasts.error(format!("Couldn't force close {}. It may be running as administrator.", g.name));
+            } else {
+                // Nothing is left to wait for.
+                if let Some(s) = session.filter(|_| n == pids.len()) {
+                    s.stop();
+                }
+                self.toasts.success(format!("Closed {}.", g.name));
+            }
+        } else if gamut_core::procs::close(&pids) == 0 {
+            self.toasts.error(format!("{} has no window to close; use Force close.", g.name));
+        } else {
+            log::info!("asked {} to close", g.name);
         }
     }
 
@@ -3269,6 +3288,10 @@ impl eframe::App for GamutApp {
     /// keys so egui moves focus between its buttons and presses the focused one.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         use crate::gamepad::Pad;
+        // The overlay takes the controller (see `overlay_tick`).
+        if self.overlay.lock().unwrap().open {
+            return;
+        }
         // These take the controller directly.
         let own_input = self.search_pop.is_some() || self.filter_pop.is_some() || self.shots.viewer.is_some();
         let dialog = self.any_dialog() && !own_input;
@@ -3432,6 +3455,7 @@ impl eframe::App for GamutApp {
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        crate::overlay::register(&ctx, &self.overlay);
         dialog::esc_once(&ctx);
         self.handle_events();
         crate::page_images::open(&ctx, "game", self.selected);
@@ -3761,6 +3785,7 @@ impl eframe::App for GamutApp {
                 }
             }
         }
+        self.overlay_tick(ctx);
         if self.hidden {
             self.handle_events();
             // Controller presses made in a game mustn't replay when the window comes back.

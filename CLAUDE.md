@@ -42,4 +42,5 @@ Build only in the repo's `target`: never set `CARGO_TARGET_DIR` or make other bu
 - `docs/screenshots.md` – F12 capture for non-Steam games (HDR tone-mapping), Steam screenshot import, Screenshots tabs and viewer.
 - `docs/gallery.md` – Gallery row on game pages: Steam/IGDB image sources, capped image cache, loading, viewer.
 - `docs/igdb.md` – IGDB metadata/art for non-Steam games: Twitch credentials, strict matching, pipeline, manual fill (Steam, GOG, IGDB, VNDB, DLsite).
+- `docs/overlay.md` – in-game overlay: hotkey/chord, hidden child viewport, focus, contents, controller, per-game volume.
 - `docs/links.md` – gamut:// links (play/open), protocol registration, hand-off to the running Gamut, desktop shortcuts, taskbar jump list.

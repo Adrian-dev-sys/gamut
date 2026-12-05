@@ -34,6 +34,22 @@ pub enum Pad {
     Scroll(i8),
     /// PS/Guide or Create/View held + R1/RB (Steam's chord): screenshot, even while a game has focus.
     Screenshot,
+    /// PS/Guide or Create/View held + L1/LB: the in-game overlay.
+    Overlay,
+}
+
+/// A controller's charge: percent (0–100) and whether it's charging.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Battery {
+    pub percent: u8,
+    pub charging: bool,
+}
+
+static BATTERIES: std::sync::Mutex<Vec<Battery>> = std::sync::Mutex::new(Vec::new());
+
+/// Charge of each connected controller that reports one.
+pub fn batteries() -> Vec<Battery> {
+    BATTERIES.lock().unwrap().clone()
 }
 
 /// Held-direction repeat: first repeat after `DELAY`, then every `RATE`.
@@ -114,6 +130,10 @@ impl Src {
         // R1 (4) pressed while PS (8) or Create (7) is held.
         if new.buttons[4] && !self.state.buttons[4] && (new.buttons[8] || new.buttons[7]) {
             out.push(Pad::Screenshot);
+        }
+        // L1 (3) the same way.
+        if new.buttons[3] && !self.state.buttons[3] && (new.buttons[8] || new.buttons[7]) {
+            out.push(Pad::Overlay);
         }
         if new.dir != self.state.dir {
             self.due = new.dir.map(|d| {
@@ -233,6 +253,7 @@ struct HidPad {
     bt: bool,
     src: Src,
     id: u64,
+    battery: Option<Battery>,
 }
 
 fn run(tx: Sender<Pad>, ctx: egui::Context) {
@@ -262,6 +283,9 @@ fn run(tx: Sender<Pad>, ctx: egui::Context) {
                     let pad = g.gamepad(ev.id);
                     if b == Button::RightTrigger && (pad.is_pressed(Button::Mode) || pad.is_pressed(Button::Select)) {
                         out.push((usize::from(ev.id) as u64, Pad::Screenshot));
+                    }
+                    if b == Button::LeftTrigger && (pad.is_pressed(Button::Mode) || pad.is_pressed(Button::Select)) {
+                        out.push((usize::from(ev.id) as u64, Pad::Overlay));
                     }
                 }
             }
@@ -305,6 +329,9 @@ fn run(tx: Sender<Pad>, ctx: egui::Context) {
                             if let Some(s) = parse(&buf[..n], p.dualsense) {
                                 p.src.update(s, now, &mut v);
                             }
+                            if let Some(b) = battery(&buf[..n], p.dualsense) {
+                                p.battery = Some(b);
+                            }
                         }
                         Err(e) => {
                             log::info!("controller disconnected ({e})");
@@ -335,10 +362,26 @@ fn run(tx: Sender<Pad>, ctx: egui::Context) {
                     crate::shots::trigger();
                     continue;
                 }
+                if p == Pad::Overlay {
+                    crate::overlay::trigger();
+                    continue;
+                }
                 let _ = tx.send(p);
                 ctx.request_repaint();
             }
         }
+        // With a remapper's mirror, the real (Bluetooth) pad has the true charge.
+        let mirrored = pads.iter().any(|p| p.bt) && pads.iter().any(|p| !p.bt);
+        let mut charge: Vec<Battery> = pads.iter().filter(|p| !mirrored || p.bt).filter_map(|p| p.battery).collect();
+        if let Some(g) = gil.as_ref() {
+            charge.extend(g.gamepads().filter_map(|(_, p)| match p.power_info() {
+                gilrs::PowerInfo::Discharging(n) => Some(Battery { percent: n, charging: false }),
+                gilrs::PowerInfo::Charging(n) => Some(Battery { percent: n, charging: true }),
+                gilrs::PowerInfo::Charged => Some(Battery { percent: 100, charging: false }),
+                _ => None,
+            }));
+        }
+        *BATTERIES.lock().unwrap() = charge;
         if let Some(l) = looks.look().filter(|l| *l != look()) {
             LOOK.store(l as u8, Ordering::Relaxed);
             ctx.request_repaint();
@@ -408,9 +451,36 @@ fn open_new(api: &mut hidapi::HidApi, pads: &mut Vec<HidPad>, next_id: &mut u64)
             let bt = matches!(d.bus_type(), hidapi::BusType::Bluetooth);
             log::info!("controller connected: {} ({pid:04x}, {:?})", d.product_string().unwrap_or("PlayStation pad"), d.bus_type());
             *next_id += 1;
-            pads.push(HidPad { dev, path: d.path().to_owned(), dualsense: DUALSENSE.contains(&pid), bt, src: Src::default(), id: *next_id });
+            pads.push(HidPad { dev, path: d.path().to_owned(), dualsense: DUALSENSE.contains(&pid), bt, src: Src::default(), id: *next_id, battery: None });
         }
     }
+}
+
+/// The charge in a full input report (SDL's layout): DualSense byte 52 of the state (high nibble 0 on battery,
+/// 1 charging, 2 full; level 0–10), DualShock 4 byte 29 (0x10 = cable; level 0–10, 11 = full).
+fn battery(r: &[u8], dualsense: bool) -> Option<Battery> {
+    let (base, at) = match (r.first()?, dualsense) {
+        (0x01, true) if r.len() >= 64 => (1, 52),
+        (0x31, true) => (2, 52),
+        (0x01, false) => (1, 29),
+        (0x11, false) => (3, 29),
+        _ => return None,
+    };
+    let v = *r.get(base + at)?;
+    let level = (v & 0x0f).min(11);
+    let pct = |l: u8| (l as u32 * 10 + 5).min(100) as u8;
+    Some(if dualsense {
+        match v >> 4 {
+            0 => Battery { percent: pct(level), charging: false },
+            1 => Battery { percent: pct(level), charging: true },
+            2 => Battery { percent: 100, charging: false },
+            _ => return None,
+        }
+    } else if v & 0x10 != 0 {
+        if level == 11 { Battery { percent: 100, charging: false } } else { Battery { percent: pct(level), charging: true } }
+    } else {
+        Battery { percent: pct(level), charging: false }
+    })
 }
 
 /// Decodes an input report. DualSense USB 0x01 (64 bytes) and BT 0x31 share one layout; DualShock 4
@@ -472,6 +542,34 @@ mod tests {
         let s = parse(&r, true).unwrap();
         assert_eq!(s.dir, Some(Nav::Up));
         assert!(s.buttons[0] && s.buttons[4] && !s.buttons[1]);
+    }
+
+    #[test]
+    fn battery_levels() {
+        let mut r = [0u8; 64];
+        r[0] = 0x01;
+        r[53] = 0x17; // charging, level 7
+        assert_eq!(battery(&r, true), Some(Battery { percent: 75, charging: true }));
+        r[53] = 0x2a;
+        assert_eq!(battery(&r, true), Some(Battery { percent: 100, charging: false }));
+        r[53] = 0x00;
+        r[30] = 0x03; // DualShock 4 on battery, level 3
+        assert_eq!(battery(&r, false), Some(Battery { percent: 35, charging: false }));
+        r[30] = 0x1b;
+        assert_eq!(battery(&r, false), Some(Battery { percent: 100, charging: false }));
+        assert_eq!(battery(&r[..20], false), None);
+    }
+
+    #[test]
+    fn overlay_chord() {
+        let mut s = Src::default();
+        let (now, mut out) = (Instant::now(), Vec::new());
+        let mut held = PadState::default();
+        held.buttons[8] = true; // PS
+        s.update(held, now, &mut out);
+        held.buttons[3] = true; // + L1
+        s.update(held, now, &mut out);
+        assert_eq!(out.last(), Some(&Pad::Overlay));
     }
 
     #[test]

@@ -443,6 +443,11 @@ fn general(ui: &mut Ui, s: &mut Config, info: &Info, asks: &mut Vec<Ask>) {
         ui.add_enabled_ui(!s.no_screenshot_key, |ui| check_not(ui, &mut s.no_screenshot_sound, "Play a shutter sound when a screenshot is taken"));
     });
     gap(ui);
+    theme::card(ui, "In-game overlay", |ui| {
+        check_not(ui, &mut s.no_overlay, "Ctrl+Shift+O or PS/View + L1 opens the overlay over the running game");
+        ui.label(theme::note("Session time, achievements, notes, screenshot, HDR, game volume and close. Not shown over exclusive fullscreen."));
+    });
+    gap(ui);
     theme::card(ui, "Appearance", |ui| {
         ui.label(theme::note("Edit theme.toml in any text editor; saved changes show right away."));
         ui.horizontal_wrapped(|ui| {

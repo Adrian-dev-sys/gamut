@@ -1,4 +1,5 @@
-//! F12 screenshots for non-Steam games: a low-level keyboard hook that only watches F12 (never swallows it),
+//! F12 screenshots for non-Steam games: a low-level keyboard hook that only watches F12 and the overlay's
+//! Ctrl+Shift+O (never swallows them),
 //! the game in front, capture, save, and a popup. Steam games keep Steam's own F12.
 use gamut_core::{screenshots, Game, Library, Paths, Source};
 use std::collections::HashSet;
@@ -36,7 +37,7 @@ pub fn start(paths: Paths, running: Arc<Mutex<HashSet<i64>>>, settings: impl Fn(
 
 /// The library game behind the foreground process: a game Gamut started (its exe, e.g. an emulator, or its
 /// folder), else the game whose folder holds the exe (the deepest one).
-fn game_for(exe: &Path, games: &[Game], running: &HashSet<i64>) -> Option<Game> {
+pub(crate) fn game_for(exe: &Path, games: &[Game], running: &HashSet<i64>) -> Option<Game> {
     let lower = |p: &Path| p.to_string_lossy().to_lowercase();
     let e = lower(exe);
     let in_dirs = |g: &Game| gamut_core::procs::game_dirs(g).iter().map(|d| lower(d)).filter(|d| e.starts_with(&format!("{}\\", d.trim_end_matches('\\')))).map(|d| d.len()).max();
@@ -109,12 +110,13 @@ mod sys {
 mod sys {
     use std::sync::atomic::{AtomicBool, Ordering};
     use windows_sys::Win32::Foundation::*;
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_F12;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_F12, VK_MENU, VK_SHIFT};
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
     pub use gamut_core::screenshots::foreground;
 
     static DOWN: AtomicBool = AtomicBool::new(false);
+    static OVERLAY_DOWN: AtomicBool = AtomicBool::new(false);
 
     /// A short synthesized shutter click (two decaying noise bursts), played without waiting.
     pub fn shutter() {
@@ -155,6 +157,15 @@ mod sys {
                         }
                     } else if !down {
                         DOWN.store(false, Ordering::Relaxed);
+                    }
+                } else if k.vkCode == 'O' as u32 && k.flags & LLKHF_INJECTED == 0 {
+                    // Ctrl+Shift+O (no Alt): the in-game overlay.
+                    let held = |vk: u16| GetAsyncKeyState(vk as i32) as u16 & 0x8000 != 0;
+                    let down = wp == WM_KEYDOWN as usize || wp == WM_SYSKEYDOWN as usize;
+                    if down && held(VK_CONTROL) && held(VK_SHIFT) && !held(VK_MENU) && !OVERLAY_DOWN.swap(true, Ordering::Relaxed) {
+                        crate::overlay::trigger();
+                    } else if !down {
+                        OVERLAY_DOWN.store(false, Ordering::Relaxed);
                     }
                 }
             }
