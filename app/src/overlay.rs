@@ -15,22 +15,43 @@ pub fn id() -> ViewportId {
 }
 
 static REQ: AtomicBool = AtomicBool::new(false);
+static OPEN: AtomicBool = AtomicBool::new(false);
+/// Controller presses for the open panel (straight from the gamepad thread: a hidden root repaints slowly).
+static PADS: Mutex<Vec<Pad>> = Mutex::new(Vec::new());
 static CTX: OnceLock<egui::Context> = OnceLock::new();
 
 pub fn init(ctx: &egui::Context) {
     let _ = CTX.set(ctx.clone());
 }
 
-/// Hotkey or controller chord: open or close (handled in the app's next pass).
+/// Hotkey or controller chord: the app opens the panel; an open one closes itself.
 pub fn trigger() {
-    REQ.store(true, Ordering::Relaxed);
-    if let Some(c) = CTX.get() {
-        c.request_repaint();
+    if !send_pad(Pad::Overlay) {
+        REQ.store(true, Ordering::Relaxed);
+        if let Some(c) = CTX.get() {
+            c.request_repaint_of(ViewportId::ROOT);
+        }
     }
 }
 
 pub fn take_request() -> bool {
     REQ.swap(false, Ordering::Relaxed)
+}
+
+pub fn is_open() -> bool {
+    OPEN.load(Ordering::Relaxed)
+}
+
+/// Gives a controller press to the open panel; false when it's closed.
+pub fn send_pad(p: Pad) -> bool {
+    if !is_open() {
+        return false;
+    }
+    PADS.lock().unwrap().push(p);
+    if let Some(c) = CTX.get() {
+        c.request_repaint_of(id());
+    }
+    true
 }
 
 #[derive(Default, Clone)]
@@ -64,9 +85,11 @@ pub struct Snap {
     pub pids: Vec<u32>,
 }
 
+/// What the panel's controls ask for; run by the panel itself (`run`).
 #[derive(Debug, PartialEq)]
-pub enum Act {
-    Close,
+enum Act {
+    /// Put away; `front`: hand focus back to the game (not after focus moved elsewhere).
+    Close { front: bool },
     Screenshot,
     Hdr(bool),
     Volume(f32),
@@ -74,15 +97,23 @@ pub enum Act {
     ForceClose,
 }
 
+/// Work only the app can do (it owns the library and the game sessions).
+#[derive(Debug, PartialEq)]
+pub enum Job {
+    SaveNotes(i64, String),
+    Stop(i64, bool),
+}
+
 #[derive(Default)]
 pub struct Shared {
     pub open: bool,
     pub snap: Snap,
     /// Notes as they were when the panel opened.
-    pub notes_before: String,
-    pub pad: Vec<Pad>,
-    pub acts: Vec<Act>,
-    sel: usize,
+    notes_before: String,
+    /// The game window the panel was opened over.
+    game: Option<isize>,
+    pub jobs: Vec<Job>,
+    sel: Option<Item>,
     sure_force: bool,
     had_focus: bool,
 }
@@ -90,8 +121,64 @@ pub struct Shared {
 pub type Handle = Arc<Mutex<Shared>>;
 
 impl Shared {
-    pub fn reset(&mut self, snap: Snap) {
-        *self = Shared { open: true, notes_before: snap.notes.clone(), snap, ..Default::default() };
+    pub fn reset(&mut self, snap: Snap, game: Option<isize>) {
+        *self = Shared { open: true, notes_before: snap.notes.clone(), snap, game, ..Default::default() };
+        PADS.lock().unwrap().clear();
+        OPEN.store(true, Ordering::Relaxed);
+    }
+
+    fn sel_index(&self, list: &[Item]) -> usize {
+        self.sel.and_then(|s| list.iter().position(|i| *i == s)).unwrap_or(0)
+    }
+}
+
+/// Hides the panel; changed notes become a job for the app.
+pub fn close(ctx: &egui::Context, sh: &mut Shared, front: bool) {
+    if !sh.open {
+        return;
+    }
+    sh.open = false;
+    OPEN.store(false, Ordering::Relaxed);
+    if sh.snap.notes != sh.notes_before {
+        sh.jobs.push(Job::SaveNotes(sh.snap.id, sh.snap.notes.clone()));
+    }
+    ctx.send_viewport_cmd_to(id(), ViewportCommand::Visible(false));
+    sys::hide(sh.game.take().filter(|_| front));
+    wake_app();
+}
+
+fn wake_app() {
+    if let Some(c) = CTX.get() {
+        c.request_repaint_of(ViewportId::ROOT);
+    }
+}
+
+fn run(ctx: &egui::Context, sh: &mut Shared, a: Act) {
+    log::info!("overlay: {a:?}");
+    match a {
+        Act::Close { front } => close(ctx, sh, front),
+        Act::Screenshot => {
+            close(ctx, sh, true);
+            // Once the game is back in front.
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                crate::shots::trigger();
+            });
+        }
+        Act::Hdr(on) => {
+            std::thread::spawn(move || {
+                if let Err(e) = gamut_core::hdr::set(on) {
+                    log::warn!("overlay: HDR switch failed: {e:#}");
+                }
+            });
+        }
+        Act::Volume(v) => crate::volume::set(sh.snap.pids.clone(), v),
+        Act::CloseGame | Act::ForceClose => {
+            let force = a == Act::ForceClose;
+            close(ctx, sh, false);
+            sh.jobs.push(Job::Stop(sh.snap.id, force));
+            wake_app();
+        }
     }
 }
 
@@ -124,11 +211,11 @@ fn items(s: &Snap) -> Vec<Item> {
 /// One controller press; returns the action it asks for.
 fn pad(sh: &mut Shared, p: Pad) -> Option<Act> {
     let list = items(&sh.snap);
-    sh.sel = sh.sel.min(list.len() - 1);
-    let item = list[sh.sel];
+    let i = sh.sel_index(&list);
+    let item = list[i];
     match p {
-        Pad::Nav(Nav::Up) => sh.sel = sh.sel.saturating_sub(1),
-        Pad::Nav(Nav::Down) => sh.sel = (sh.sel + 1).min(list.len() - 1),
+        Pad::Nav(Nav::Up) => sh.sel = Some(list[i.saturating_sub(1)]),
+        Pad::Nav(Nav::Down) => sh.sel = Some(list[(i + 1).min(list.len() - 1)]),
         Pad::Nav(d @ (Nav::Left | Nav::Right)) if item == Item::Volume => {
             let v = (sh.snap.volume.unwrap_or(1.0) + if d == Nav::Left { -0.05 } else { 0.05 }).clamp(0.0, 1.0);
             sh.snap.volume = Some(v);
@@ -136,10 +223,10 @@ fn pad(sh: &mut Shared, p: Pad) -> Option<Act> {
         }
         Pad::Confirm => return press(sh, item),
         Pad::Back if sh.sure_force => sh.sure_force = false,
-        Pad::Back | Pad::Overlay => return Some(Act::Close),
+        Pad::Back | Pad::Overlay => return Some(Act::Close { front: true }),
         _ => {}
     }
-    if item != Item::Force {
+    if sh.sel.unwrap_or(item) != Item::Force {
         sh.sure_force = false;
     }
     None
@@ -160,7 +247,7 @@ fn press(sh: &mut Shared, item: Item) -> Option<Act> {
             sh.sure_force = true;
             None
         }
-        Item::Back => Some(Act::Close),
+        Item::Back => Some(Act::Close { front: true }),
     }
 }
 
@@ -191,37 +278,42 @@ fn draw(ui: &mut Ui, h: &Handle) {
         return;
     }
     ctx.request_repaint_after(std::time::Duration::from_secs(1));
-    for p in std::mem::take(&mut sh.pad) {
-        if let Some(a) = pad(sh, p) {
-            sh.acts.push(a);
-        }
-    }
-    // Clicking back into the game puts the panel away.
+    let mut acts: Vec<Act> = Vec::new();
+    let pads = std::mem::take(&mut *PADS.lock().unwrap());
+    acts.extend(pads.into_iter().filter_map(|p| pad(sh, p)));
+    // Clicking back into the game (or anywhere else) puts the panel away.
     match ctx.input(|i| i.viewport().focused) {
-        Some(true) => sh.had_focus = true,
+        Some(true) if !sh.had_focus => {
+            sh.had_focus = true;
+            log::info!("overlay: has focus");
+        }
         Some(false) if sh.had_focus => {
             sh.had_focus = false;
-            sh.acts.push(Act::Close);
+            acts.push(Act::Close { front: false });
         }
         _ => {}
     }
+    if ctx.input(|i| i.viewport().close_requested()) {
+        ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        acts.push(Act::Close { front: true });
+    }
     if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-        sh.acts.push(Act::Close);
+        acts.push(Act::Close { front: true });
     }
     let fill = ui.visuals().panel_fill;
     egui::Frame::NONE.fill(fill).inner_margin(16.0).show(ui, |ui| {
         ui.set_min_size(ui.available_size());
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| body(ui, sh));
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| body(ui, sh, &mut acts));
     });
-    if !sh.acts.is_empty() {
-        // The app handles them in its next pass.
-        if let Some(c) = CTX.get() {
-            c.request_repaint();
+    for a in acts {
+        if !sh.open {
+            break;
         }
+        run(&ctx, sh, a);
     }
 }
 
-fn body(ui: &mut Ui, sh: &mut Shared) {
+fn body(ui: &mut Ui, sh: &mut Shared, acts: &mut Vec<Act>) {
     let now = gamut_core::now();
     let local = now + gamut_core::utc_offset();
     let live = ((now - sh.snap.started) / 60).max(0);
@@ -272,8 +364,7 @@ fn body(ui: &mut Ui, sh: &mut Shared) {
     });
     ui.add_space(8.0);
     let list = items(&sh.snap);
-    sh.sel = sh.sel.min(list.len() - 1);
-    let sel = list[sh.sel];
+    let sel = list[sh.sel_index(&list)];
     let mut clicked = None;
     crate::theme::card(ui, "Actions", |ui| {
         let mark = |ui: &Ui, r: &egui::Response, it: Item| {
@@ -297,7 +388,7 @@ fn body(ui: &mut Ui, sh: &mut Shared) {
                     });
                     if r.inner.changed() {
                         sh.snap.volume = Some(v / 100.0);
-                        sh.acts.push(Act::Volume(v / 100.0));
+                        acts.push(Act::Volume(v / 100.0));
                     }
                     r.response
                 }
@@ -312,17 +403,18 @@ fn body(ui: &mut Ui, sh: &mut Shared) {
             ui.add_space(4.0);
         }
         if !sh.snap.can_shot {
-            ui.label(crate::theme::note("Steam takes this game's screenshots (F12)."));
+            ui.label(crate::theme::note("Screenshots: Steam's key for Steam games; F12 when it's on in Settings."));
         }
         if sh.snap.volume.is_none() {
             ui.label(crate::theme::note("Game volume shows once the game plays sound."));
         }
     });
     if let Some(it) = clicked {
-        sh.sel = list.iter().position(|i| *i == it).unwrap_or(0);
-        if let Some(a) = press(sh, it) {
-            sh.acts.push(a);
+        sh.sel = Some(it);
+        if it != Item::Force {
+            sh.sure_force = false;
         }
+        acts.extend(press(sh, it));
     }
     ui.add_space(6.0);
     ui.label(crate::theme::note("Ctrl+Shift+O or PS/View + L1 to close"));
@@ -335,12 +427,6 @@ pub fn show(ctx: &egui::Context, game: Option<isize>) {
     ctx.request_repaint_of(id());
 }
 
-/// Hides the panel and hands focus back to the game.
-pub fn hide(ctx: &egui::Context, game: Option<isize>) {
-    ctx.send_viewport_cmd_to(id(), ViewportCommand::Visible(false));
-    sys::hide(game);
-}
-
 /// The foreground app runs in exclusive fullscreen, where a window can't show over it.
 pub fn exclusive_fullscreen() -> bool {
     sys::exclusive_fullscreen()
@@ -351,7 +437,7 @@ mod sys {
     use windows_sys::Win32::Foundation::*;
     use windows_sys::Win32::Graphics::Gdi::*;
     use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId};
-    use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     use windows_sys::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -408,16 +494,20 @@ mod sys {
             mi.cbSize = size_of::<MONITORINFO>() as u32;
             GetMonitorInfoW(mon, &mut mi);
             let r = mi.rcMonitor;
-            let dpi = GetDpiForWindow(anchor).max(96) as f32 / 96.0;
+            // Per monitor: a DPI-unaware game's window always says 96.
+            let (mut dx, mut dy) = (96u32, 96u32);
+            GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+            let dpi = dx.max(96) as f32 / 96.0;
             let w = (width * dpi) as i32;
             let m = (24.0 * dpi) as i32;
             let h = (r.bottom - r.top - 2 * m).max(200);
-            SetWindowPos(p, HWND_TOPMOST, r.right - w - m, r.top + m, w, h, SWP_SHOWWINDOW);
+            let (x, y) = (r.right - w - m, r.top + m);
+            SetWindowPos(p, HWND_TOPMOST, x, y, w, h, SWP_SHOWWINDOW);
             // Kept out of screenshots and recordings.
             SetWindowDisplayAffinity(p, WDA_EXCLUDEFROMCAPTURE);
             front(p);
+            log::info!("overlay shown at {x},{y} {w}x{h} (scale {dpi}); in front: {}", GetForegroundWindow() == p);
         }
-        log::info!("overlay shown");
     }
 
     pub fn hide(game: Option<isize>) {
@@ -466,18 +556,18 @@ mod tests {
         assert_eq!(pad(&mut s, Pad::Confirm), Some(Act::Hdr(true)));
         pad(&mut s, Pad::Nav(Nav::Down));
         assert_eq!(pad(&mut s, Pad::Nav(Nav::Right)), Some(Act::Volume(0.55)));
-        assert_eq!(pad(&mut s, Pad::Back), Some(Act::Close));
+        assert_eq!(pad(&mut s, Pad::Back), Some(Act::Close { front: true }));
         for _ in 0..10 {
             pad(&mut s, Pad::Nav(Nav::Down));
         }
-        assert_eq!(items(&s.snap)[s.sel], Item::Back);
+        assert_eq!(s.sel, Some(Item::Back));
     }
 
     #[test]
     fn force_close_needs_two_presses() {
         let mut s = shared(false, None);
         assert_eq!(items(&s.snap), [Item::Hdr, Item::Close, Item::Force, Item::Back]);
-        s.sel = 2;
+        s.sel = Some(Item::Force);
         assert_eq!(pad(&mut s, Pad::Confirm), None);
         assert_eq!(pad(&mut s, Pad::Back), None, "Back cancels first");
         assert_eq!(pad(&mut s, Pad::Confirm), None);

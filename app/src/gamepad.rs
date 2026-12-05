@@ -366,6 +366,9 @@ fn run(tx: Sender<Pad>, ctx: egui::Context) {
                     crate::overlay::trigger();
                     continue;
                 }
+                if crate::overlay::send_pad(p) {
+                    continue;
+                }
                 let _ = tx.send(p);
                 ctx.request_repaint();
             }

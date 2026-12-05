@@ -419,8 +419,6 @@ pub struct GamutApp {
     shortcut_done: Option<Receiver<anyhow::Result<std::path::PathBuf>>>,
     /// The in-game overlay's state, shared with its window.
     overlay: crate::overlay::Handle,
-    /// The game window the overlay was opened over.
-    overlay_game: Option<isize>,
     /// When each running game was first seen running (unix seconds).
     seen_running: HashMap<i64, i64>,
     /// The taskbar jump list was filled this run.
@@ -642,7 +640,6 @@ impl GamutApp {
             drop_queue: Vec::new(),
             shortcut_done: None,
             overlay: Default::default(),
-            overlay_game: None,
             seen_running: HashMap::new(),
             jump_list_set: false,
             away_for: None,
