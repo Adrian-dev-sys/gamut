@@ -41,6 +41,7 @@ pub mod scripts;
 pub mod specialk;
 pub mod steam;
 pub mod steam_collections;
+pub mod steam_stats;
 pub mod status;
 pub mod sync;
 pub mod vdf;

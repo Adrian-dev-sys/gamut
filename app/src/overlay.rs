@@ -1,14 +1,27 @@
-//! In-game overlay: a topmost panel over the running game, opened with Ctrl+Shift+O or PS/Guide (View) + L1.
+//! In-game overlay: a topmost panel over the running game, opened with Alt+G or PS/Guide (View) + L1.
 //! A hidden egui viewport made at startup, so it can be shown while Gamut's window is minimized or in the tray.
+//! It never takes focus on its own (games pause or drop input when they lose it); only typing notes does.
 use crate::gamepad::Pad;
 use crate::ui::Nav;
-use egui::{RichText, Ui, ViewportBuilder, ViewportCommand, ViewportId};
+use egui::{vec2, Color32, ColorImage, RichText, TextureHandle, Ui, ViewportBuilder, ViewportCommand, ViewportId};
+use gamut_core::screenshots::Shot;
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
 
 pub const TITLE: &str = "Gamut overlay";
 /// Panel width in points.
 const WIDTH: f32 = 440.0;
+/// Slide in/out, seconds.
+const SLIDE: f32 = 0.2;
+/// Screenshots on the panel.
+pub const SHOTS: usize = 6;
+/// Close game / Force close: a second press counts after this long (not a double click) and until `ARM_FOR`.
+const ARM_GAP: f64 = 0.5;
+const ARM_FOR: f64 = 5.0;
+const ICON: f32 = 40.0;
 
 pub fn id() -> ViewportId {
     ViewportId::from_hash_of("gamut_overlay")
@@ -16,6 +29,8 @@ pub fn id() -> ViewportId {
 
 static REQ: AtomicBool = AtomicBool::new(false);
 static OPEN: AtomicBool = AtomicBool::new(false);
+/// A game runs and the overlay is on: Alt+G is ours.
+static ARMED: AtomicBool = AtomicBool::new(false);
 /// Controller presses for the open panel (straight from the gamepad thread: a hidden root repaints slowly).
 static PADS: Mutex<Vec<Pad>> = Mutex::new(Vec::new());
 static CTX: OnceLock<egui::Context> = OnceLock::new();
@@ -42,7 +57,15 @@ pub fn is_open() -> bool {
     OPEN.load(Ordering::Relaxed)
 }
 
-/// Gives a controller press to the open panel; false when it's closed.
+pub fn armed() -> bool {
+    ARMED.load(Ordering::Relaxed)
+}
+
+pub fn set_armed(on: bool) {
+    ARMED.store(on, Ordering::Relaxed);
+}
+
+/// Gives a controller press (or Esc) to the open panel; false when it's closed.
 pub fn send_pad(p: Pad) -> bool {
     if !is_open() {
         return false;
@@ -54,14 +77,31 @@ pub fn send_pad(p: Pad) -> bool {
     true
 }
 
+/// Seconds on a steady clock.
+fn clock() -> f64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs_f64()
+}
+
+#[derive(Default, Clone, Debug)]
+pub struct AchRow {
+    pub name: String,
+    pub description: String,
+    pub icon: String,
+    pub percent: Option<f32>,
+    /// (value, max) from Steam's stats.
+    pub progress: Option<(f32, f32)>,
+}
+
 #[derive(Default, Clone)]
 pub struct AchInfo {
     pub got: usize,
     pub total: usize,
-    /// Newest unlocks: (name, description).
-    pub recent: Vec<(String, String)>,
-    /// Locked ones most players have: (name, description, percent).
-    pub next: Vec<(String, String, Option<f32>)>,
+    pub recent: Vec<AchRow>,
+    /// Locked ones with the most progress (Steam stats; filled in after opening).
+    pub close: Vec<AchRow>,
+    /// Locked ones most players have.
+    pub common: Vec<AchRow>,
 }
 
 /// What the panel shows; filled by the app when it opens.
@@ -76,25 +116,26 @@ pub struct Snap {
     pub today_min: i64,
     pub ach: Option<AchInfo>,
     pub notes: String,
-    pub shots: usize,
-    /// Gamut takes this game's screenshots (Steam's take their own).
-    pub can_shot: bool,
-    pub hdr: Option<bool>,
-    /// None until read, or when the game plays no sound.
+    /// The game page's cover color.
+    pub tint: Option<Color32>,
+    /// Newest first, at most `SHOTS`.
+    pub shots: Vec<Shot>,
+    /// All of the game's screenshots (to notice new ones).
+    pub shot_count: usize,
+    /// None until read.
     pub volume: Option<f32>,
-    pub pids: Vec<u32>,
 }
 
 /// What the panel's controls ask for; run by the panel itself (`run`).
 #[derive(Debug, PartialEq)]
 enum Act {
-    /// Put away; `front`: hand focus back to the game (not after focus moved elsewhere).
+    /// Put away; `front`: hand focus back to the game if the panel has it.
     Close { front: bool },
     Screenshot,
-    Hdr(bool),
     Volume(f32),
     CloseGame,
     ForceClose,
+    View(Option<usize>),
 }
 
 /// Work only the app can do (it owns the library and the game sessions).
@@ -104,25 +145,46 @@ pub enum Job {
     Stop(i64, bool),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Slot {
+    Icon,
+    Thumb(usize),
+    View(usize),
+}
+
 #[derive(Default)]
 pub struct Shared {
     pub open: bool,
+    /// The window is up (also while sliding out).
+    shown: bool,
     pub snap: Snap,
-    /// Notes as they were when the panel opened.
+    /// Bumped on every opening; late image loads for an older one are dropped.
+    pub generation: u64,
     notes_before: String,
-    /// The game window the panel was opened over.
+    /// The game window the panel was opened over (None: Gamut was in front).
     game: Option<isize>,
+    /// The window in front at opening; another one coming to front puts the panel away.
+    front: Option<isize>,
     pub jobs: Vec<Job>,
     sel: Option<Item>,
-    sure_force: bool,
-    had_focus: bool,
+    shot_sel: usize,
+    /// Close game / Force close waiting for a second press, since when.
+    pending: Option<(Item, f64)>,
+    /// Slide start and direction.
+    slide: Option<(Instant, bool)>,
+    last_pos: f32,
+    /// Index into `snap.shots` shown full size.
+    view: Option<usize>,
+    loaded: Vec<(u64, Slot, ColorImage)>,
+    tex: HashMap<Slot, TextureHandle>,
 }
 
 pub type Handle = Arc<Mutex<Shared>>;
 
 impl Shared {
-    pub fn reset(&mut self, snap: Snap, game: Option<isize>) {
-        *self = Shared { open: true, notes_before: snap.notes.clone(), snap, game, ..Default::default() };
+    pub fn reset(&mut self, snap: Snap, game: Option<isize>, front: Option<isize>) {
+        let generation = self.generation + 1;
+        *self = Shared { open: true, shown: true, notes_before: snap.notes.clone(), snap, game, front, generation, slide: Some((Instant::now(), true)), ..Default::default() };
         PADS.lock().unwrap().clear();
         OPEN.store(true, Ordering::Relaxed);
     }
@@ -130,9 +192,53 @@ impl Shared {
     fn sel_index(&self, list: &[Item]) -> usize {
         self.sel.and_then(|s| list.iter().position(|i| *i == s)).unwrap_or(0)
     }
+
+    /// New screenshot list; their thumbnails load again.
+    pub fn set_shots(&mut self, shots: Vec<Shot>, count: usize) {
+        self.snap.shots = shots;
+        self.snap.shot_count = count;
+        self.tex.retain(|s, _| *s == Slot::Icon);
+        self.view = None;
+        self.shot_sel = self.shot_sel.min(self.snap.shots.len().saturating_sub(1));
+    }
+
+    /// 0 (hidden) to 1 (in place), and whether the slide is over.
+    fn slide_pos(&self) -> (f32, bool) {
+        let Some((start, inward)) = self.slide else { return (if self.open { 1.0 } else { 0.0 }, true) };
+        let p = (start.elapsed().as_secs_f32() / SLIDE).clamp(0.0, 1.0);
+        let pos = if inward { 1.0 - (1.0 - p).powi(3) } else { (1.0 - p).powi(3) };
+        (pos, p >= 1.0)
+    }
 }
 
-/// Hides the panel; changed notes become a job for the app.
+/// Loads pictures for opening `generation` of the panel (icon, thumbnails, a full-size shot) on a thread.
+pub fn load(h: &Handle, generation: u64, jobs: Vec<(Slot, PathBuf, u32)>) {
+    if jobs.is_empty() {
+        return;
+    }
+    let h = h.clone();
+    std::thread::spawn(move || {
+        for (slot, path, w) in jobs {
+            let Some(img) = crate::thumbs::load_large(&path, w) else { continue };
+            let mut sh = h.lock().unwrap();
+            if sh.generation != generation {
+                return;
+            }
+            sh.loaded.push((generation, slot, img));
+            drop(sh);
+            if let Some(c) = CTX.get() {
+                c.request_repaint_of(id());
+            }
+        }
+    });
+}
+
+/// The thumbnails of `snap.shots`.
+pub fn thumb_jobs(snap: &Snap) -> Vec<(Slot, PathBuf, u32)> {
+    snap.shots.iter().enumerate().map(|(i, s)| (Slot::Thumb(i), s.thumb.clone().filter(|t| t.exists()).unwrap_or_else(|| s.path.clone()), 400)).collect()
+}
+
+/// Puts the panel away (sliding out); changed notes become a job for the app.
 pub fn close(ctx: &egui::Context, sh: &mut Shared, front: bool) {
     if !sh.open {
         return;
@@ -142,9 +248,22 @@ pub fn close(ctx: &egui::Context, sh: &mut Shared, front: bool) {
     if sh.snap.notes != sh.notes_before {
         sh.jobs.push(Job::SaveNotes(sh.snap.id, sh.snap.notes.clone()));
     }
-    ctx.send_viewport_cmd_to(id(), ViewportCommand::Visible(false));
-    sys::hide(sh.game.take().filter(|_| front));
+    if sh.view.take().is_some() {
+        sys::expand(false);
+    }
+    if front {
+        sys::give_back(sh.game);
+    }
+    sh.slide = Some((Instant::now(), false));
+    ctx.request_repaint_of(id());
     wake_app();
+}
+
+/// Redraws the panel (after a worker filled something in).
+pub fn send_repaint() {
+    if let Some(c) = CTX.get() {
+        c.request_repaint_of(id());
+    }
 }
 
 fn wake_app() {
@@ -157,96 +276,131 @@ fn run(ctx: &egui::Context, sh: &mut Shared, a: Act) {
     log::info!("overlay: {a:?}");
     match a {
         Act::Close { front } => close(ctx, sh, front),
+        // The panel is kept out of captures, so it can stay up.
         Act::Screenshot => {
-            close(ctx, sh, true);
-            // Once the game is back in front.
-            std::thread::spawn(|| {
-                std::thread::sleep(std::time::Duration::from_millis(400));
-                crate::shots::trigger();
-            });
+            if let Some(g) = sh.game {
+                crate::shots::take_of(g, sh.snap.id);
+            }
         }
-        Act::Hdr(on) => {
-            std::thread::spawn(move || {
-                if let Err(e) = gamut_core::hdr::set(on) {
-                    log::warn!("overlay: HDR switch failed: {e:#}");
-                }
-            });
-        }
-        Act::Volume(v) => crate::volume::set(sh.snap.pids.clone(), v),
+        Act::Volume(v) => crate::volume::set(v),
         Act::CloseGame | Act::ForceClose => {
             let force = a == Act::ForceClose;
             close(ctx, sh, false);
             sh.jobs.push(Job::Stop(sh.snap.id, force));
             wake_app();
         }
+        Act::View(v) => {
+            if v.is_some() != sh.view.is_some() {
+                sys::expand(v.is_some());
+            }
+            sh.view = v;
+            if let Some(i) = v.filter(|i| !sh.tex.contains_key(&Slot::View(*i))) {
+                if let Some(h) = HANDLE.get() {
+                    load(h, sh.generation, vec![(Slot::View(i), sh.snap.shots[i].path.clone(), 2560)]);
+                }
+            }
+        }
     }
 }
+
+/// The panel's handle, for loads started from inside it.
+static HANDLE: OnceLock<Handle> = OnceLock::new();
 
 /// Controller-reachable rows.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Item {
     Shot,
-    Hdr,
+    Shots,
     Volume,
     Close,
     Force,
     Back,
 }
 
-fn items(s: &Snap) -> Vec<Item> {
+fn items(sh: &Shared) -> Vec<Item> {
     let mut v = Vec::new();
-    if s.can_shot {
+    if sh.game.is_some() {
         v.push(Item::Shot);
     }
-    if s.hdr.is_some() {
-        v.push(Item::Hdr);
+    if !sh.snap.shots.is_empty() {
+        v.push(Item::Shots);
     }
-    if s.volume.is_some() {
+    if sh.snap.volume.is_some() {
         v.push(Item::Volume);
     }
     v.extend([Item::Close, Item::Force, Item::Back]);
     v
 }
 
-/// One controller press; returns the action it asks for.
-fn pad(sh: &mut Shared, p: Pad) -> Option<Act> {
-    let list = items(&sh.snap);
+/// One controller press (or Esc) at time `now`; returns the action it asks for.
+fn pad(sh: &mut Shared, p: Pad, now: f64) -> Option<Act> {
+    if let Some(i) = sh.view {
+        let n = sh.snap.shots.len();
+        return match p {
+            Pad::Nav(Nav::Left) if i > 0 => Some(Act::View(Some(i - 1))),
+            Pad::Nav(Nav::Right) if i + 1 < n => Some(Act::View(Some(i + 1))),
+            Pad::Back | Pad::Confirm => Some(Act::View(None)),
+            Pad::Overlay => Some(Act::Close { front: true }),
+            _ => None,
+        };
+    }
+    let list = items(sh);
     let i = sh.sel_index(&list);
     let item = list[i];
-    match p {
-        Pad::Nav(Nav::Up) => sh.sel = Some(list[i.saturating_sub(1)]),
-        Pad::Nav(Nav::Down) => sh.sel = Some(list[(i + 1).min(list.len() - 1)]),
+    let act = match p {
+        Pad::Nav(Nav::Up) => {
+            sh.sel = Some(list[i.saturating_sub(1)]);
+            None
+        }
+        Pad::Nav(Nav::Down) => {
+            sh.sel = Some(list[(i + 1).min(list.len() - 1)]);
+            None
+        }
         Pad::Nav(d @ (Nav::Left | Nav::Right)) if item == Item::Volume => {
             let v = (sh.snap.volume.unwrap_or(1.0) + if d == Nav::Left { -0.05 } else { 0.05 }).clamp(0.0, 1.0);
             sh.snap.volume = Some(v);
-            return Some(Act::Volume(v));
+            Some(Act::Volume(v))
         }
-        Pad::Confirm => return press(sh, item),
-        Pad::Back if sh.sure_force => sh.sure_force = false,
-        Pad::Back | Pad::Overlay => return Some(Act::Close { front: true }),
-        _ => {}
-    }
-    if sh.sel.unwrap_or(item) != Item::Force {
-        sh.sure_force = false;
-    }
-    None
-}
-
-fn press(sh: &mut Shared, item: Item) -> Option<Act> {
-    match item {
-        Item::Shot => Some(Act::Screenshot),
-        Item::Hdr => {
-            let on = !sh.snap.hdr.unwrap_or(false);
-            sh.snap.hdr = Some(on);
-            Some(Act::Hdr(on))
-        }
-        Item::Volume => None,
-        Item::Close => Some(Act::CloseGame),
-        Item::Force if sh.sure_force => Some(Act::ForceClose),
-        Item::Force => {
-            sh.sure_force = true;
+        Pad::Nav(d @ (Nav::Left | Nav::Right)) if item == Item::Shots => {
+            let last = sh.snap.shots.len().saturating_sub(1);
+            sh.shot_sel = if d == Nav::Left { sh.shot_sel.saturating_sub(1) } else { (sh.shot_sel + 1).min(last) };
             None
         }
+        Pad::Confirm => return press(sh, item, now),
+        Pad::Back if sh.pending.is_some() => {
+            sh.pending = None;
+            None
+        }
+        Pad::Back | Pad::Overlay => Some(Act::Close { front: true }),
+        _ => None,
+    };
+    if sh.pending.is_some_and(|(it, _)| Some(it) != sh.sel.or(Some(item))) {
+        sh.pending = None;
+    }
+    act
+}
+
+fn press(sh: &mut Shared, item: Item, now: f64) -> Option<Act> {
+    if sh.pending.is_some_and(|(it, _)| it != item) {
+        sh.pending = None;
+    }
+    match item {
+        Item::Shot => Some(Act::Screenshot),
+        Item::Shots => Some(Act::View(Some(sh.shot_sel))),
+        Item::Volume => None,
+        Item::Close | Item::Force => match sh.pending {
+            Some((it, at)) if it == item => {
+                if now - at < ARM_GAP {
+                    return None;
+                }
+                sh.pending = None;
+                Some(if item == Item::Close { Act::CloseGame } else { Act::ForceClose })
+            }
+            _ => {
+                sh.pending = Some((item, now));
+                None
+            }
+        },
         Item::Back => Some(Act::Close { front: true }),
     }
 }
@@ -258,6 +412,7 @@ pub fn span(min: i64) -> String {
 
 /// Registers the (hidden) panel; call on every full pass so it always exists.
 pub fn register(ctx: &egui::Context, h: &Handle) {
+    let _ = HANDLE.set(h.clone());
     let builder = ViewportBuilder::default()
         .with_title(TITLE)
         .with_decorations(false)
@@ -265,6 +420,7 @@ pub fn register(ctx: &egui::Context, h: &Handle) {
         .with_taskbar(false)
         .with_resizable(false)
         .with_visible(false)
+        .with_active(false)
         .with_inner_size([WIDTH, 760.0]);
     let h = h.clone();
     ctx.show_viewport_deferred(id(), builder, move |ui, _| draw(ui, &h));
@@ -274,37 +430,67 @@ fn draw(ui: &mut Ui, h: &Handle) {
     let ctx = ui.ctx().clone();
     let mut guard = h.lock().unwrap();
     let sh = &mut *guard;
-    if !sh.open {
+    if !sh.shown {
         return;
     }
-    ctx.request_repaint_after(std::time::Duration::from_secs(1));
-    let mut acts: Vec<Act> = Vec::new();
-    let pads = std::mem::take(&mut *PADS.lock().unwrap());
-    acts.extend(pads.into_iter().filter_map(|p| pad(sh, p)));
-    // Clicking back into the game (or anywhere else) puts the panel away.
-    match ctx.input(|i| i.viewport().focused) {
-        Some(true) if !sh.had_focus => {
-            sh.had_focus = true;
-            log::info!("overlay: has focus");
+    let (pos, done) = sh.slide_pos();
+    if pos != sh.last_pos {
+        sys::slide(pos);
+        sh.last_pos = pos;
+    }
+    if done {
+        sh.slide = None;
+        if !sh.open {
+            sys::hide();
+            sh.shown = false;
+            sh.tex.clear();
+            return;
         }
-        Some(false) if sh.had_focus => {
-            sh.had_focus = false;
+    } else {
+        ctx.request_repaint();
+    }
+    for (generation, slot, img) in std::mem::take(&mut sh.loaded) {
+        if generation == sh.generation {
+            let tex = ctx.load_texture(format!("overlay_{slot:?}"), img, egui::TextureOptions::LINEAR);
+            sh.tex.insert(slot, tex);
+        }
+    }
+    let now = clock();
+    let mut acts: Vec<Act> = Vec::new();
+    if sh.open {
+        // Clock and session time; and noticing another window coming to front.
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        let pads = std::mem::take(&mut *PADS.lock().unwrap());
+        acts.extend(pads.into_iter().filter_map(|p| pad(sh, p, now)));
+        let fg = sys::foreground();
+        if fg.is_some() && fg != sh.front && fg != sys::panel_id() {
+            log::info!("overlay: another window came to front");
             acts.push(Act::Close { front: false });
         }
-        _ => {}
+        if sh.pending.is_some_and(|(_, at)| now - at > ARM_FOR) {
+            sh.pending = None;
+        }
+        if ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            acts.push(Act::Close { front: true });
+        }
     }
-    if ctx.input(|i| i.viewport().close_requested()) {
-        ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-        acts.push(Act::Close { front: true });
+    let tint = sh.snap.tint;
+    let paint = |ui: &mut Ui, sh: &mut Shared, acts: &mut Vec<Act>| {
+        let fill = crate::tint::mix(crate::theme::BG(), crate::tint::HEADER * 0.5);
+        egui::Frame::NONE.fill(fill).inner_margin(16.0).show(ui, |ui| {
+            ui.set_min_size(ui.available_size());
+            if let Some(i) = sh.view {
+                viewer(ui, sh, i, acts);
+            } else {
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| body(ui, sh, now, acts));
+            }
+        });
+    };
+    match tint {
+        Some(c) => crate::tint::scoped(c, 1.0, || paint(ui, sh, &mut acts)),
+        None => paint(ui, sh, &mut acts),
     }
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-        acts.push(Act::Close { front: true });
-    }
-    let fill = ui.visuals().panel_fill;
-    egui::Frame::NONE.fill(fill).inner_margin(16.0).show(ui, |ui| {
-        ui.set_min_size(ui.available_size());
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| body(ui, sh, &mut acts));
-    });
     for a in acts {
         if !sh.open {
             break;
@@ -313,118 +499,255 @@ fn draw(ui: &mut Ui, h: &Handle) {
     }
 }
 
-fn body(ui: &mut Ui, sh: &mut Shared, acts: &mut Vec<Act>) {
-    let now = gamut_core::now();
-    let local = now + gamut_core::utc_offset();
-    let live = ((now - sh.snap.started) / 60).max(0);
+/// An achievement's icon, or an empty square.
+fn ach_icon(ui: &mut Ui, url: &str) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ICON, ICON), egui::Sense::hover());
+    if url.starts_with("http") {
+        crate::page_images::keep(ui.ctx(), "overlay", url);
+        egui::Image::new(url).corner_radius(6).paint_at(ui, rect);
+    } else {
+        ui.painter().rect_filled(rect, 6.0, crate::theme::well());
+    }
+}
+
+fn ach_row(ui: &mut Ui, r: &AchRow, right: Option<String>, progress: bool) {
     ui.horizontal(|ui| {
-        ui.heading(RichText::new(&sh.snap.name).strong());
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(RichText::new(format!("{:02}:{:02}", local.rem_euclid(86_400) / 3600, local.rem_euclid(3600) / 60)).size(20.0));
+        ach_icon(ui, &r.icon);
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&r.name).strong());
+                if let Some(t) = right {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(crate::theme::note(&t)));
+                }
+            });
+            if !r.description.is_empty() {
+                ui.add(egui::Label::new(crate::theme::note(&r.description)).wrap());
+            }
+            if let (true, Some((v, max))) = (progress, r.progress) {
+                ui.add(egui::ProgressBar::new(v / max).desired_height(5.0).desired_width(ui.available_width()));
+            }
+        });
+    });
+    ui.add_space(4.0);
+}
+
+/// "45 / 100".
+fn amount(v: f32, max: f32) -> String {
+    if max <= 10.0 && (v.fract() != 0.0 || max.fract() != 0.0) { format!("{v:.1} / {max:.1}") } else { format!("{v:.0} / {max:.0}") }
+}
+
+fn body(ui: &mut Ui, sh: &mut Shared, now: f64, acts: &mut Vec<Act>) {
+    let unix = gamut_core::now();
+    let local = unix + gamut_core::utc_offset();
+    let live = ((unix - sh.snap.started) / 60).max(0);
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(56.0, 56.0), egui::Sense::hover());
+        match sh.tex.get(&Slot::Icon) {
+            Some(t) => {
+                egui::Image::new(t).corner_radius(8).fit_to_exact_size(rect.size()).paint_at(ui, rect);
+            }
+            None => {
+                ui.painter().rect_filled(rect, 8.0, crate::theme::well());
+            }
+        }
+        ui.vertical(|ui| {
+            ui.add(egui::Label::new(RichText::new(&sh.snap.name).heading().strong()).wrap());
+            let clock = format!("{:02}:{:02}", local.rem_euclid(86_400) / 3600, local.rem_euclid(3600) / 60);
+            ui.label(RichText::new(format!("{clock}  ·  playing for {}", span(live))).size(15.0));
         });
     });
     ui.add_space(8.0);
     crate::theme::card(ui, "This session", |ui| {
-        ui.label(RichText::new(format!("Playing for {}", span(live))).size(18.0));
         ui.label(format!("Today {}  ·  Total {}", span(sh.snap.today_min + live), span(sh.snap.total_min + live)));
-        for (i, b) in crate::gamepad::batteries().iter().enumerate() {
+        let pads = crate::gamepad::batteries();
+        for (i, b) in pads.iter().enumerate() {
             let what = if b.charging { " (charging)" } else { "" };
-            let n = if crate::gamepad::batteries().len() > 1 { format!(" {}", i + 1) } else { String::new() };
+            let n = if pads.len() > 1 { format!(" {}", i + 1) } else { String::new() };
             ui.label(format!("Controller{n}: {}%{what}", b.percent));
         }
     });
     if let Some(a) = &sh.snap.ach {
         ui.add_space(8.0);
         crate::theme::card(ui, "Achievements", |ui| {
-            ui.label(format!("{} of {}", a.got, a.total));
-            ui.add(egui::ProgressBar::new(if a.total > 0 { a.got as f32 / a.total as f32 } else { 0.0 }).desired_height(6.0));
-            if !a.recent.is_empty() {
-                ui.add_space(4.0);
-                ui.label(crate::theme::note("Recently unlocked"));
-                for (n, d) in &a.recent {
-                    ui.label(RichText::new(n).strong()).on_hover_text(d);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("{} of {}", a.got, a.total)).strong());
+                ui.add(egui::ProgressBar::new(if a.total > 0 { a.got as f32 / a.total as f32 } else { 0.0 }).desired_height(6.0));
+            });
+            if !a.close.is_empty() {
+                ui.add_space(6.0);
+                ui.label(crate::theme::note("Close to getting"));
+                for r in &a.close {
+                    let (v, max) = r.progress.unwrap_or((0.0, 1.0));
+                    ach_row(ui, r, Some(amount(v, max)), true);
+                }
+            } else if !a.common.is_empty() {
+                ui.add_space(6.0);
+                ui.label(crate::theme::note("Most players have"));
+                for r in &a.common {
+                    ach_row(ui, r, r.percent.map(|p| format!("{p:.0}%")), false);
                 }
             }
-            if !a.next.is_empty() {
-                ui.add_space(4.0);
-                ui.label(crate::theme::note("Most players have"));
-                for (n, d, p) in &a.next {
-                    let pct = p.map(|p| format!("  {p:.0}%")).unwrap_or_default();
-                    ui.label(RichText::new(format!("{n}{pct}")).strong());
-                    if !d.is_empty() {
-                        ui.label(crate::theme::note(d));
-                    }
+            if !a.recent.is_empty() {
+                ui.add_space(6.0);
+                ui.label(crate::theme::note("Recently unlocked"));
+                for r in &a.recent {
+                    ach_row(ui, r, None, false);
                 }
             }
         });
     }
-    ui.add_space(8.0);
-    crate::theme::card(ui, "Notes", |ui| {
-        ui.add(egui::TextEdit::multiline(&mut sh.snap.notes).desired_rows(4).desired_width(f32::INFINITY).hint_text("Passwords, routes, where you stopped…"));
-    });
-    ui.add_space(8.0);
-    let list = items(&sh.snap);
+    let list = items(sh);
     let sel = list[sh.sel_index(&list)];
     let mut clicked = None;
-    crate::theme::card(ui, "Actions", |ui| {
-        let mark = |ui: &Ui, r: &egui::Response, it: Item| {
-            if it == sel {
-                ui.painter().rect_stroke(r.rect.expand(3.0), 6.0, ui.visuals().selection.stroke, egui::StrokeKind::Outside);
+    let mark = |ui: &Ui, r: &egui::Response, it: Item| {
+        if it == sel {
+            ui.painter().rect_stroke(r.rect.expand(3.0), 6.0, ui.visuals().selection.stroke, egui::StrokeKind::Outside);
+        }
+    };
+    let full = |ui: &mut Ui, text: String| ui.add_sized([ui.available_width(), 32.0], egui::Button::new(text));
+    ui.add_space(8.0);
+    crate::theme::card(ui, "Screenshots", |ui| {
+        if sh.game.is_some() {
+            let session = sh.snap.shots.iter().filter(|s| s.taken >= sh.snap.started).count();
+            let extra = if session > 0 { format!("  ({session} this session)") } else { String::new() };
+            let r = full(ui, format!("Take a screenshot{extra}"));
+            mark(ui, &r, Item::Shot);
+            if r.clicked() {
+                clicked = Some(Item::Shot);
             }
-        };
-        let full = |ui: &mut Ui, text: String| ui.add_sized([ui.available_width(), 32.0], egui::Button::new(text));
-        for it in list.iter().copied() {
-            let r = match it {
-                Item::Shot => {
-                    let shots = if sh.snap.shots > 0 { format!("  ({} this session)", sh.snap.shots) } else { String::new() };
-                    full(ui, format!("Take a screenshot{shots}"))
-                }
-                Item::Hdr => full(ui, format!("HDR: {}", if sh.snap.hdr == Some(true) { "on" } else { "off" })),
-                Item::Volume => {
-                    let mut v = sh.snap.volume.unwrap_or(1.0) * 100.0;
-                    let r = ui.horizontal(|ui| {
-                        ui.label("Game volume");
-                        ui.add(egui::Slider::new(&mut v, 0.0..=100.0).suffix("%").fixed_decimals(0))
-                    });
-                    if r.inner.changed() {
-                        sh.snap.volume = Some(v / 100.0);
-                        acts.push(Act::Volume(v / 100.0));
+            ui.add_space(6.0);
+        }
+        if sh.snap.shots.is_empty() {
+            ui.label(crate::theme::note("None yet."));
+            return;
+        }
+        let gap = 6.0;
+        let w = ((ui.available_width() - 2.0 * gap) / 3.0).floor();
+        let size = vec2(w, (w * 9.0 / 16.0).round());
+        for row in 0..sh.snap.shots.len().div_ceil(3) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for i in row * 3..(row * 3 + 3).min(sh.snap.shots.len()) {
+                    let (rect, r) = ui.allocate_exact_size(size, egui::Sense::click());
+                    match sh.tex.get(&Slot::Thumb(i)) {
+                        Some(t) => {
+                            egui::Image::new(t).corner_radius(4).maintain_aspect_ratio(false).paint_at(ui, rect);
+                        }
+                        None => {
+                            ui.painter().rect_filled(rect, 4.0, crate::theme::well());
+                        }
                     }
-                    r.response
+                    if r.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if sel == Item::Shots && i == sh.shot_sel {
+                        ui.painter().rect_stroke(rect.expand(2.0), 5.0, ui.visuals().selection.stroke, egui::StrokeKind::Outside);
+                    }
+                    if r.clicked() {
+                        sh.sel = Some(Item::Shots);
+                        sh.shot_sel = i;
+                        acts.push(Act::View(Some(i)));
+                    }
                 }
-                Item::Close => full(ui, "Close game".into()),
-                Item::Force => full(ui, if sh.sure_force { "Force close: press again to end it".into() } else { "Force close".into() }),
-                Item::Back => full(ui, "Back to game".into()),
-            };
+            });
+            ui.add_space(gap);
+        }
+    });
+    ui.add_space(8.0);
+    crate::theme::card(ui, "Notes", |ui| {
+        let r = ui.add(egui::TextEdit::multiline(&mut sh.snap.notes).desired_rows(4).desired_width(f32::INFINITY).hint_text("Passwords, routes, where you stopped…"));
+        // Typing needs the keyboard: only now does the panel take focus from the game.
+        if r.clicked() || r.gained_focus() {
+            sys::activate();
+        }
+    });
+    ui.add_space(8.0);
+    crate::theme::card(ui, "Actions", |ui| {
+        if let Some(vol) = sh.snap.volume {
+            let mut v = vol * 100.0;
+            let r = ui.horizontal(|ui| {
+                ui.label("Volume");
+                ui.spacing_mut().slider_width = ui.available_width() - 60.0;
+                ui.add(egui::Slider::new(&mut v, 0.0..=100.0).suffix("%").fixed_decimals(0))
+            });
+            if r.inner.changed() {
+                sh.snap.volume = Some(v / 100.0);
+                acts.push(Act::Volume(v / 100.0));
+            }
+            mark(ui, &r.response, Item::Volume);
+            ui.add_space(6.0);
+        }
+        let waiting = |it: Item| sh.pending.is_some_and(|(p, _)| p == it);
+        for (it, text, again) in [(Item::Close, "Close game", "Close game: press again to close it"), (Item::Force, "Force close", "Force close: press again to end it")] {
+            let r = full(ui, if waiting(it) { again.into() } else { text.into() });
             mark(ui, &r, it);
-            if it != Item::Volume && r.clicked() {
+            if r.clicked() {
                 clicked = Some(it);
             }
             ui.add_space(4.0);
         }
-        if !sh.snap.can_shot {
-            ui.label(crate::theme::note("Screenshots: Steam's key for Steam games; F12 when it's on in Settings."));
-        }
-        if sh.snap.volume.is_none() {
-            ui.label(crate::theme::note("Game volume shows once the game plays sound."));
+        let r = full(ui, "Back to game".into());
+        mark(ui, &r, Item::Back);
+        if r.clicked() {
+            clicked = Some(Item::Back);
         }
     });
     if let Some(it) = clicked {
         sh.sel = Some(it);
-        if it != Item::Force {
-            sh.sure_force = false;
-        }
-        acts.extend(press(sh, it));
+        acts.extend(press(sh, it, now));
     }
     ui.add_space(6.0);
-    ui.label(crate::theme::note("Ctrl+Shift+O or PS/View + L1 to close"));
+    ui.label(crate::theme::note("Alt+G, Esc or PS/View + L1 to close"));
 }
 
-/// Shows the panel on the game's monitor and gives it focus; `game` is the game's window.
-pub fn show(ctx: &egui::Context, game: Option<isize>) {
+/// One screenshot over the whole (widened) window.
+fn viewer(ui: &mut Ui, sh: &mut Shared, i: usize, acts: &mut Vec<Act>) {
+    let n = sh.snap.shots.len();
+    let Some(shot) = sh.snap.shots.get(i) else {
+        acts.push(Act::View(None));
+        return;
+    };
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(&sh.snap.name).strong());
+        ui.label(crate::theme::note(&format!("{} / {n}  ·  {}  ·  Left/Right, B or Esc", i + 1, crate::achievements::unlock_date(shot.taken))));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button("Close").clicked() {
+                acts.push(Act::View(None));
+            }
+            if ui.add_enabled(i + 1 < n, egui::Button::new("›")).clicked() {
+                acts.push(Act::View(Some(i + 1)));
+            }
+            if ui.add_enabled(i > 0, egui::Button::new("‹")).clicked() {
+                acts.push(Act::View(Some(i - 1)));
+            }
+        });
+    });
+    ui.add_space(8.0);
+    let area = ui.available_rect_before_wrap();
+    let r = ui.allocate_rect(area, egui::Sense::click());
+    let tex = sh.tex.get(&Slot::View(i)).or_else(|| sh.tex.get(&Slot::Thumb(i)));
+    match tex {
+        Some(t) => {
+            let s = t.size_vec2();
+            let scale = (area.width() / s.x).min(area.height() / s.y);
+            let rect = egui::Rect::from_center_size(area.center(), s * scale);
+            egui::Image::new(t).corner_radius(6).paint_at(ui, rect);
+        }
+        None => {
+            ui.put(area, egui::Spinner::new());
+        }
+    }
+    if r.clicked() {
+        acts.push(Act::View(None));
+    }
+}
+
+/// Shows the panel on the game's monitor without taking focus; `game` is the game's window.
+pub fn show(game: Option<isize>) {
     sys::place(game, WIDTH);
-    ctx.send_viewport_cmd_to(id(), ViewportCommand::Visible(true));
-    ctx.request_repaint_of(id());
+    if let Some(c) = CTX.get() {
+        c.request_repaint_of(id());
+    }
 }
 
 /// The foreground app runs in exclusive fullscreen, where a window can't show over it.
@@ -432,14 +755,31 @@ pub fn exclusive_fullscreen() -> bool {
     sys::exclusive_fullscreen()
 }
 
+/// The window in front.
+pub fn foreground() -> Option<isize> {
+    sys::foreground()
+}
+
 #[cfg(windows)]
 mod sys {
+    use std::sync::Mutex;
     use windows_sys::Win32::Foundation::*;
+    use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
     use windows_sys::Win32::Graphics::Gdi::*;
     use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId};
     use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     use windows_sys::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+    /// Where the panel goes: its rect (x, y, w, h), the viewer's, and the monitor's right edge.
+    #[derive(Clone, Copy)]
+    struct Spot {
+        panel: RECT,
+        big: RECT,
+        right: i32,
+        wide: bool,
+    }
+    static SPOT: Mutex<Option<Spot>> = Mutex::new(None);
 
     /// The panel's window (hidden windows included).
     fn panel() -> Option<HWND> {
@@ -465,6 +805,16 @@ mod sys {
         (!h.is_null()).then_some(h)
     }
 
+    pub fn panel_id() -> Option<isize> {
+        panel().map(|h| h as isize)
+    }
+
+    pub fn foreground() -> Option<isize> {
+        // SAFETY: plain query.
+        let h = unsafe { GetForegroundWindow() };
+        (!h.is_null()).then_some(h as isize)
+    }
+
     /// Foreground for `h` even without a recent input event of ours (the chord comes from another thread).
     fn front(h: HWND) {
         // SAFETY: plain window calls; the input attachment is undone right away.
@@ -478,6 +828,15 @@ mod sys {
             if attach {
                 AttachThreadInput(me, them, 0);
             }
+        }
+    }
+
+    fn set_style(p: HWND, no_activate: bool) {
+        // SAFETY: plain style change on our own window.
+        unsafe {
+            let ex = GetWindowLongPtrW(p, GWL_EXSTYLE);
+            let flag = WS_EX_NOACTIVATE as isize;
+            SetWindowLongPtrW(p, GWL_EXSTYLE, if no_activate { ex | flag } else { ex & !flag });
         }
     }
 
@@ -501,24 +860,80 @@ mod sys {
             let w = (width * dpi) as i32;
             let m = (24.0 * dpi) as i32;
             let h = (r.bottom - r.top - 2 * m).max(200);
-            let (x, y) = (r.right - w - m, r.top + m);
-            SetWindowPos(p, HWND_TOPMOST, x, y, w, h, SWP_SHOWWINDOW);
+            let panel = RECT { left: r.right - w - m, top: r.top + m, right: r.right - m, bottom: r.top + m + h };
+            let big = RECT { left: r.left + m, top: r.top + m, right: r.right - m, bottom: r.bottom - m };
+            *SPOT.lock().unwrap() = Some(Spot { panel, big, right: r.right, wide: false });
+            set_style(p, true);
+            // Our own slide instead of Windows' fade; rounded corners on Windows 11.
+            let off: i32 = 1;
+            DwmSetWindowAttribute(p, DWMWA_TRANSITIONS_FORCEDISABLED as u32, &off as *const i32 as _, 4);
+            let round = DWMWCP_ROUND;
+            DwmSetWindowAttribute(p, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &round as *const _ as _, 4);
             // Kept out of screenshots and recordings.
             SetWindowDisplayAffinity(p, WDA_EXCLUDEFROMCAPTURE);
-            front(p);
-            log::info!("overlay shown at {x},{y} {w}x{h} (scale {dpi}); in front: {}", GetForegroundWindow() == p);
+            SetWindowPos(p, HWND_TOPMOST, panel.left, panel.top, w, h, SWP_NOACTIVATE);
+            slide(0.0);
+            log::info!("overlay shown at {},{} {w}x{h} (scale {dpi}); game still in front: {}", panel.left, panel.top, game.is_none_or(|g| GetForegroundWindow() as isize == g));
         }
     }
 
-    pub fn hide(game: Option<isize>) {
+    /// `pos` 0 = partly past the monitor's right edge (clipped there), 1 = in place.
+    pub fn slide(pos: f32) {
+        let (Some(p), Some(s)) = (panel(), *SPOT.lock().unwrap()) else { return };
+        if s.wide {
+            return;
+        }
+        let r = s.panel;
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        // Under half of it past the edge, so Windows never moves it to the next monitor's DPI.
+        let x = r.left + ((1.0 - pos) * (w * 2 / 5 + (s.right - r.right)) as f32) as i32;
+        // SAFETY: our own window; the region belongs to the window afterwards.
+        unsafe {
+            SetWindowPos(p, HWND_TOPMOST, x, r.top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            let vis = (s.right - x).min(w);
+            SetWindowRgn(p, if vis < w { CreateRectRgn(0, 0, vis, h) } else { std::ptr::null_mut() }, 1);
+        }
+    }
+
+    /// The viewer's size (most of the monitor) or the panel's.
+    pub fn expand(on: bool) {
+        let (Some(p), Some(s)) = (panel(), SPOT.lock().unwrap().as_mut().map(|s| { s.wide = on; *s })) else { return };
+        let r = if on { s.big } else { s.panel };
+        // SAFETY: our own window.
+        unsafe {
+            SetWindowRgn(p, std::ptr::null_mut(), 1);
+            SetWindowPos(p, HWND_TOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE);
+        }
+    }
+
+    /// Lets the panel take keyboard focus (for typing notes).
+    pub fn activate() {
+        if let Some(p) = panel() {
+            // SAFETY: plain query.
+            if unsafe { GetForegroundWindow() } != p {
+                set_style(p, false);
+                front(p);
+            }
+        }
+    }
+
+    /// Focus back to the game, if the panel took it.
+    pub fn give_back(game: Option<isize>) {
+        let (Some(p), Some(g)) = (panel(), game) else { return };
+        // SAFETY: plain window queries; `front` only needs a window handle.
+        unsafe {
+            if GetForegroundWindow() == p && IsWindow(g as HWND) != 0 {
+                front(g as HWND);
+            }
+        }
+    }
+
+    pub fn hide() {
         if let Some(p) = panel() {
             // SAFETY: valid handle.
-            unsafe { ShowWindow(p, SW_HIDE) };
-        }
-        if let Some(g) = game {
-            // SAFETY: `front` checks nothing about `g` beyond being a window handle.
-            if unsafe { IsWindow(g as HWND) } != 0 {
-                front(g as HWND);
+            unsafe {
+                ShowWindow(p, SW_HIDE);
+                SetWindowRgn(p, std::ptr::null_mut(), 0);
             }
         }
         log::info!("overlay hidden");
@@ -534,7 +949,17 @@ mod sys {
 #[cfg(not(windows))]
 mod sys {
     pub fn place(_: Option<isize>, _: f32) {}
-    pub fn hide(_: Option<isize>) {}
+    pub fn slide(_: f32) {}
+    pub fn expand(_: bool) {}
+    pub fn activate() {}
+    pub fn give_back(_: Option<isize>) {}
+    pub fn hide() {}
+    pub fn panel_id() -> Option<isize> {
+        None
+    }
+    pub fn foreground() -> Option<isize> {
+        None
+    }
     pub fn exclusive_fullscreen() -> bool {
         false
     }
@@ -544,39 +969,56 @@ mod sys {
 mod tests {
     use super::*;
 
-    fn shared(can_shot: bool, volume: Option<f32>) -> Shared {
-        Shared { open: true, snap: Snap { can_shot, hdr: Some(false), volume, ..Default::default() }, ..Default::default() }
+    fn shared(game: bool, shots: usize, volume: Option<f32>) -> Shared {
+        let shot = |i: i64| Shot { game_id: 1, path: format!("{i}.webp").into(), thumb: None, taken: i, steam: false };
+        let snap = Snap { volume, shots: (0..shots as i64).map(shot).collect(), ..Default::default() };
+        Shared { open: true, game: game.then_some(1), snap, ..Default::default() }
     }
 
     #[test]
     fn controller_moves_and_presses() {
-        let mut s = shared(true, Some(0.5));
-        assert_eq!(pad(&mut s, Pad::Confirm), Some(Act::Screenshot));
-        pad(&mut s, Pad::Nav(Nav::Down));
-        assert_eq!(pad(&mut s, Pad::Confirm), Some(Act::Hdr(true)));
-        pad(&mut s, Pad::Nav(Nav::Down));
-        assert_eq!(pad(&mut s, Pad::Nav(Nav::Right)), Some(Act::Volume(0.55)));
-        assert_eq!(pad(&mut s, Pad::Back), Some(Act::Close { front: true }));
+        let mut s = shared(true, 3, Some(0.5));
+        assert_eq!(items(&s), [Item::Shot, Item::Shots, Item::Volume, Item::Close, Item::Force, Item::Back]);
+        assert_eq!(pad(&mut s, Pad::Confirm, 0.0), Some(Act::Screenshot));
+        pad(&mut s, Pad::Nav(Nav::Down), 0.0);
+        pad(&mut s, Pad::Nav(Nav::Right), 0.0);
+        assert_eq!(pad(&mut s, Pad::Confirm, 0.0), Some(Act::View(Some(1))));
+        s.view = Some(1);
+        assert_eq!(pad(&mut s, Pad::Nav(Nav::Right), 0.0), Some(Act::View(Some(2))));
+        assert_eq!(pad(&mut s, Pad::Back, 0.0), Some(Act::View(None)), "Back leaves the viewer first");
+        s.view = None;
+        pad(&mut s, Pad::Nav(Nav::Down), 0.0);
+        assert_eq!(pad(&mut s, Pad::Nav(Nav::Right), 0.0), Some(Act::Volume(0.55)));
+        assert_eq!(pad(&mut s, Pad::Back, 0.0), Some(Act::Close { front: true }));
         for _ in 0..10 {
-            pad(&mut s, Pad::Nav(Nav::Down));
+            pad(&mut s, Pad::Nav(Nav::Down), 0.0);
         }
         assert_eq!(s.sel, Some(Item::Back));
     }
 
     #[test]
-    fn force_close_needs_two_presses() {
-        let mut s = shared(false, None);
-        assert_eq!(items(&s.snap), [Item::Hdr, Item::Close, Item::Force, Item::Back]);
+    fn closing_the_game_needs_a_second_press() {
+        let mut s = shared(false, 0, None);
+        assert_eq!(items(&s), [Item::Close, Item::Force, Item::Back]);
+        assert_eq!(pad(&mut s, Pad::Confirm, 10.0), None);
+        assert_eq!(pad(&mut s, Pad::Confirm, 10.1), None, "too soon: a double click");
+        assert_eq!(pad(&mut s, Pad::Confirm, 11.0), Some(Act::CloseGame));
         s.sel = Some(Item::Force);
-        assert_eq!(pad(&mut s, Pad::Confirm), None);
-        assert_eq!(pad(&mut s, Pad::Back), None, "Back cancels first");
-        assert_eq!(pad(&mut s, Pad::Confirm), None);
-        assert_eq!(pad(&mut s, Pad::Confirm), Some(Act::ForceClose));
+        assert_eq!(pad(&mut s, Pad::Confirm, 20.0), None);
+        assert_eq!(pad(&mut s, Pad::Back, 20.5), None, "Back cancels first");
+        assert_eq!(pad(&mut s, Pad::Confirm, 21.0), None);
+        pad(&mut s, Pad::Nav(Nav::Up), 21.5);
+        assert_eq!(s.pending, None, "moving away cancels");
+        pad(&mut s, Pad::Nav(Nav::Down), 22.0);
+        assert_eq!(pad(&mut s, Pad::Confirm, 22.0), None);
+        assert_eq!(pad(&mut s, Pad::Confirm, 23.0), Some(Act::ForceClose));
     }
 
     #[test]
-    fn spans() {
+    fn spans_and_amounts() {
         assert_eq!(span(5), "5 min");
         assert_eq!(span(125), "2h 05m");
+        assert_eq!(amount(45.0, 100.0), "45 / 100");
+        assert_eq!(amount(2.5, 10.0), "2.5 / 10.0");
     }
 }

@@ -129,6 +129,14 @@ impl ShotsView {
         self.all.iter().filter(|s| s.game_id == game).count()
     }
 
+    /// `game`'s newest `n` shots, newest first.
+    pub fn recent(&self, game: i64, n: usize) -> Vec<Shot> {
+        let mut v: Vec<Shot> = self.all.iter().filter(|s| s.game_id == game).cloned().collect();
+        v.sort_by_key(|s| std::cmp::Reverse(s.taken));
+        v.truncate(n);
+        v
+    }
+
     /// Uploads finished decodes and drops textures unseen for a while.
     pub fn begin_frame(&mut self, ctx: &egui::Context) {
         self.frame += 1;

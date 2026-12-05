@@ -1,10 +1,10 @@
-//! A game's own volume in the Windows mixer: its processes' audio sessions on the default output device.
+//! The system volume: the default output device's master level, as the taskbar's volume slider sets it.
 use crossbeam_channel::{unbounded, Sender};
 use std::sync::OnceLock;
 
 enum Msg {
-    Get(Vec<u32>, Box<dyn FnOnce(Option<f32>) + Send>),
-    Set(Vec<u32>, f32),
+    Get(Box<dyn FnOnce(Option<f32>) + Send>),
+    Set(f32),
 }
 
 /// One COM thread for all calls; slider drags are coalesced to the last value.
@@ -36,27 +36,27 @@ fn worker() -> &'static Sender<Msg> {
 
 fn run(m: Msg) {
     match m {
-        Msg::Get(pids, done) => done(sys::get(&pids)),
-        Msg::Set(pids, v) => {
-            if let Err(e) = sys::set(&pids, v) {
+        Msg::Get(done) => done(sys::get().map_err(|e| log::warn!("volume: {e:#}")).ok()),
+        Msg::Set(v) => {
+            if let Err(e) = sys::set(v) {
                 log::warn!("volume: {e:#}");
             }
         }
     }
 }
 
-/// The game's volume (0–1), or None when none of `pids` is playing sound; `done` runs on the worker.
-pub fn get(pids: Vec<u32>, done: impl FnOnce(Option<f32>) + Send + 'static) {
-    let _ = worker().send(Msg::Get(pids, Box::new(done)));
+/// The system volume (0–1), None without an output device; `done` runs on the worker.
+pub fn get(done: impl FnOnce(Option<f32>) + Send + 'static) {
+    let _ = worker().send(Msg::Get(Box::new(done)));
 }
 
-pub fn set(pids: Vec<u32>, v: f32) {
-    let _ = worker().send(Msg::Set(pids, v.clamp(0.0, 1.0)));
+pub fn set(v: f32) {
+    let _ = worker().send(Msg::Set(v.clamp(0.0, 1.0)));
 }
 
 #[cfg(windows)]
 mod sys {
-    use windows::core::Interface;
+    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
     use windows::Win32::Media::Audio::*;
     use windows::Win32::System::Com::*;
 
@@ -67,39 +67,22 @@ mod sys {
         }
     }
 
-    /// The sessions of `pids` on the default output device.
-    fn sessions(pids: &[u32]) -> windows::core::Result<Vec<ISimpleAudioVolume>> {
+    fn endpoint() -> windows::core::Result<IAudioEndpointVolume> {
         // SAFETY: COM calls on an initialized thread; interfaces are released on drop.
         unsafe {
             let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-            let dev = en.GetDefaultAudioEndpoint(eRender, eConsole)?;
-            let mgr: IAudioSessionManager2 = dev.Activate(CLSCTX_ALL, None)?;
-            let list = mgr.GetSessionEnumerator()?;
-            let mut out = Vec::new();
-            for i in 0..list.GetCount()? {
-                let Ok(s) = list.GetSession(i) else { continue };
-                let Ok(s2) = s.cast::<IAudioSessionControl2>() else { continue };
-                if s2.GetProcessId().is_ok_and(|p| pids.contains(&p)) {
-                    if let Ok(v) = s.cast::<ISimpleAudioVolume>() {
-                        out.push(v);
-                    }
-                }
-            }
-            Ok(out)
+            en.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate(CLSCTX_ALL, None)
         }
     }
 
-    pub fn get(pids: &[u32]) -> Option<f32> {
-        let s = sessions(pids).ok()?;
+    pub fn get() -> anyhow::Result<f32> {
         // SAFETY: valid interface.
-        s.iter().filter_map(|v| unsafe { v.GetMasterVolume() }.ok()).reduce(f32::max)
+        Ok(unsafe { endpoint()?.GetMasterVolumeLevelScalar()? })
     }
 
-    pub fn set(pids: &[u32], v: f32) -> anyhow::Result<()> {
-        for s in sessions(pids)? {
-            // SAFETY: valid interface; a null event context is allowed.
-            unsafe { s.SetMasterVolume(v, std::ptr::null())? };
-        }
+    pub fn set(v: f32) -> anyhow::Result<()> {
+        // SAFETY: valid interface; a null event context is allowed.
+        unsafe { endpoint()?.SetMasterVolumeLevelScalar(v, std::ptr::null())? };
         Ok(())
     }
 }
@@ -107,10 +90,10 @@ mod sys {
 #[cfg(not(windows))]
 mod sys {
     pub fn init() {}
-    pub fn get(_: &[u32]) -> Option<f32> {
-        None
+    pub fn get() -> anyhow::Result<f32> {
+        anyhow::bail!("no system volume here")
     }
-    pub fn set(_: &[u32], _: f32) -> anyhow::Result<()> {
+    pub fn set(_: f32) -> anyhow::Result<()> {
         Ok(())
     }
 }

@@ -85,7 +85,7 @@ pub struct Config {
     pub no_screenshot_key: bool,
     /// No shutter sound when a screenshot is taken.
     pub no_screenshot_sound: bool,
-    /// Ctrl+Shift+O and PS/View + L1 don't open the in-game overlay.
+    /// Alt+G and PS/View + L1 don't open the in-game overlay.
     pub no_overlay: bool,
     /// DLsite lookups include 18+ works (sends DLsite's age confirmation).
     pub dlsite_adult: bool,

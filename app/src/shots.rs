@@ -1,32 +1,40 @@
-//! F12 screenshots for non-Steam games: a low-level keyboard hook that only watches F12 and the overlay's
-//! Ctrl+Shift+O (never swallows them),
-//! the game in front, capture, save, and a popup. Steam games keep Steam's own F12.
+//! F12 screenshots for non-Steam games: a low-level keyboard hook that watches F12 (never swallowed) and the
+//! overlay's Alt+G and Esc (swallowed only while a game runs / the overlay is open),
+//! the game in front, capture, save, and a popup. Steam games keep Steam's own F12; the overlay's button takes any.
 use gamut_core::{screenshots, Game, Library, Paths, Source};
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 
-static KEY: OnceLock<Sender<()>> = OnceLock::new();
+/// None: F12 (the game in front); Some: the overlay's button (game window, game id), also for Steam games.
+static KEY: OnceLock<Sender<Option<(isize, i64)>>> = OnceLock::new();
 
 /// Takes a screenshot as if F12 was pressed (the controller chord).
 pub fn trigger() {
     if let Some(tx) = KEY.get() {
-        let _ = tx.send(());
+        let _ = tx.send(None);
+    }
+}
+
+/// Takes a screenshot of `game`'s window, whatever the F12 setting and store.
+pub fn take_of(window: isize, game: i64) {
+    if let Some(tx) = KEY.get() {
+        let _ = tx.send(Some((window, game)));
     }
 }
 
 /// Starts the hook; `on_saved` runs after each saved shot. `settings` (enabled, sound) is read at each press.
 pub fn start(paths: Paths, running: Arc<Mutex<HashSet<i64>>>, settings: impl Fn() -> (bool, bool) + Send + 'static, on_saved: impl Fn(i64) + Send + 'static) {
-    let (tx, rx) = channel::<()>();
+    let (tx, rx) = channel::<Option<(isize, i64)>>();
     if KEY.set(tx).is_err() {
         return;
     }
     std::thread::spawn(move || {
-        for () in rx {
+        for req in rx {
             let (on, sound) = settings();
-            if on {
-                if let Some(id) = take(&paths, &running, sound) {
+            if on || req.is_some() {
+                if let Some(id) = take(&paths, &running, sound, req) {
                     on_saved(id);
                 }
             }
@@ -51,21 +59,31 @@ pub(crate) fn game_for(exe: &Path, games: &[Game], running: &HashSet<i64>) -> Op
 }
 
 /// Takes and saves one screenshot; Some(game id) when saved.
-fn take(paths: &Paths, running: &Arc<Mutex<HashSet<i64>>>, sound: bool) -> Option<i64> {
-    let (hwnd, exe) = sys::foreground()?;
-    let name = exe.file_name()?.to_string_lossy().to_lowercase();
-    if name == "gamut.exe" || exe.to_string_lossy().to_lowercase().contains(r"\steamapps\common\") {
-        return None;
-    }
-    let games = Library::open(&paths.db).and_then(|l| l.all()).ok()?;
-    let ids = running.lock().unwrap().clone();
-    let Some(g) = game_for(&exe, &games, &ids) else {
-        log::info!("screenshot: {name} isn't a library game; F12 left alone");
-        return None;
+fn take(paths: &Paths, running: &Arc<Mutex<HashSet<i64>>>, sound: bool, req: Option<(isize, i64)>) -> Option<i64> {
+    let (hwnd, g, games) = match req {
+        Some((hwnd, id)) => {
+            let games = Library::open(&paths.db).and_then(|l| l.all()).ok()?;
+            let g = games.iter().find(|g| g.id == id)?.clone();
+            (hwnd, g, games)
+        }
+        None => {
+            let (hwnd, exe) = sys::foreground()?;
+            let name = exe.file_name()?.to_string_lossy().to_lowercase();
+            if name == "gamut.exe" || exe.to_string_lossy().to_lowercase().contains(r"\steamapps\common\") {
+                return None;
+            }
+            let games = Library::open(&paths.db).and_then(|l| l.all()).ok()?;
+            let ids = running.lock().unwrap().clone();
+            let Some(g) = game_for(&exe, &games, &ids) else {
+                log::info!("screenshot: {name} isn't a library game; F12 left alone");
+                return None;
+            };
+            if g.source == Source::Steam {
+                return None;
+            }
+            (hwnd, g, games)
+        }
     };
-    if g.source == Source::Steam {
-        return None;
-    }
     let shot = crate::capture::grab(hwnd).and_then(|img| {
         if sound {
             sys::shutter();
@@ -110,13 +128,14 @@ mod sys {
 mod sys {
     use std::sync::atomic::{AtomicBool, Ordering};
     use windows_sys::Win32::Foundation::*;
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_F12, VK_MENU, VK_SHIFT};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_F12, VK_LWIN, VK_RWIN, VK_SHIFT};
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
     pub use gamut_core::screenshots::foreground;
 
     static DOWN: AtomicBool = AtomicBool::new(false);
     static OVERLAY_DOWN: AtomicBool = AtomicBool::new(false);
+    static ESC_DOWN: AtomicBool = AtomicBool::new(false);
 
     /// A short synthesized shutter click (two decaying noise bursts), played without waiting.
     pub fn shutter() {
@@ -153,19 +172,34 @@ mod sys {
                     // Key repeat sends more key-downs; one shot per press.
                     if down && !DOWN.swap(true, Ordering::Relaxed) {
                         if let Some(tx) = super::KEY.get() {
-                            let _ = tx.send(());
+                            let _ = tx.send(None);
                         }
                     } else if !down {
                         DOWN.store(false, Ordering::Relaxed);
                     }
-                } else if k.vkCode == 'O' as u32 && k.flags & LLKHF_INJECTED == 0 {
-                    // Ctrl+Shift+O (no Alt): the in-game overlay.
+                } else if k.vkCode == 'G' as u32 && k.flags & LLKHF_INJECTED == 0 && crate::overlay::armed() {
+                    // Alt+G (not AltGr, which is Ctrl+Alt): the in-game overlay. The G doesn't reach the game.
                     let held = |vk: u16| GetAsyncKeyState(vk as i32) as u16 & 0x8000 != 0;
                     let down = wp == WM_KEYDOWN as usize || wp == WM_SYSKEYDOWN as usize;
-                    if down && held(VK_CONTROL) && held(VK_SHIFT) && !held(VK_MENU) && !OVERLAY_DOWN.swap(true, Ordering::Relaxed) {
-                        crate::overlay::trigger();
-                    } else if !down {
-                        OVERLAY_DOWN.store(false, Ordering::Relaxed);
+                    let chord = k.flags & LLKHF_ALTDOWN != 0 && ![VK_CONTROL, VK_SHIFT, VK_LWIN, VK_RWIN].into_iter().any(held);
+                    if down && (chord || OVERLAY_DOWN.load(Ordering::Relaxed)) {
+                        if !OVERLAY_DOWN.swap(true, Ordering::Relaxed) {
+                            crate::overlay::trigger();
+                        }
+                        return 1;
+                    } else if !down && OVERLAY_DOWN.swap(false, Ordering::Relaxed) {
+                        return 1;
+                    }
+                } else if k.vkCode == VK_ESCAPE as u32 && k.flags & LLKHF_INJECTED == 0 {
+                    // Esc puts the open overlay away instead of reaching the game.
+                    let down = wp == WM_KEYDOWN as usize || wp == WM_SYSKEYDOWN as usize;
+                    if down && crate::overlay::is_open() {
+                        if !ESC_DOWN.swap(true, Ordering::Relaxed) {
+                            crate::overlay::send_pad(crate::gamepad::Pad::Back);
+                        }
+                        return 1;
+                    } else if !down && ESC_DOWN.swap(false, Ordering::Relaxed) {
+                        return 1;
                     }
                 }
             }

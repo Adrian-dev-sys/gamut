@@ -1,17 +1,18 @@
-//! Steam's binary KeyValues files in `appcache`: appinfo.vdf (apps) and packageinfo.vdf (packages).
+//! Steam's binary KeyValues files in `appcache`: appinfo.vdf (apps), packageinfo.vdf (packages) and stats.
 use anyhow::{bail, Context, Result};
 use std::path::Path;
 
 pub enum Val<'a> {
     Str(&'a [u8]),
     Int(i32),
+    Float(f32),
 }
 
 impl Val<'_> {
     pub fn text(&self) -> Option<String> {
         match self {
             Val::Str(s) => Some(String::from_utf8_lossy(s).into_owned()),
-            Val::Int(_) => None,
+            Val::Int(_) | Val::Float(_) => None,
         }
     }
 
@@ -19,6 +20,15 @@ impl Val<'_> {
         match self {
             Val::Str(s) => std::str::from_utf8(s).ok()?.trim().parse().ok(),
             Val::Int(i) => u32::try_from(*i).ok(),
+            Val::Float(_) => None,
+        }
+    }
+
+    pub fn num(&self) -> Option<f32> {
+        match self {
+            Val::Str(s) => std::str::from_utf8(s).ok()?.trim().parse().ok(),
+            Val::Int(i) => Some(*i as f32),
+            Val::Float(f) => Some(*f),
         }
     }
 }
@@ -31,6 +41,11 @@ pub struct Kv<'a> {
 }
 
 impl<'a> Kv<'a> {
+    /// A whole file that is one KeyValues tree (the stats files).
+    pub fn plain(b: &'a [u8]) -> Self {
+        Kv { b, o: 0, strings: None }
+    }
+
     fn take(&mut self, n: usize) -> Option<&'a [u8]> {
         let s = self.b.get(self.o..self.o.checked_add(n)?)?;
         self.o += n;
@@ -75,6 +90,7 @@ impl<'a> Kv<'a> {
                 }
                 1 => leaf(path, k, Val::Str(self.cstr()?)),
                 2 => leaf(path, k, Val::Int(self.int()?)),
+                3 => leaf(path, k, Val::Float(f32::from_le_bytes(self.take(4)?.try_into().ok()?))),
                 7 => {
                     self.take(8)?;
                 }
