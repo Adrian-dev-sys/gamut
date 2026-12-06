@@ -1,4 +1,4 @@
-//! Metadata lookups for the editor: Steam, GOG, IGDB, VNDB and DLsite searches, and the "Compare all" view.
+//! Metadata lookups for the editor: Steam, GOG, IGDB, VNDB, DLsite and JAST searches, and the "Compare all" view.
 use crate::editor::field_ui;
 use crate::theme::{self, ACCENT, CARD_HI, TEXT, TEXT_DIM};
 use crate::util;
@@ -7,6 +7,7 @@ use egui::{CornerRadius, RichText, Stroke, Ui};
 use gamut_core::dlsite::{self, Work};
 use gamut_core::gog::{self, GogGame};
 use gamut_core::igdb::{self, IgdbGame};
+use gamut_core::jast::{self, JastGame};
 use gamut_core::model::Metadata;
 use gamut_core::vndb::{self, Vn, VnDetails};
 use gamut_core::{scrape, Config};
@@ -18,10 +19,11 @@ pub enum Src {
     Igdb,
     Vndb,
     Dlsite,
+    Jast,
 }
 
 impl Src {
-    pub const ALL: [Src; 5] = [Src::Steam, Src::Gog, Src::Igdb, Src::Vndb, Src::Dlsite];
+    pub const ALL: [Src; 6] = [Src::Steam, Src::Gog, Src::Igdb, Src::Vndb, Src::Dlsite, Src::Jast];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -30,6 +32,7 @@ impl Src {
             Src::Igdb => "IGDB",
             Src::Vndb => "VNDB",
             Src::Dlsite => "DLsite",
+            Src::Jast => "JAST",
         }
     }
 
@@ -40,6 +43,7 @@ impl Src {
             Src::Igdb => "IGDB, the broadest database incl. consoles",
             Src::Vndb => "VNDB, for visual novels",
             Src::Dlsite => "DLsite, for doujin and indie games (a product code like RJ01234567 works too)",
+            Src::Jast => "JAST Store (formerly JAST USA), for visual novels",
         }
     }
 }
@@ -51,6 +55,7 @@ pub enum Hit {
     Igdb(IgdbGame),
     Vndb(Vn),
     Dlsite(Work),
+    Jast(JastGame),
 }
 
 impl Hit {
@@ -61,6 +66,7 @@ impl Hit {
             Hit::Igdb(g) => &g.name,
             Hit::Vndb(v) => &v.title,
             Hit::Dlsite(w) => &w.title,
+            Hit::Jast(g) => &g.details.title,
         }
     }
 
@@ -72,6 +78,7 @@ impl Hit {
             Hit::Igdb(g) => (g.year, g.platforms.join(", ")),
             Hit::Vndb(v) => (v.year(), v.platforms.join(", ").to_uppercase()),
             Hit::Dlsite(w) => (None, [w.kind.as_str(), w.maker.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(", ")),
+            Hit::Jast(g) => (g.year, [g.studio.as_str(), if g.adult { "18+" } else { "" }].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(", ")),
         };
         let year = year.map(|y| format!(" ({y})")).unwrap_or_default();
         format!("{}{year}{}{extra}", self.title(), if extra.is_empty() { "" } else { " · " })
@@ -84,6 +91,7 @@ pub fn search(src: Src, cfg: Option<&Config>, q: &str) -> anyhow::Result<Vec<Hit
         Src::Gog => gog::search(q)?.into_iter().map(Hit::Gog).collect(),
         Src::Vndb => vndb::search(q)?.into_iter().map(Hit::Vndb).collect(),
         Src::Dlsite => dlsite::search(q)?.into_iter().map(Hit::Dlsite).collect(),
+        Src::Jast => jast::search(q)?.into_iter().map(Hit::Jast).collect(),
         Src::Igdb => match cfg {
             Some(c) => igdb::search(c, q)?.into_iter().map(Hit::Igdb).collect(),
             None => anyhow::bail!("IGDB isn't set up"),
@@ -98,15 +106,20 @@ pub fn fetch_details(h: Hit) -> anyhow::Result<VnDetails> {
         Hit::Dlsite(w) => dlsite::details(&w),
         Hit::Steam(id, title) => {
             let d = scrape::steam_details(id)?.ok_or_else(|| anyhow::anyhow!("Steam has no store page for {title}"))?;
-            Ok(VnDetails { title, meta: d.meta, tags: Vec::new() })
+            Ok(VnDetails { title, tags: split(&d.meta.tags), meta: d.meta })
         }
         Hit::Gog(g) => {
             let mut meta = g.meta;
             meta.description = gog::description(&g.id)?;
             Ok(VnDetails { title: g.title, meta, tags: g.tags })
         }
-        Hit::Igdb(g) => Ok(VnDetails { title: g.name, meta: g.meta, tags: Vec::new() }),
+        Hit::Igdb(g) => Ok(VnDetails { title: g.name, tags: split(&g.meta.tags), meta: g.meta }),
+        Hit::Jast(g) => Ok(g.details),
     }
+}
+
+fn split(tags: &Option<String>) -> Vec<String> {
+    tags.iter().flat_map(|t| t.split(',')).map(str::trim).filter(|t| !t.is_empty()).map(String::from).collect()
 }
 
 /// The likeliest result for `name`: IGDB's strict match, else an exact title (games before bundles), else the first.
