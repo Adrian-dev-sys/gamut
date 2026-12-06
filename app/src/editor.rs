@@ -45,6 +45,7 @@ pub struct Editor {
     pub work_dir: String,
     specialk: Option<bool>,
     reshade: Option<bool>,
+    dlss: Option<bool>,
     auto_hdr: bool,
     display: gamut_core::display::DisplayMode,
     /// Displays and their modes, read when the Launch tab first shows.
@@ -240,6 +241,7 @@ impl Editor {
             work_dir: s(&g.work_dir),
             specialk: g.specialk,
             reshade: g.reshade,
+            dlss: g.dlss,
             auto_hdr: g.auto_hdr,
             display: g.display_mode().unwrap_or_default(),
             monitors: None,
@@ -305,6 +307,7 @@ impl Editor {
         g.work_dir = opt(&self.work_dir);
         g.specialk = self.specialk;
         g.reshade = self.reshade;
+        g.dlss = self.dlss;
         g.auto_hdr = self.auto_hdr;
         g.display = self.display.to_json();
         g.description = opt(&self.description);
@@ -887,6 +890,16 @@ impl Editor {
                         }
                     }
                 }
+            });
+            row(ui, "DLSS files", |ui| {
+                const OPTS: [(Option<bool>, &str); 3] =
+                    [(None, "Use the global setting"), (Some(true), "Update before each start"), (Some(false), "Keep the game's own")];
+                let shown = OPTS.iter().find(|o| o.0 == self.dlss).map_or("", |o| o.1);
+                combo(ui, "ed_dlss", shown, 220.0, |ui| {
+                    for (v, l) in OPTS {
+                        ui.selectable_value(&mut self.dlss, v, l);
+                    }
+                });
             });
         });
     }

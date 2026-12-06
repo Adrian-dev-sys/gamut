@@ -69,6 +69,8 @@ pub struct Game {
     pub specialk: Option<bool>,
     /// ReShade per game: None = follow the global setting.
     pub reshade: Option<bool>,
+    /// DLSS file updates per game: None = follow the global setting, Some(false) = never.
+    pub dlss: Option<bool>,
     /// Turn Windows HDR on while this game runs.
     pub auto_hdr: bool,
     /// RetroAchievements game id; None = not looked up, see `retro::NOT_FOUND` / `UNSUPPORTED`.
@@ -167,6 +169,7 @@ impl Game {
             series: None,
             specialk: None,
             reshade: None,
+            dlss: None,
             auto_hdr: false,
             ra_id: None,
             sort_name: None,

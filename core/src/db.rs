@@ -18,7 +18,7 @@ const COLS: &str = "id, source, source_id, name, installed, install_dir, exe, ar
     playtime_min, last_played, description, developer, publisher, release_date, genres, \
     has_cover, has_hero, cover_state, meta_state, favorite, hidden, added, \
     playnite_id, platform, store, completion, play_count, critic_score, community_score, tags, series, specialk, reshade, auto_hdr, ra_id, \
-    sort_name, user_score, notes, links, actions, script_before, script_after, install_size, save_dir, display,     manual, age_rating, region, features";
+    sort_name, user_score, notes, links, actions, script_before, script_after, install_size, save_dir, display,     manual, age_rating, region, features, dlss";
 
 /// A game whose achievements come from a store (`Library::store_achievement_games`).
 #[derive(Debug, Clone, PartialEq)]
@@ -33,7 +33,7 @@ pub struct StoreAch {
 const ACH_COLS: &str = "key, name, description, icon, icon_locked, hidden, unlocked, percent, points, trophy";
 
 /// Columns added after the first release: (name, SQL type).
-const ADDED_COLS: [(&str, &str); 27] = [
+const ADDED_COLS: [(&str, &str); 28] = [
     ("playnite_id", "TEXT"),
     ("platform", "TEXT"),
     ("store", "TEXT"),
@@ -61,6 +61,7 @@ const ADDED_COLS: [(&str, &str); 27] = [
     ("age_rating", "TEXT"),
     ("region", "TEXT"),
     ("features", "TEXT"),
+    ("dlss", "INTEGER"),
 ];
 
 /// A Steam app as seen by a scan (local manifest and/or owned-games API).
@@ -418,7 +419,7 @@ impl Library {
     /// Inserts a complete row, keeping its id (used when rebuilding).
     fn insert_full(&self, g: &Game) -> Result<()> {
         self.conn.execute(
-            &format!("INSERT OR REPLACE INTO games ({COLS}) VALUES ({})", (1..=50).map(|i| format!("?{i}")).collect::<Vec<_>>().join(", ")),
+            &format!("INSERT OR REPLACE INTO games ({COLS}) VALUES ({})", (1..=51).map(|i| format!("?{i}")).collect::<Vec<_>>().join(", ")),
             params![
                 g.id, g.source.as_str(), g.source_id, g.name, g.installed, g.install_dir, g.exe, g.args, g.work_dir,
                 g.playtime_min, g.last_played, g.description, g.developer, g.publisher, g.release_date, g.genres,
@@ -426,7 +427,7 @@ impl Library {
                 g.playnite_id, g.platform, g.store, g.completion, g.play_count, g.critic_score, g.community_score,
                 g.tags, g.series, g.specialk, g.reshade, g.auto_hdr, g.ra_id,
                 g.sort_name, g.user_score, g.notes, g.links, g.actions, g.script_before, g.script_after, g.install_size, g.save_dir, g.display,
-                g.manual, g.age_rating, g.region, g.features
+                g.manual, g.age_rating, g.region, g.features, g.dlss
             ],
         )?;
         Ok(())
@@ -489,6 +490,7 @@ impl Library {
             age_rating: r.get(47)?,
             region: r.get(48)?,
             features: r.get(49)?,
+            dlss: r.get(50)?,
         })
     }
 
@@ -795,7 +797,7 @@ impl Library {
              tags = ?18, series = ?19, specialk = ?20, reshade = ?21, auto_hdr = ?22,
              sort_name = ?23, user_score = ?24, notes = ?25, links = ?26, actions = ?27, script_before = ?28,
              script_after = ?29, save_dir = ?30, install_size = ?31, display = ?33,
-             manual = ?34, age_rating = ?35, region = ?36, features = ?37,
+             manual = ?34, age_rating = ?35, region = ?36, features = ?37, dlss = ?38,
              -- Steam knows where its games are.
              install_dir = CASE WHEN source = 'custom' THEN ?32 ELSE install_dir END,
              -- A new platform (or a new name for an unmatched game) means a new RetroAchievements lookup.
@@ -807,7 +809,7 @@ impl Library {
                 g.platform, g.store.as_deref().map(crate::health::ea_name), g.completion, g.critic_score, g.community_score, g.tags, g.series,
                 g.specialk, g.reshade, g.auto_hdr,
                 g.sort_name, g.user_score, g.notes, g.links, g.actions, g.script_before, g.script_after, g.save_dir,
-                g.install_size, g.install_dir, g.display, g.manual, g.age_rating, g.region, g.features
+                g.install_size, g.install_dir, g.display, g.manual, g.age_rating, g.region, g.features, g.dlss
             ],
         )?;
         Ok(())
@@ -1259,6 +1261,12 @@ impl Library {
     }
 
     /// Per-game Special K / ReShade overrides (None = follow Settings).
+    /// DLSS file updates for one game: None = the global setting, Some(false) = never.
+    pub fn set_dlss(&self, id: i64, on: Option<bool>) -> Result<()> {
+        self.conn.execute("UPDATE games SET dlss = ?2 WHERE id = ?1", params![id, on])?;
+        Ok(())
+    }
+
     pub fn set_hooks(&self, id: i64, specialk: Option<bool>, reshade: Option<bool>) -> Result<()> {
         self.conn.execute("UPDATE games SET specialk = ?2, reshade = ?3 WHERE id = ?1", params![id, specialk, reshade])?;
         Ok(())

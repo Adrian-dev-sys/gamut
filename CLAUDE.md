@@ -23,6 +23,7 @@ Build only in the repo's `target`: never set `CARGO_TARGET_DIR` or make other bu
 - `docs/playnite-import.md` – Playnite import: LiteDB reader, field mapping, emulator launch resolution, merge rules.
 - `docs/specialk.md` – Special K helper: service start/stop, injection signal, per-game override, anti-cheat skip.
 - `docs/reshade.md` – automatic per-game ReShade install (download, API detection, existing-setup skip).
+- `docs/dlss.md` – DLSS / Ray Reconstruction / Frame Generation DLL updates: NVIDIA SDK download, backups (DLSS Swapper's too), restore, before-launch update, driver override reading.
 - `docs/launching.md` – launch pipeline, exit detection, close/force-close, auto HDR, tray icon, start with Windows.
 - `docs/descriptions.md` – description images (AVIF via WIC, alpha) and Steam clips (Media Foundation playback).
 - `docs/achievements.md` – achievement cache, Steam, RetroAchievements and store (GOG, Xbox, PlayStation, EA App) fetching, refresh rules, Achievements tab.

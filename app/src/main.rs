@@ -6,6 +6,7 @@ mod avif;
 mod capture;
 mod dialog;
 mod dlc_view;
+mod dlss_ui;
 mod editor;
 mod gallery;
 mod gray;

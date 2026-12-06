@@ -7,6 +7,8 @@ pub struct Signer {
     pub name: String,
     /// SHA-256 of the signing certificate, in hex.
     pub thumbprint: String,
+    /// The chain ends at a root Windows trusts.
+    pub trusted: bool,
 }
 
 /// The file's signer. Fails without a signature, or if the file changed after it was signed.
@@ -54,6 +56,7 @@ pub fn of(path: &Path) -> Result<Signer> {
         ok.then(|| Signer {
             name: String::from_utf16_lossy(&name[..(n as usize).saturating_sub(1)]),
             thumbprint: hash[..len as usize].iter().map(|b| format!("{b:02x}")).collect(),
+            trusted: r == 0,
         })
     });
     data.dwStateAction = WTD_STATEACTION_CLOSE;
@@ -97,7 +100,7 @@ mod tests {
 
     #[test]
     fn a_new_signer_is_refused() {
-        let s = Signer { name: "ReShade".into(), thumbprint: "ab12".into() };
+        let s = Signer { name: "ReShade".into(), thumbprint: "ab12".into(), trusted: false };
         assert!(same(None, &s, "x").is_ok());
         assert!(same(Some(""), &s, "x").is_ok());
         assert!(same(Some("AB12\n"), &s, "x").is_ok());

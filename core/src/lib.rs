@@ -31,6 +31,7 @@ pub mod local_ach;
 pub mod model;
 pub mod playnite;
 pub mod procs;
+pub mod dlss;
 pub mod reshade;
 pub mod retro;
 pub mod roms;

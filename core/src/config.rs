@@ -97,6 +97,7 @@ pub struct Config {
     pub window: Option<WindowState>,
     pub specialk: crate::specialk::Settings,
     pub reshade: crate::reshade::Settings,
+    pub dlss: crate::dlss::Settings,
     pub health: crate::health::Settings,
     pub backup: crate::backup::Settings,
     /// Save folder backups before and after playing.

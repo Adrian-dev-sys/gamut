@@ -8,7 +8,7 @@ use crate::workers::Latest;
 use gamut_core::specialk::update::{newer, Status};
 use std::path::PathBuf;
 
-const TABS: [&str; 6] = ["Library", "Stores", "Special K", "ReShade", "Backups", "General"];
+const TABS: [&str; 7] = ["Library", "Stores", "Special K", "ReShade", "DLSS", "Backups", "General"];
 
 /// What the tabs show besides the settings.
 struct Info {
@@ -494,18 +494,25 @@ impl GamutApp {
             reshade_busy: self.workers.reshade_busy.load(Ordering::Relaxed),
             importing: self.workers.importing.1.load(Ordering::Relaxed) > 0,
             root: self.paths.root.display().to_string(),
-            own_theme: shown == 5 && theme::file(&self.paths.root).exists(),
+            own_theme: shown == 6 && theme::file(&self.paths.root).exists(),
             ignored: ignored.clone(),
         };
         let changed = *s != *self.cfg.read().unwrap();
         let (mut asks, mut restore, mut store, mut thumbs_gone) = (Vec::new(), None, None, false);
         let checks = &self.key_checks;
+        let dlss_view = (self.settings_tab == 4).then(|| crate::dlss_ui::View::new(&self.workers, &self.games));
+        let mut dlss_asks = Vec::new();
         let (save, open) = frame(ctx, &mut self.settings_tab, changed, |ui, tab| match tab {
             0 => library(ui, s, &info(tab), checks, &mut asks),
             1 => store = stores::tab(ui, s, &self.lib, &self.workers, &self.paths.root, &mut self.sign_in),
             2 => special_k(ui, &mut s.specialk, &info(tab), &mut asks),
             3 => reshade(ui, &mut s.reshade, &info(tab), &mut asks),
-            4 => backups::tab(ui, &mut s.backup, &self.paths, &self.workers, &mut self.backup_list, &mut restore),
+            4 => {
+                if let Some(v) = &dlss_view {
+                    crate::dlss_ui::tab(ui, &mut s.dlss, v, &mut dlss_asks);
+                }
+            }
+            5 => backups::tab(ui, &mut s.backup, &self.paths, &self.workers, &mut self.backup_list, &mut restore),
             _ => {
                 general(ui, s, &info(tab), &mut asks);
                 let backups = gamut_core::backup::dir(&self.paths, &s.backup);
@@ -513,6 +520,7 @@ impl GamutApp {
             }
         });
         let no_ach_sound = s.no_ach_sound;
+        self.dlss_asks(dlss_asks);
         if thumbs_gone {
             self.thumbs.clear();
             self.small_thumbs.clear();
@@ -625,7 +633,8 @@ mod tests {
             1 => stores::sample(ui, full),
             2 => special_k(ui, &mut s.specialk, &info, &mut asks),
             3 => reshade(ui, &mut s.reshade, &info, &mut asks),
-            4 => backups::sample(ui, full),
+            4 => crate::dlss_ui::tab(ui, &mut s.dlss, &crate::dlss_ui::sample(full), &mut Vec::new()),
+            5 => backups::sample(ui, full),
             _ => {
                 general(ui, s, &info, &mut asks);
                 storage::sample(ui);

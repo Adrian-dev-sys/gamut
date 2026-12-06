@@ -38,7 +38,7 @@ pub enum Event {
 
 pub struct Workers {
     pub rx: Receiver<Event>,
-    tx: Sender<Event>,
+    pub(crate) tx: Sender<Event>,
     kick_cover: Sender<()>,
     kick_meta: Sender<()>,
     pub pending_cover: Arc<AtomicUsize>,
@@ -74,9 +74,11 @@ pub struct Workers {
     pub ach_busy: Arc<Mutex<HashSet<i64>>>,
     /// Custom games with emulator achievement files: game id -> Steam appid.
     pub local_ach: Arc<std::sync::RwLock<HashMap<i64, u32>>>,
-    cfg: Arc<RwLock<Config>>,
-    paths: Paths,
-    ctx: Context,
+    pub(crate) cfg: Arc<RwLock<Config>>,
+    pub(crate) paths: Paths,
+    pub(crate) ctx: Context,
+    /// DLSS file updates: scans, downloads, what's running.
+    pub dlss: crate::dlss_ui::Shared,
 }
 
 /// ReShade's newest version.
@@ -115,6 +117,7 @@ impl Workers {
             sk_installing: Default::default(),
             reshade_latest: Default::default(),
             reshade_busy: Default::default(),
+            dlss: Default::default(),
             ach_tx,
             store_ach_tx,
             ach_busy: Default::default(),
@@ -957,6 +960,7 @@ impl Workers {
             ach: self.ach_tx.clone(),
         };
         let cache = self.reshade_cache();
+        let (dlss, dlss_cache, dlss_state) = (self.cfg.read().unwrap().dlss.clone(), self.dlss_cache(), self.dlss.clone());
         // Counts as running while it starts, so a second click doesn't launch twice.
         t.running.lock().unwrap().insert(g.id);
         std::thread::spawn(move || {
@@ -986,6 +990,7 @@ impl Workers {
             if let Err(e) = gamut_core::scripts::before(&g, &before_all, Duration::from_secs(120)) {
                 let _ = t.tx.send(Event::Error(format!("{e:#}")));
             }
+            crate::dlss_ui::before_launch(&g, &dlss, &dlss_cache, &dlss_state, &t.tx);
             with_reshade(&g, &rs, &cache, &t.tx);
             let guard = if sk.mode == "off" && g.specialk != Some(true) { None } else { with_specialk(&g, &sk, &t.tx) };
             match launch::launch_with(&g, &specialk::game_env(&sk, &g)) {

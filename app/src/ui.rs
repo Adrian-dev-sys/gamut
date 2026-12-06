@@ -798,6 +798,33 @@ impl GamutApp {
         }
     }
 
+    /// Runs what the DLSS card or the Settings tab asked for.
+    pub(crate) fn dlss_asks(&mut self, asks: Vec<crate::dlss_ui::Ask>) {
+        use crate::dlss_ui::Ask;
+        for a in asks {
+            match a {
+                Ask::Update(ids) => {
+                    let games = ids.iter().filter_map(|id| self.game(*id).cloned()).collect();
+                    self.workers.dlss_update(games);
+                }
+                Ask::Restore(id) => {
+                    if let Some(g) = self.game(id).cloned() {
+                        self.workers.dlss_restore(g);
+                    }
+                }
+                Ask::Set(id, v) => match self.lib.set_dlss(id, v) {
+                    Ok(()) => self.reload_one(id),
+                    Err(e) => self.toasts.error(format!("Couldn't save: {e:#}")),
+                },
+                Ask::ScanLibrary => {
+                    let games = self.games.iter().filter(|g| g.installed).cloned().collect();
+                    self.workers.dlss_scan(games, true);
+                }
+                Ask::Download => self.workers.dlss_download(),
+            }
+        }
+    }
+
     fn reload_one(&mut self, id: i64) {
         if let Ok(Some(g)) = self.lib.get(id) {
             if let Some(slot) = self.games.iter_mut().find(|x| x.id == id) {
@@ -1851,6 +1878,21 @@ impl GamutApp {
             self.hltb = Some((id, t));
         }
         let hltb = self.hltb.as_ref().and_then(|h| h.1).filter(|t| t.id > 0);
+        // DLSS files: looked for once per game and session (a folder walk, on a thread).
+        let dlss = if g.installed {
+            let st = self.workers.dlss.lock().unwrap();
+            match st.games.get(&id) {
+                Some(info) => info.clone().map(|i| (i, st.have.clone().unwrap_or_default(), st.busy.clone())),
+                None => {
+                    drop(st);
+                    self.workers.dlss_scan(vec![g.clone()], false);
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let mut dlss_asks = Vec::new();
         for (hid, img) in self.hero_rx.try_iter() {
             if let (Some((cur, slot)), Some(img)) = (self.hero.as_mut(), img) {
                 if *cur == hid {
@@ -2114,7 +2156,14 @@ impl GamutApp {
                     for (i, (gap, width)) in [(pad, side_w), (details::GAP, main_w)].into_iter().enumerate() {
                         inset(ui, gap, width, |ui| {
                             ui.spacing_mut().item_spacing = spacing;
-                            if i == 0 { pick_tag = details::side(ui, &g, hltb) } else { main(ui) }
+                            if i == 0 {
+                                pick_tag = details::side(ui, &g, hltb);
+                                if let Some((info, have, busy)) = &dlss {
+                                    crate::dlss_ui::card(ui, &g, info, have, busy.as_deref(), &mut dlss_asks);
+                                }
+                            } else {
+                                main(ui)
+                            }
                         });
                     }
                 }),
@@ -2122,11 +2171,15 @@ impl GamutApp {
                     main(ui);
                     ui.add_space(8.0);
                     pick_tag = details::side(ui, &g, hltb);
+                    if let Some((info, have, busy)) = &dlss {
+                        crate::dlss_ui::card(ui, &g, info, have, busy.as_deref(), &mut dlss_asks);
+                    }
                 }),
             }
             ui.add_space(28.0);
         }));
         self.detail_off = out.state.clamped_offset().y;
+        self.dlss_asks(dlss_asks);
         match pick_version {
             Some(versions::Pick::Show(id)) => self.switch_version(id),
             Some(versions::Pick::MakeMain) => actions.push(Action::MakeMain(id)),
