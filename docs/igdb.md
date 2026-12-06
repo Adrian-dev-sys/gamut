@@ -25,6 +25,10 @@ Metadata and art for games not on Steam (`core/src/igdb.rs`).
 ## Pipeline (`sync.rs`)
 - `fetch_meta`: custom games on consoles use IGDB first; PC custom games try the exact Steam match, then IGDB.
   `save_metadata` only fills empty fields (now also series, critic/community score), so user edits win.
+- Tags, only for games with none: Steam's player-voted tags (top 15 by votes, `scrape::steam_tags`: public
+  `IStoreBrowseService/GetItems` with tag ids, names from `IStoreService/GetTagList`), else IGDB's themes, game modes
+  and player perspectives. New games get them with their metadata; `sync::fill_tags` (a minute after start) gives
+  existing ones theirs, once per game (`meta` key `tags_filled:<id>`), so tags removed by hand don't come back.
 - `fetch_cover`: Steam CDN, then SteamGridDB, then IGDB (cover; artwork or screenshot as banner).
 - `Library::igdb_requeue`: once per new Client ID + secret (hash in `meta.igdb_client`) and after a passing check, custom
   games with gaps (not found, missing description/developer/genres/date, or no cover) are queued again and old

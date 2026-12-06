@@ -190,6 +190,48 @@ fn igdb_meta(lib: &Library, cfg: &Config, g: &Game) -> Result<bool> {
     Ok(true)
 }
 
+/// Fills tags of games that have none, once per game: Steam's player tags for games on Steam, IGDB's
+/// themes, modes and perspectives for the rest. Returns how many got tags.
+pub fn fill_tags(lib: &Library, cfg: &Config, games: &[Game], stop: &dyn Fn() -> bool) -> Result<usize> {
+    let key = |g: &Game| format!("tags_filled:{}", g.id);
+    let mut todo = Vec::new();
+    for g in games.iter().filter(|g| g.tags.as_deref().is_none_or(|t| t.trim().is_empty())) {
+        if !lib.seen(&key(g))? {
+            todo.push(g);
+        }
+    }
+    let mut n = 0;
+    let steam: Vec<(&Game, u32)> = todo.iter().filter_map(|g| Some((*g, g.steam_appid()?))).collect();
+    for chunk in steam.chunks(50) {
+        let tags = scrape::steam_tags(&chunk.iter().map(|c| c.1).collect::<Vec<_>>())?;
+        for (g, app) in chunk {
+            if let Some(t) = tags.get(app).filter(|t| !t.is_empty()) {
+                n += lib.fill_tags(g.id, &t.join(", "))? as usize;
+            }
+            lib.first_time(&key(g))?;
+        }
+    }
+    if igdb::configured(cfg) {
+        for g in todo.iter().filter(|g| g.steam_appid().is_none() && !g.hidden) {
+            if stop() {
+                break;
+            }
+            match igdb_entry(lib, cfg, g) {
+                Ok(e) => {
+                    if let Some(t) = e.and_then(|e| e.meta.tags) {
+                        n += lib.fill_tags(g.id, &t)? as usize;
+                    }
+                    lib.first_time(&key(g))?;
+                }
+                Err(e) if igdb::is_auth_error(&e) => return Err(e),
+                // Tried again next time.
+                Err(e) => log::warn!("tags for {}: {e:#}", g.name),
+            }
+        }
+    }
+    Ok(n)
+}
+
 /// Fetches store metadata. Custom games: console games from IGDB; PC games matched to Steam by exact
 /// (normalized) name, then IGDB. Bad IGDB credentials fall back to the Steam-only behavior.
 pub fn fetch_meta(lib: &Library, cfg: &Config, g: &Game) -> Result<bool> {

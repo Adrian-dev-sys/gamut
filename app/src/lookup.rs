@@ -457,6 +457,7 @@ impl Compare {
             series: m(5).and_then(|m| m.series.clone()),
             critic_score: m(6).and_then(|m| m.critic_score),
             community_score: m(7).and_then(|m| m.community_score),
+            tags: None,
         };
         let mut used: Vec<usize> = self.choice.iter().flatten().copied().collect();
         used.sort_unstable();

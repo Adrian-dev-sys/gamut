@@ -1217,11 +1217,12 @@ impl Library {
                 publisher = COALESCE(publisher, ?4), release_date = COALESCE(release_date, ?5),
                 genres = COALESCE(genres, ?6), series = COALESCE(series, ?8),
                 critic_score = COALESCE(critic_score, ?9), community_score = COALESCE(community_score, ?10), meta_state = 1,
+                tags = CASE WHEN tags IS NULL OR TRIM(tags) = '' THEN ?11 ELSE tags END,
                 source_id = CASE WHEN source = 'custom' AND ?7 IS NOT NULL THEN ?7 ELSE source_id END
              WHERE id = ?1",
             params![
                 id, m.description, m.developer, m.publisher, m.release_date, m.genres,
-                matched_appid.map(|a| a.to_string()), m.series, m.critic_score, m.community_score
+                matched_appid.map(|a| a.to_string()), m.series, m.critic_score, m.community_score, m.tags
             ],
         )?;
         Ok(())
@@ -1321,6 +1322,16 @@ impl Library {
             params![id, t.id, t.main, t.plus, t.full, t.fetched],
         )?;
         Ok(())
+    }
+
+    /// Sets the tags of a game that has none; true when it did.
+    pub fn fill_tags(&self, id: i64, tags: &str) -> Result<bool> {
+        Ok(self.conn.execute("UPDATE games SET tags = ?2 WHERE id = ?1 AND (tags IS NULL OR TRIM(tags) = '')", params![id, tags])? > 0)
+    }
+
+    /// Whether `first_time(key)` was called before.
+    pub fn seen(&self, key: &str) -> Result<bool> {
+        Ok(self.conn.query_row("SELECT COUNT(*) FROM meta WHERE key = ?1", [key], |r| r.get::<_, i64>(0))? > 0)
     }
 
     /// Whether this is the first call with `key`, which is remembered.
@@ -2145,8 +2156,13 @@ world"));
         assert_eq!(lib.needing_meta().unwrap().len(), 1);
         lib.set_meta_state(id, state::NOT_FOUND).unwrap();
         assert_eq!(lib.igdb_requeue(" abc ").unwrap(), 0, "same client id: once");
-        let m = Metadata { series: Some("S".into()), critic_score: Some(80), ..Default::default() };
+        let m = Metadata { series: Some("S".into()), critic_score: Some(80), tags: Some("Horror".into()), ..Default::default() };
         lib.save_metadata(id, &m, None).unwrap();
+        assert_eq!(lib.get(id).unwrap().unwrap().tags.as_deref(), Some("Horror"), "fills empty tags");
+        assert!(!lib.fill_tags(id, "Other").unwrap(), "never over existing tags");
+        lib.save_metadata(id, &Metadata { tags: Some("Other".into()), ..Default::default() }, None).unwrap();
+        assert_eq!(lib.get(id).unwrap().unwrap().tags.as_deref(), Some("Horror"));
+        assert!(!lib.seen("k").unwrap() && lib.first_time("k").unwrap() && lib.seen("k").unwrap());
         let got = lib.get(id).unwrap().unwrap();
         assert_eq!((got.series.as_deref(), got.critic_score), (Some("S"), Some(80)));
         lib.delete(id).unwrap();

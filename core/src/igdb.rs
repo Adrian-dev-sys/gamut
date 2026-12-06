@@ -12,7 +12,7 @@ const IMG: &str = "https://images.igdb.com/igdb/image/upload";
 const FIELDS: &str = "fields name,summary,storyline,first_release_date,genres.name,platforms.name,\
 platforms.abbreviation,platforms.alternative_name,cover.image_id,artworks.image_id,screenshots.image_id,\
 involved_companies.company.name,involved_companies.developer,involved_companies.publisher,collections.name,\
-franchise.name,franchises.name,aggregated_rating,rating,alternative_names.name,game_type.type;";
+franchise.name,franchises.name,themes.name,game_modes.name,player_perspectives.name,aggregated_rating,rating,alternative_names.name,game_type.type;";
 
 #[derive(Debug, Clone, Default)]
 pub struct IgdbGame {
@@ -226,6 +226,8 @@ pub fn parse(v: &Value) -> Vec<IgdbGame> {
                     series,
                     critic_score: score("aggregated_rating"),
                     community_score: score("rating"),
+                    // IGDB has no player tags; its themes, modes and perspectives come closest.
+                    tags: join(["themes", "game_modes", "player_perspectives"].iter().flat_map(|k| names(g, k)).collect()),
                 },
                 cover: g.pointer("/cover/image_id").and_then(Value::as_str).map(str::to_string),
                 artworks: images(g, "artworks"),
@@ -343,6 +345,7 @@ mod tests {
             {"id": 7, "name": "Ben 10: Protector of Earth", "first_release_date": 1193702400,
              "platforms": [{"name": "PlayStation 2", "abbreviation": "PS2"}, {"name": "Wii", "abbreviation": "Wii"}],
              "genres": [{"name": "Adventure"}, {"name": "Platform"}],
+             "themes": [{"name": "Action"}], "game_modes": [{"name": "Single player"}], "player_perspectives": [{"name": "Third person"}],
              "involved_companies": [
                 {"company": {"name": "High Voltage Software"}, "developer": true, "publisher": false},
                 {"company": {"name": "D3 Publisher"}, "developer": false, "publisher": true}],
@@ -365,6 +368,7 @@ mod tests {
         assert_eq!(g.meta.developer.as_deref(), Some("High Voltage Software"));
         assert_eq!(g.meta.publisher.as_deref(), Some("D3 Publisher"));
         assert_eq!(g.meta.genres.as_deref(), Some("Adventure, Platform"));
+        assert_eq!(g.meta.tags.as_deref(), Some("Action, Single player, Third person"));
         assert_eq!(g.meta.series.as_deref(), Some("Ben 10"));
         assert_eq!((g.meta.critic_score, g.meta.community_score), (Some(61), Some(71)));
         assert_eq!(g.cover.as_deref(), Some("co1abc"));

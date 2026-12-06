@@ -294,6 +294,8 @@ pub struct Metadata {
     pub series: Option<String>,
     pub critic_score: Option<i64>,
     pub community_score: Option<i64>,
+    /// Only stored when the game has none.
+    pub tags: Option<String>,
 }
 
 /// Filters a dynamic collection matches; empty strings mean any. `filter` uses the app's config keys.

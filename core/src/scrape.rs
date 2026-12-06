@@ -94,9 +94,67 @@ pub fn steam_details(appid: u32) -> Result<Option<SteamDetails>> {
             release_date: d.release_date.map(|r| r.date).filter(|s| !s.is_empty()),
             genres: join(&d.genres.into_iter().map(|g| g.description).collect::<Vec<_>>()),
             critic_score: d.metacritic.map(|m| m.score).filter(|s| (1..=100).contains(s)),
+            tags: steam_tags(&[appid]).ok().and_then(|mut t| t.remove(&appid)).filter(|t| !t.is_empty()).map(|t| t.join(", ")),
             ..Default::default()
         },
     }))
+}
+
+/// Tags taken per game: the most-voted ones (Steam's page shows up to 20).
+const TAGS: usize = 15;
+
+/// Steam's tag names by id, fetched once per run.
+fn tag_names() -> Result<HashMap<u32, String>> {
+    static NAMES: std::sync::Mutex<Option<HashMap<u32, String>>> = std::sync::Mutex::new(None);
+    let mut slot = NAMES.lock().unwrap();
+    if let Some(n) = slot.as_ref() {
+        return Ok(n.clone());
+    }
+    #[derive(Deserialize)]
+    struct Tag {
+        tagid: u32,
+        name: String,
+    }
+    #[derive(Deserialize)]
+    struct Inner {
+        tags: Vec<Tag>,
+    }
+    #[derive(Deserialize)]
+    struct Resp {
+        response: Inner,
+    }
+    let r: Resp = get_json("https://api.steampowered.com/IStoreService/GetTagList/v1/?language=english")?;
+    let n: HashMap<u32, String> = r.response.tags.into_iter().map(|t| (t.tagid, t.name)).collect();
+    *slot = Some(n.clone());
+    Ok(n)
+}
+
+/// Steam's player-voted tags of apps, most votes first (public store API, up to 50 apps per call).
+pub fn steam_tags(appids: &[u32]) -> Result<HashMap<u32, Vec<String>>> {
+    let names = tag_names()?;
+    let mut out = HashMap::new();
+    for chunk in appids.chunks(50) {
+        let input = serde_json::json!({
+            "ids": chunk.iter().map(|a| serde_json::json!({"appid": a})).collect::<Vec<_>>(),
+            "context": {"language": "english", "country_code": "US"},
+            "data_request": {"include_tag_count": 20},
+        });
+        let url = format!("https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json={}", encode(&input.to_string()));
+        let r: serde_json::Value = get_json(&url)?;
+        out.extend(parse_tags(&r, &names));
+    }
+    Ok(out)
+}
+
+fn parse_tags(r: &serde_json::Value, names: &HashMap<u32, String>) -> HashMap<u32, Vec<String>> {
+    let mut out = HashMap::new();
+    for item in r.pointer("/response/store_items").and_then(|v| v.as_array()).into_iter().flatten() {
+        let Some(app) = item["appid"].as_u64() else { continue };
+        let mut tags: Vec<(u64, u32)> = item["tags"].as_array().into_iter().flatten().filter_map(|t| Some((t["weight"].as_u64()?, t["tagid"].as_u64()? as u32))).collect();
+        tags.sort_by_key(|t| std::cmp::Reverse(t.0));
+        out.insert(app as u32, tags.iter().filter_map(|t| names.get(&t.1).cloned()).take(TAGS).collect());
+    }
+    out
 }
 
 #[derive(Deserialize)]
@@ -511,6 +569,18 @@ pub fn strip_html(html: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn steam_tags_by_votes() {
+        let names: std::collections::HashMap<u32, String> = [(1, "Horror"), (2, "FPS"), (3, "Gore")].into_iter().map(|(i, n)| (i, n.to_string())).collect();
+        let r = serde_json::json!({"response": {"store_items": [
+            {"appid": 10, "tags": [{"tagid": 2, "weight": 50}, {"tagid": 9, "weight": 900}, {"tagid": 1, "weight": 800}, {"tagid": 3, "weight": 10}]},
+            {"appid": 11}
+        ]}});
+        let t = super::parse_tags(&r, &names);
+        assert_eq!(t[&10], ["Horror", "FPS", "Gore"], "most votes first; unknown ids skipped");
+        assert!(t[&11].is_empty());
+    }
+
     #[test]
     fn reads_screenshots() {
         let data = |shots| serde_json::from_value::<AppData>(serde_json::json!({ "name": "A", "screenshots": shots })).unwrap();

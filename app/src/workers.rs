@@ -131,6 +131,7 @@ impl Workers {
         w.spawn_scraper(kc_rx, w.pending_cover.clone(), false);
         w.spawn_scraper(km_rx, w.pending_meta.clone(), true);
         w.spawn_sk_update_check();
+        w.spawn_fill_tags();
         w.spawn_achievements(ach_rx);
         w.spawn_store_achievements(store_ach_rx);
         let watch = UnlockWatch {
@@ -1175,6 +1176,28 @@ impl Workers {
 }
 
 impl Workers {
+    /// Gives games without tags some, a minute after start (once per game; see `sync::fill_tags`).
+    fn spawn_fill_tags(&self) {
+        let (paths, cfg, tx) = (self.paths.clone(), self.cfg.clone(), self.tx.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(60));
+            let r = Library::open(&paths.db).and_then(|lib| {
+                let games = lib.all()?;
+                let c = cfg.read().unwrap().clone();
+                gamut_core::sync::fill_tags(&lib, &c, &games, &|| false)
+            });
+            match r {
+                Ok(0) => {}
+                Ok(n) => {
+                    log::info!("tags filled for {n} games");
+                    let _ = tx.send(Event::LibraryChanged);
+                    let _ = tx.send(Event::Info(format!("Added tags to {n} games that had none (Steam's player tags, IGDB's themes and modes).")));
+                }
+                Err(e) => log::warn!("filling tags: {e:#}"),
+            }
+        });
+    }
+
     /// Checks SK's update feed at start, every 6 hours (30 minutes after a failure), and when the channel changes.
     fn spawn_sk_update_check(&self) {
         use specialk::update::Status;
