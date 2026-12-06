@@ -74,6 +74,17 @@ pub fn get_json<T: serde::de::DeserializeOwned>(url: &str) -> anyhow::Result<T> 
     Ok(agent().get(&*url).call()?.body_mut().read_json()?)
 }
 
+/// A big download (up to 256 MB, 10 minutes): ReShade's setup, NVIDIA's DLSS files.
+pub fn get_large(url: &str) -> anyhow::Result<Vec<u8>> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(600)))
+        .user_agent("gamut/0.1")
+        .https_only(true)
+        .build()
+        .into();
+    Ok(agent.get(url).call()?.body_mut().with_config().limit(256 * 1024 * 1024).read_to_vec()?)
+}
+
 pub fn get_bytes(url: &str) -> anyhow::Result<Vec<u8>> {
     let url = secure(url);
     throttle(&url);

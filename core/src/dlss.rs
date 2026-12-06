@@ -332,7 +332,7 @@ pub fn download(cache: &Path) -> Result<String> {
     let r = (|| {
         for k in Kind::ALL {
             let url = format!("https://raw.githubusercontent.com/{REPO}/v{ver}/lib/Windows_x86_64/rel/{}", k.file());
-            let bytes = crate::http::get_bytes(&url).with_context(|| format!("downloading {}", k.file()))?;
+            let bytes = crate::http::get_large(&url).with_context(|| format!("downloading {}", k.file()))?;
             let p = staging.join(k.file());
             std::fs::write(&p, bytes)?;
             let s = crate::signer::of(&p).with_context(|| format!("checking {}'s signature", k.file()))?;
@@ -636,6 +636,26 @@ mod tests {
         assert_eq!(preset(11).as_deref(), Some("K"));
         assert_eq!(preset(0x00FF_FFFF).as_deref(), Some("recommended"));
         assert_eq!(preset(0), None);
+    }
+
+    /// Update and restore on copies of real DLLs: `GAMUT_TMP=<empty folder>` holding `game/nvngx_dlss.dll` (older)
+    /// and `cache/nvngx_dlss.dll` (newer). `cargo test -p gamut-core --lib -- --ignored real_update_and_restore --nocapture`
+    #[test]
+    #[ignore]
+    fn real_update_and_restore() {
+        let tmp = PathBuf::from(std::env::var("GAMUT_TMP").unwrap());
+        let (dll, cache) = (tmp.join("game").join("nvngx_dlss.dll"), tmp.join("cache"));
+        let (old, new) = (file_version(&dll).unwrap(), file_version(&cache.join("nvngx_dlss.dll")).unwrap());
+        let g = Game { installed: true, install_dir: Some(tmp.join("game").display().to_string()), ..Game::new_custom("Made-up".into(), None) };
+        let done = update(&g, &cache).unwrap();
+        println!("{done:?}");
+        assert_eq!(done, [Done::Updated { kind: Kind::Sr, from: Some(old), to: new }]);
+        assert_eq!(file_version(&dll), Some(new));
+        assert_eq!(file_version(&side(&dll, BACKUP)), Some(old));
+        assert!(matches!(update(&g, &cache).unwrap()[..], [Done::Kept { .. }]), "already current");
+        assert_eq!(restore(&g).unwrap(), 1);
+        assert_eq!(file_version(&dll), Some(old));
+        assert!(!side(&dll, BACKUP).exists() && !side(&dll, MARKER).exists());
     }
 
     /// `GAMUT_DIR=<game folder> cargo test -p gamut-core --lib -- --ignored scan_folder --nocapture` (read-only).

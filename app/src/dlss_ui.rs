@@ -446,7 +446,11 @@ impl View {
 /// The Settings tab.
 pub fn tab(ui: &mut Ui, s: &mut dlss::Settings, v: &View, asks: &mut Vec<Ask>) {
     theme::card(ui, "DLSS files", |ui| {
-        ui.checkbox(&mut s.auto_update, "Update DLSS, Ray Reconstruction and Frame Generation files before a game starts");
+        let r = ui.checkbox(&mut s.auto_update, "Update DLSS, Ray Reconstruction and Frame Generation files before a game starts");
+        // Launches only use what's downloaded, so turning it on gets the files.
+        if r.changed() && s.auto_update && v.version.is_none() && v.busy.is_none() {
+            asks.push(Ask::Download);
+        }
         ui.checkbox(&mut s.skip_anticheat, "Skip games with EasyAntiCheat or BattlEye");
         ui.label(theme::note(
             "From NVIDIA's DLSS SDK on GitHub, only if signed by NVIDIA. The game's own files are backed up (DLSS Swapper's \

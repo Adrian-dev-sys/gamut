@@ -68,13 +68,7 @@ fn ready(cache: &Path) -> bool {
 }
 
 fn get(url: &str) -> Result<Vec<u8>> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(std::time::Duration::from_secs(600)))
-        .user_agent("gamut/0.1")
-        .https_only(true)
-        .build()
-        .into();
-    Ok(agent.get(url).call()?.body_mut().with_config().limit(256 * 1024 * 1024).read_to_vec()?)
+    crate::http::get_large(url)
 }
 
 /// The version and address of the setup (without add-ons) linked on reshade.me.
