@@ -6,8 +6,8 @@ Store screenshots on a game's About tab (not the user's own: those are in `scree
 - `steps` gives the sources in order; the first with images wins, for the game and then its other versions (`Family`, from the fold).
   - The game's Steam app id (also the one `fetch_meta` matched), from the same `appdetails` call as the details.
   - IGDB first for console games and games with an IGDB match, then a Steam link from the game's links. A console game's Steam version may be a remake, so the link comes after IGDB.
-  - PC games without any of those: Steam by name (`steam_search`), only if both years are within one year when known.
   - IGDB (`sync::igdb_entry`: strict, saved in `igdb_match`). Steam games use a match the user picked, else a search as "PC (Windows)" that isn't saved.
+  - PC games without any of those, after IGDB: Steam by name (`steam_search`), only if both years are within one year when known. A name alone often finds an unrelated Steam game.
   - Last, `igdb::exact`: the same title on any platform, if it's the only one or the only one from that year. Never saved, and never used for details.
 - A wrong or missing gallery: Edit game → Fill from IGDB picks the entry. A Steam app id still comes first.
 - Only `*.steamstatic.com` and `images.igdb.com` over HTTPS (`allowed`).

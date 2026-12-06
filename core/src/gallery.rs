@@ -71,8 +71,9 @@ fn steps(g: &Game, igdb_id: Option<i64>) -> Vec<Step> {
         v.push(Step::Igdb);
     }
     v.extend(link);
+    // Not a Steam game: its own IGDB entry before a Steam game that only shares the name.
     if v.is_empty() && g.source == Source::Custom {
-        v.push(Step::SteamName);
+        v.extend([Step::Igdb, Step::SteamName]);
     }
     for s in [Step::Igdb, Step::IgdbAnywhere] {
         if !v.contains(&s) {
@@ -298,8 +299,8 @@ mod tests {
         let matched = Game { source_id: "5".into(), ..game("A", PC) };
         assert_eq!(steps(&matched, None), [Steam(5), Igdb, IgdbAnywhere]);
         let pc = game("A", PC);
-        assert_eq!(steps(&pc, None), [SteamName, Igdb, IgdbAnywhere]);
-        assert_eq!(steps(&pc, Some(0)), [SteamName, Igdb, IgdbAnywhere]);
+        assert_eq!(steps(&pc, None), [Igdb, SteamName, IgdbAnywhere]);
+        assert_eq!(steps(&pc, Some(0)), [Igdb, SteamName, IgdbAnywhere]);
         // Picked by the user, or matched strictly.
         assert_eq!(steps(&pc, Some(9)), [Igdb, IgdbAnywhere]);
         let links = r#"[{"name":"Site","url":"https://example.com"},{"name":"Steam","url":"https://store.steampowered.com/app/123/A/"}]"#;
@@ -324,7 +325,7 @@ mod tests {
         .unwrap();
         assert_eq!((l.source.as_str(), &l.images[..]), ("IGDB", &[img("a")][..]));
         let names: Vec<_> = tried.iter().map(|t| (t.0.as_str(), t.1)).collect();
-        assert_eq!(names, [("Port", Step::SteamName), ("Port", Step::Igdb), ("Port", Step::IgdbAnywhere), ("Original", Step::Igdb)]);
+        assert_eq!(names, [("Port", Step::Igdb), ("Port", Step::SteamName), ("Port", Step::IgdbAnywhere), ("Original", Step::Igdb)]);
         assert!(l.until > crate::now() + 29 * DAY);
 
         let none = search(&games, |_, _| Ok(vec![])).unwrap();
@@ -332,7 +333,7 @@ mod tests {
         let offline = search(&games, |_, s| if s == Step::SteamName { anyhow::bail!("offline") } else { Ok(vec![]) });
         assert!(offline.is_err());
         // Another source still helps, but not for long.
-        let l = search(&games, |_, s| if s == Step::SteamName { anyhow::bail!("offline") } else { Ok(vec![img("b")]) }).unwrap();
+        let l = search(&games, |_, s| if s == Step::Igdb { anyhow::bail!("offline") } else { Ok(vec![img("b")]) }).unwrap();
         assert!(l.fresh() && l.until <= crate::now() + DAY);
     }
 
