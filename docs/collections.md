@@ -32,6 +32,7 @@ Steam-style groups of games, shown as tiles on the **Collections** tab (between 
 - `core/src/steam_collections.rs` reads `Steam\userdata\<account>\config\cloudstorage\cloud-storage-namespace-1.json`
   (`user-collections.*` entries: `added`/`removed` appids, optional `filterSpec`) after every Steam scan.
 - Synced: `favorite` (as "To play") and user collections (`uc-*`); not `hidden` or tool-made ones (`srm-*`). Empty static ones are skipped.
+- Steam's `hidden` collection isn't a collection here: its games are hidden in Gamut, once per game (`meta` key `steam_hidden:<appid>`), so one shown again in Gamut stays shown, and unhiding in Steam doesn't show it here.
 - Dynamic Steam filters understood: play state "installed" (group 1, option 1) and feature "VR supported" (group 2, option 3).
   VR comes from `appcache\appinfo.vdf` (binary KeyValues v28/v29): `common.openvrsupport` / `onlyvrsupport` / `othervrsupport`.
   Steam's own VR filter is slightly narrower (it showed 15 where these flags give 18). Other filters: only hand-added games sync.

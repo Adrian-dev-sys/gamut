@@ -595,7 +595,7 @@ impl Scanner {
             match r {
                 Ok((warn, total, new, colls)) => {
                     let _ = tx.send(Event::LibraryChanged);
-                    let changed = colls.as_ref().map_or(0, |s| s.changed + s.beaten);
+                    let changed = colls.as_ref().map_or(0, |s| s.changed + s.beaten + s.hidden);
                     // Automatic scans only speak up when something changed.
                     if !quiet || new > 0 || changed > 0 {
                         let mut m = format!("Steam scan done: {total} games");
@@ -609,6 +609,9 @@ impl Scanner {
                             }
                             if s.beaten > 0 {
                                 m += &format!(". {} games from Steam's Finished marked Beaten", s.beaten);
+                            }
+                            if s.hidden > 0 {
+                                m += &format!(". {} games hidden, as in Steam", s.hidden);
                             }
                         }
                         let _ = tx.send(Event::Info(format!("{m}.")));

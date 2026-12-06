@@ -38,9 +38,26 @@ fn account_dir(steam: &Path, steam_id64: &str) -> Option<PathBuf> {
 
 /// Collections synced to Gamut: Favorites (as "To play") and the user's own; not Hidden or tool-made ones.
 pub fn read(steam: &Path, steam_id64: &str) -> Result<Vec<SteamCollection>> {
+    parse(&read_src(steam, steam_id64)?)
+}
+
+fn read_src(steam: &Path, steam_id64: &str) -> Result<String> {
     let dir = account_dir(steam, steam_id64).context("no Steam user folder")?;
-    let src = std::fs::read_to_string(dir.join(r"config\cloudstorage\cloud-storage-namespace-1.json"))?;
-    parse(&src)
+    Ok(std::fs::read_to_string(dir.join(r"config\cloudstorage\cloud-storage-namespace-1.json"))?)
+}
+
+/// Apps in Steam's Hidden collection.
+fn parse_hidden(src: &str) -> Vec<u32> {
+    let Ok(doc) = serde_json::from_str::<Vec<(String, serde_json::Value)>>(src) else { return Vec::new() };
+    let ids = |v: &serde_json::Value| -> Vec<u32> { v.as_array().map(|a| a.iter().filter_map(|x| x.as_u64()).map(|x| x as u32).collect()).unwrap_or_default() };
+    doc.iter()
+        .find(|(k, e)| k == "user-collections.hidden" && e["is_deleted"].as_bool() != Some(true))
+        .and_then(|(_, e)| e["value"].as_str().and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok()))
+        .map(|v| {
+            let removed = ids(&v["removed"]);
+            ids(&v["added"]).into_iter().filter(|a| !removed.contains(a)).collect()
+        })
+        .unwrap_or_default()
 }
 
 fn parse(src: &str) -> Result<Vec<SteamCollection>> {
@@ -105,6 +122,8 @@ pub struct Synced {
     pub changed: usize,
     /// Games given the Beaten status from Steam's Finished collection.
     pub beaten: usize,
+    /// Games hidden because they're hidden in Steam.
+    pub hidden: usize,
 }
 
 /// Steam collections that mean "beaten" (the user's own naming).
@@ -115,13 +134,30 @@ fn is_finished(name: &str) -> bool {
 /// Mirrors Steam's collections into Gamut.
 /// `ignored`: Steam collection ids deleted in Gamut (not recreated).
 pub fn sync(lib: &mut Library, steam: &Path, steam_id64: &str, ignored: &[String]) -> Result<Synced> {
-    let colls = read(steam, steam_id64)?;
-    apply(lib, &colls, ignored, |apps| {
+    let src = read_src(steam, steam_id64)?;
+    let mut out = apply(lib, &parse(&src)?, ignored, |apps| {
         vr_apps(steam, apps).unwrap_or_else(|e| {
             log::warn!("Steam app info (VR flags): {e:#}");
             HashSet::new()
         })
-    })
+    })?;
+    out.hidden = hide(lib, &parse_hidden(&src))?;
+    Ok(out)
+}
+
+/// Hides the games hidden in Steam, once per game: shown again in Gamut, it stays shown.
+fn hide(lib: &Library, apps: &[u32]) -> Result<usize> {
+    let by_app: HashMap<u32, i64> = lib.steam_games()?.into_iter().map(|(id, app, _)| (app, id)).collect();
+    let mut n = 0;
+    for app in apps {
+        if let Some(&id) = by_app.get(app) {
+            if lib.first_time(&format!("steam_hidden:{app}"))? {
+                lib.set_hidden(id, true)?;
+                n += 1;
+            }
+        }
+    }
+    Ok(n)
 }
 
 /// `sync` with the Steam side given: the collections and a VR lookup for owned apps.
@@ -217,8 +253,8 @@ mod tests {
         let vr = SteamCollection { key: "uc-v".into(), name: "VR".into(), vr: true, ..Default::default() };
         let empty = SteamCollection { key: "uc-e".into(), name: "Empty".into(), ..Default::default() };
         let all = vec![fav.clone(), inst, vr, empty];
-        assert_eq!(apply(&mut lib, &all, &[], |_| [2].into()).unwrap(), Synced { synced: 3, changed: 3, beaten: 0 });
-        assert_eq!(apply(&mut lib, &all, &[], |_| [2].into()).unwrap(), Synced { synced: 3, changed: 0, beaten: 0 });
+        assert_eq!(apply(&mut lib, &all, &[], |_| [2].into()).unwrap(), Synced { synced: 3, changed: 3, ..Default::default() });
+        assert_eq!(apply(&mut lib, &all, &[], |_| [2].into()).unwrap(), Synced { synced: 3, changed: 0, ..Default::default() });
         let colls = lib.collections().unwrap();
         let by = |n: &str| colls.iter().find(|c| c.name == n).unwrap().clone();
         assert_eq!(by("To play").games, [g1, g2].into());
@@ -250,6 +286,22 @@ mod tests {
         lib.update_user_fields(&g).unwrap();
         assert_eq!(apply(&mut lib, &[fav2, fin], &[], |_| HashSet::new()).unwrap().beaten, 0);
         assert_eq!(status(&lib, g1).as_deref(), Some("Playing"));
+
+        // Hidden in Steam → hidden here once; shown again by hand, it stays shown.
+        let hidden = |lib: &Library, id| lib.get(id).unwrap().unwrap().hidden;
+        assert_eq!(hide(&lib, &[3, 99]).unwrap(), 1);
+        assert!(hidden(&lib, g3) && !hidden(&lib, g1));
+        lib.set_hidden(g3, false).unwrap();
+        assert_eq!(hide(&lib, &[3]).unwrap(), 0);
+        assert!(!hidden(&lib, g3));
+    }
+
+    #[test]
+    fn reads_the_hidden_collection() {
+        let v = |o: &str| serde_json::Value::String(o.to_string());
+        let doc = serde_json::json!([["user-collections.hidden", {"key": "x", "value": v(r#"{"id":"hidden","name":"Hidden","added":[30,40],"removed":[40]}"#)}]]);
+        assert_eq!(parse_hidden(&doc.to_string()), [30]);
+        assert_eq!(parse_hidden("[]"), Vec::<u32>::new());
     }
 
     #[test]
