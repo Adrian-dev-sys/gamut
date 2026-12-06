@@ -70,6 +70,8 @@ pub struct Editor {
     pub cover_file: Option<std::path::PathBuf>,
     /// IGDB entry picked with "Fill from IGDB", saved as the game's match.
     pub igdb_pick: Option<i64>,
+    /// JAST images to store on Save.
+    pub jast_pick: Option<lookup::JastPick>,
     lookup: Option<Lookup>,
     compare: Option<Compare>,
     play_h: String,
@@ -123,6 +125,8 @@ struct Lookup {
     rx: Option<Receiver<Msg>>,
     /// The picked entry being previewed (and its IGDB id, saved as the match on fill).
     preview: Option<(VnDetails, Option<i64>)>,
+    /// The previewed JAST entry's images.
+    jast: Option<lookup::JastPick>,
 }
 
 /// Current cover/banner textures, decoded off the UI thread.
@@ -263,6 +267,7 @@ impl Editor {
             tag_input: String::new(),
             cover_file: None,
             igdb_pick: None,
+            jast_pick: None,
             lookup: None,
             compare: None,
             play_h: (g.playtime_min / 60).to_string(),
@@ -675,7 +680,7 @@ impl Editor {
                             .on_disabled_hover_text("Add IGDB credentials in Settings to look games up there.");
                         if r.clicked() {
                             let query = igdb::search_name(&self.name);
-                            self.lookup = Some(Lookup { src, query, results: Vec::new(), busy: false, error: None, rx: None, preview: None });
+                            self.lookup = Some(Lookup { src, query, results: Vec::new(), busy: false, error: None, rx: None, preview: None, jast: None });
                             search = true;
                         }
                     }
@@ -720,8 +725,11 @@ impl Editor {
                         ui.label(RichText::new(e).color(theme::DANGER_TEXT()));
                     }
                     if let Some((d, igdb_id)) = &s.preview {
+                        if let Some(j) = s.jast.as_mut() {
+                            j.ui(ui);
+                        }
                         match preview(ui, d, s.src.name()) {
-                            Some(true) => fill = Some((d.clone(), *igdb_id, s.src.name())),
+                            Some(true) => fill = Some((d.clone(), *igdb_id, s.src.name(), s.jast.clone().filter(|j| j.any()))),
                             Some(false) => s.preview = None,
                             None => {}
                         }
@@ -739,7 +747,13 @@ impl Editor {
                             }
                         }
                     });
+                    s.jast = None;
                     match picked.map(|i| s.results[i].clone()) {
+                        // JAST hits carry their details too.
+                        Some(Hit::Jast(g)) => {
+                            s.jast = Some(lookup::JastPick::new(&g));
+                            s.preview = Some((g.details, None));
+                        }
                         // IGDB hits already carry their details.
                         Some(Hit::Igdb(g)) => {
                             let id = g.id;
@@ -754,11 +768,12 @@ impl Editor {
                 }
             }
         }
-        if let Some((d, igdb_id, src)) = fill {
+        if let Some((d, igdb_id, src, jast)) = fill {
             self.fill_details(&d, src);
             if igdb_id.is_some() {
                 self.igdb_pick = igdb_id;
             }
+            self.set_jast(jast);
             self.lookup = None;
         }
         if let Some(s) = self.lookup.as_mut().filter(|_| search || fetch.is_some()) {
@@ -795,6 +810,17 @@ impl Editor {
             self.igdb_pick = p.igdb_id;
         }
         self.filled = Some(format!("Filled from {}. Review and Save.", p.label));
+        self.set_jast(p.jast);
+    }
+
+    /// Notes JAST images for Save, and says so.
+    fn set_jast(&mut self, j: Option<lookup::JastPick>) {
+        if let (Some(j), Some(f)) = (&j, self.filled.as_mut()) {
+            *f = f.replace("Review and Save.", &format!("Save also stores its {}.", j.summary()));
+        }
+        if j.is_some() {
+            self.jast_pick = j;
+        }
     }
 
     fn add_tags(&mut self, tags: &[String]) {
@@ -1530,7 +1556,7 @@ mod tests {
 
     fn lookup(preview: Option<(VnDetails, Option<i64>)>) -> Option<Lookup> {
         let results = vec![Hit::Steam(1, "A result".into())];
-        Some(Lookup { src: Src::Steam, query: "A name".into(), results, busy: false, error: None, rx: None, preview })
+        Some(Lookup { src: Src::Steam, query: "A name".into(), results, busy: false, error: None, rx: None, preview, jast: None })
     }
 
     /// The popup's rect and everything drawn in it, once it has faded in.

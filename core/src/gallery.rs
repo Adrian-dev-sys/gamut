@@ -1,5 +1,5 @@
-//! What a game looks like: image lists from Steam and IGDB, and a size-capped image cache. Docs: docs/gallery.md.
-use crate::{igdb, scrape, sync, Config, Game, Library, Source};
+//! What a game looks like: image lists from JAST, Steam and IGDB, and a size-capped image cache. Docs: docs/gallery.md.
+use crate::{igdb, jast, scrape, sync, Config, Game, Library, Source};
 use anyhow::{Context, Result};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -21,7 +21,7 @@ pub struct Image {
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct List {
-    /// "Steam" or "IGDB".
+    /// "JAST", "Steam" or "IGDB".
     pub source: String,
     pub images: Vec<Image>,
     /// What it was found for: another name, match and so on needs a new list.
@@ -55,6 +55,8 @@ pub(crate) fn set_cleared() {
 /// Where to look, in order.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Step {
+    /// The JAST Store product the user picked; always first.
+    Jast,
     /// The game's own Steam app, or the one its Steam link names.
     Steam(u32),
     /// A Steam game of that name, from the same year.
@@ -90,13 +92,17 @@ fn steam_link(url: &str) -> Option<u32> {
 
 /// The images for `games`: the game, then its other versions. The first with any wins.
 /// None of them failing to load is ever taken for "no images".
-fn search(games: &[(Game, Option<i64>)], mut look: impl FnMut(&Game, Step) -> Result<Vec<Image>>) -> Result<List> {
+fn search(games: &[Entry], mut look: impl FnMut(&Game, Step) -> Result<Vec<Image>>) -> Result<List> {
     let mut failed = None;
-    for (g, igdb_id) in games {
-        for step in steps(g, *igdb_id) {
+    for (g, igdb_id, jast) in games {
+        for step in jast.as_ref().map(|_| Step::Jast).into_iter().chain(steps(g, *igdb_id)) {
             match look(g, step) {
                 Ok(images) if !images.is_empty() => {
-                    let source = if matches!(step, Step::Steam(_) | Step::SteamName) { "Steam" } else { "IGDB" };
+                    let source = match step {
+                        Step::Jast => "JAST",
+                        Step::Steam(_) | Step::SteamName => "Steam",
+                        _ => "IGDB",
+                    };
                     // A better source may work tomorrow.
                     let days = if failed.is_some() { 1 } else { 30 };
                     return Ok(List { source: source.into(), images, until: crate::now() + days * DAY, ..Default::default() });
@@ -117,6 +123,11 @@ fn look(lib: &Library, cfg: &Config, g: &Game, step: Step) -> Result<Vec<Image>>
     let steam = |id| Ok::<_, anyhow::Error>(scrape::steam_details(id)?);
     let use_igdb = igdb::configured(cfg);
     let found = match step {
+        Step::Jast => {
+            let Some(code) = lib.jast_code(g.id)? else { return Ok(Vec::new()) };
+            let shots = jast::product(&code)?.map(|p| p.art.shots).unwrap_or_default();
+            return Ok(shots.into_iter().map(|u| Image { thumb: u.clone(), full: u }).collect());
+        }
         Step::Steam(id) => return Ok(steam(id)?.map(|d| d.screenshots).unwrap_or_default()),
         Step::SteamName => {
             let Some(d) = scrape::steam_search(&g.name)?.map(steam).transpose()?.flatten() else { return Ok(Vec::new()) };
@@ -145,22 +156,26 @@ fn igdb_image(id: &str) -> Option<Image> {
     ok.then(|| Image { thumb: igdb::thumb_url(id, false), full: igdb::hero_url(id) })
 }
 
-/// Steam's and IGDB's image servers, over HTTPS.
+/// Steam's, IGDB's and JAST's image servers, over HTTPS.
 pub(crate) fn allowed(url: &str) -> bool {
-    let host = url.strip_prefix("https://").and_then(|r| r.split(['/', '?', '#']).next()).unwrap_or("");
-    host == "images.igdb.com" || host.ends_with(".steamstatic.com") && !host.contains(['@', ':', '\\'])
+    let rest = url.strip_prefix("https://").unwrap_or("");
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    host == "images.igdb.com" || host.ends_with(".steamstatic.com") && !host.contains(['@', ':', '\\']) || rest.starts_with("app.jaststore.com/media/image/")
 }
 
 // ---------- saved lists ----------
 
+/// A game with its IGDB match and JAST pick.
+type Entry = (Game, Option<i64>, Option<String>);
+
 /// The game and its other versions, for `cached` and `fetch`.
-fn load(lib: &Library, ids: &[i64]) -> Result<Vec<(Game, Option<i64>)>> {
-    ids.iter().filter_map(|id| lib.get(*id).transpose()).map(|g| g.and_then(|g| Ok((lib.igdb_id(g.id)?, g))).map(|(i, g)| (g, i))).collect()
+fn load(lib: &Library, ids: &[i64]) -> Result<Vec<Entry>> {
+    ids.iter().filter_map(|id| lib.get(*id).transpose()).map(|g| g.and_then(|g| Ok((lib.igdb_id(g.id)?, lib.jast_code(g.id)?, g))).map(|(i, j, g)| (g, i, j))).collect()
 }
 
 /// Everything a search depends on.
-fn key(cfg: &Config, games: &[(Game, Option<i64>)]) -> String {
-    let one = |(g, i): &(Game, Option<i64>)| (g.source.clone(), g.source_id.clone(), g.name.clone(), g.platform.clone(), g.release_date.clone(), g.links.clone(), *i);
+fn key(cfg: &Config, games: &[Entry]) -> String {
+    let one = |(g, i, j): &Entry| (g.source.clone(), g.source_id.clone(), g.name.clone(), g.platform.clone(), g.release_date.clone(), g.links.clone(), *i, j.clone());
     format!("{} {:?}", igdb::configured(cfg), games.iter().map(one).collect::<Vec<_>>())
 }
 
@@ -187,7 +202,7 @@ pub fn save(dir: &Path, lib: &Library, cfg: &Config, ids: &[i64], mut list: List
     let games = load(lib, ids)?;
     list.key = key(cfg, &games);
     list.images.retain(|i| allowed(&i.thumb) && allowed(&i.full));
-    let (g, _) = games.first().context("the game is gone")?;
+    let (g, ..) = games.first().context("the game is gone")?;
     log::info!("gallery of {}: {} images{}", g.name, list.images.len(), if list.images.is_empty() { "".into() } else { format!(" from {}", list.source) });
     let file = list_file(dir, ids[0]);
     std::fs::create_dir_all(file.parent().context("no folder")?)?;
@@ -316,16 +331,16 @@ mod tests {
 
     #[test]
     fn the_first_images_win_and_errors_arent_none() {
-        let games = [(game("Port", PC), None), (game("Original", "Nintendo Switch"), None)];
+        let games = [(game("Port", PC), None, None), (game("Original", "Nintendo Switch"), None, Some("mu001".into()))];
         let mut tried = Vec::new();
         let l = search(&games, |g, s| {
             tried.push((g.name.clone(), s));
-            Ok(if g.name == "Original" { vec![img("a")] } else { vec![] })
+            Ok(if g.name == "Original" && s != Step::Jast { vec![img("a")] } else { vec![] })
         })
         .unwrap();
         assert_eq!((l.source.as_str(), &l.images[..]), ("IGDB", &[img("a")][..]));
         let names: Vec<_> = tried.iter().map(|t| (t.0.as_str(), t.1)).collect();
-        assert_eq!(names, [("Port", Step::Igdb), ("Port", Step::SteamName), ("Port", Step::IgdbAnywhere), ("Original", Step::Igdb)]);
+        assert_eq!(names, [("Port", Step::Igdb), ("Port", Step::SteamName), ("Port", Step::IgdbAnywhere), ("Original", Step::Jast), ("Original", Step::Igdb)]);
         assert!(l.until > crate::now() + 29 * DAY);
 
         let none = search(&games, |_, _| Ok(vec![])).unwrap();
@@ -357,6 +372,9 @@ mod tests {
         lib.set_igdb_id(a, 5).unwrap();
         assert_eq!(cached(&dir, &lib, &cfg, &[a]), None);
         save(&dir, &lib, &cfg, &[a], list.clone()).unwrap();
+        lib.set_jast_code(a, "mu001").unwrap();
+        assert_eq!(cached(&dir, &lib, &cfg, &[a]), None);
+        save(&dir, &lib, &cfg, &[a], list.clone()).unwrap();
         assert!(cached(&dir, &lib, &cfg, &[a]).is_some());
         let g = Game { name: "Bar".into(), ..lib.get(a).unwrap().unwrap() };
         lib.update_user_fields(&g).unwrap();
@@ -371,7 +389,7 @@ mod tests {
 
     #[test]
     fn only_known_servers() {
-        for ok in [&img("sc_1").thumb, &img("sc1").full, "https://shared.akamai.steamstatic.com/a.jpg?t=1"] {
+        for ok in [&img("sc_1").thumb, &img("sc1").full, "https://shared.akamai.steamstatic.com/a.jpg?t=1", "https://app.jaststore.com/media/image/aa/b.png"] {
             assert!(allowed(ok), "{ok}");
         }
         for bad in [
@@ -381,6 +399,8 @@ mod tests {
             "https://example.com?.steamstatic.com",
             "https://user@x.steamstatic.com/a",
             "https://evilsteamstatic.com/a",
+            "https://app.jaststore.com/api/v2/shop/products",
+            "https://app.jaststore.com.example.com/media/image/a.jpg",
             "file:///c:/a.jpg",
             "",
         ] {

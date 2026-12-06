@@ -17,6 +17,8 @@ pub enum Event {
     Launched(i64),
     Error(String),
     Info(String),
+    /// Cover and/or banner (true when the banner changed) stored for a game.
+    ArtSaved(i64, bool),
     /// Playnite folder + dry-run report, or why it couldn't be read.
     PlaynitePreview(Result<(std::path::PathBuf, gamut_core::playnite::Summary), String>),
     /// Finished import summary (or error); covers changed for these ids.
@@ -244,6 +246,33 @@ impl Workers {
                     while kick.try_recv().is_ok() {}
                 }
             }
+        });
+    }
+
+    /// Downloads and stores a game's cover and banner from these addresses.
+    pub fn store_art(&self, id: i64, cover: Option<String>, banner: Option<String>) {
+        let (paths, tx, ctx) = (self.paths.clone(), self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let r = (|| {
+                let lib = Library::open(&paths.db)?;
+                if let Some(u) = &cover {
+                    let bytes = gamut_core::http::get_bytes(u)?;
+                    gamut_core::images::store_cover(&bytes, &paths.cover(id), &paths.thumb(id))?;
+                    lib.set_cover_state(id, true, None, gamut_core::model::state::DONE)?;
+                }
+                if let Some(u) = &banner {
+                    let bytes = gamut_core::http::get_bytes(u)?;
+                    gamut_core::images::store_hero(&bytes, &paths.hero(id))?;
+                    let g = lib.get(id)?.ok_or_else(|| anyhow::anyhow!("the game is gone"))?;
+                    lib.set_cover_state(id, g.has_cover, Some(true), g.cover_state)?;
+                }
+                anyhow::Ok(())
+            })();
+            let _ = tx.send(match r {
+                Ok(()) => Event::ArtSaved(id, banner.is_some()),
+                Err(e) => Event::Error(format!("Couldn't store the store images: {e:#}")),
+            });
+            ctx.request_repaint();
         });
     }
 

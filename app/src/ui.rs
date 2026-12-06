@@ -888,6 +888,14 @@ impl GamutApp {
                 }
                 Event::Error(e) => self.toasts.error(e),
                 Event::Info(m) => self.toasts.info(m),
+                Event::ArtSaved(id, banner) => {
+                    let name = self.game(id).map(|g| g.name.clone()).unwrap_or_default();
+                    self.toasts.success(format!("Store images saved for {name}."));
+                    if banner || self.game(id).is_some_and(|g| !g.has_hero) {
+                        self.hero = None;
+                    }
+                    self.reload_one(id);
+                }
                 Event::Achievements(id) => {
                     if let Some(a) = self.ach.as_mut().filter(|a| a.id == id) {
                         let show_all = a.show_all;
@@ -2261,6 +2269,16 @@ impl GamutApp {
             if let Some(g) = self.lib.get(id)?.filter(|g| !g.has_cover) {
                 self.lib.set_cover_state(id, false, None, state::PENDING)?;
                 log::info!("IGDB pick for {}: fetching its cover", g.name);
+            }
+        }
+        if let Some(j) = &ed.jast_pick {
+            if j.take[2] && !j.art.shots.is_empty() {
+                self.lib.set_jast_code(id, &j.code)?;
+            }
+            let url = |r: usize, u: &Option<String>| u.clone().filter(|_| j.take[r]);
+            let (cover, banner) = (url(0, &j.art.cover), url(1, &j.art.banner));
+            if cover.is_some() || banner.is_some() {
+                self.workers.store_art(id, cover, banner);
             }
         }
         self.reload_one(id);

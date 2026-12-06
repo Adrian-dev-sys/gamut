@@ -157,6 +157,8 @@ impl Library {
              CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
              -- IGDB game per game: >0 the IGDB id, 0 = looked up, no confident match.
              CREATE TABLE IF NOT EXISTS igdb_match (game_id INTEGER PRIMARY KEY, igdb_id INTEGER NOT NULL);
+             -- JAST Store product code the user picked (gallery images).
+             CREATE TABLE IF NOT EXISTS jast_match (game_id INTEGER PRIMARY KEY, code TEXT NOT NULL);
              -- Last Steam API total per game and when it was first seen at that value (session baseline).
              CREATE TABLE IF NOT EXISTS hltb (game_id INTEGER PRIMARY KEY, hltb_id INTEGER NOT NULL, main INTEGER NOT NULL,
                  plus INTEGER NOT NULL, full INTEGER NOT NULL, fetched INTEGER NOT NULL);
@@ -825,6 +827,7 @@ impl Library {
             self.conn.execute("DELETE FROM sessions WHERE game_id = ?1", [id])?;
             self.conn.execute("DELETE FROM steam_seen WHERE game_id = ?1", [id])?;
             self.conn.execute("DELETE FROM igdb_match WHERE game_id = ?1", [id])?;
+            self.conn.execute("DELETE FROM jast_match WHERE game_id = ?1", [id])?;
             self.conn.execute("DELETE FROM hltb WHERE game_id = ?1", [id])?;
             self.conn.execute("DELETE FROM collection_games WHERE game_id = ?1", [id])?;
             self.conn.execute("DELETE FROM steam_beaten WHERE game_id = ?1", [id])?;
@@ -1428,6 +1431,16 @@ impl Library {
     /// The stored IGDB match: None = not looked up, Some(0) = no confident match.
     pub fn igdb_id(&self, id: i64) -> Result<Option<i64>> {
         Ok(self.conn.query_row("SELECT igdb_id FROM igdb_match WHERE game_id = ?1", [id], |r| r.get(0)).optional()?)
+    }
+
+    /// The JAST Store product the user picked for a game.
+    pub fn jast_code(&self, id: i64) -> Result<Option<String>> {
+        Ok(self.conn.query_row("SELECT code FROM jast_match WHERE game_id = ?1", [id], |r| r.get(0)).optional()?)
+    }
+
+    pub fn set_jast_code(&self, id: i64, code: &str) -> Result<()> {
+        self.conn.execute("INSERT OR REPLACE INTO jast_match (game_id, code) VALUES (?1, ?2)", params![id, code])?;
+        Ok(())
     }
 
     pub fn set_igdb_id(&self, id: i64, igdb: i64) -> Result<()> {

@@ -1,8 +1,9 @@
 # Gallery
 
-Store screenshots on a game's About tab (not the user's own: those are in `screenshots.md`).
+Store screenshots on a game's About tab (Steam, IGDB, JAST) (not the user's own: those are in `screenshots.md`).
 
 ## Finding images (`core/src/gallery.rs`)
+- A JAST Store product picked in the editor (`jast_match`, see `igdb.md`) comes before every other step, its images straight from `jast::product`.
 - `steps` gives the sources in order; the first with images wins, for the game and then its other versions (`Family`, from the fold).
   - The game's Steam app id (also the one `fetch_meta` matched), from the same `appdetails` call as the details.
   - IGDB first for console games and games with an IGDB match, then a Steam link from the game's links. A console game's Steam version may be a remake, so the link comes after IGDB.
@@ -10,7 +11,7 @@ Store screenshots on a game's About tab (not the user's own: those are in `scree
   - PC games without any of those, after IGDB: Steam by name (`steam_search`), only if both years are within one year when known. A name alone often finds an unrelated Steam game.
   - Last, `igdb::exact`: the same title on any platform, if it's the only one or the only one from that year. Never saved, and never used for details.
 - A wrong or missing gallery: Edit game → Fill from IGDB picks the entry. A Steam app id still comes first.
-- Only `*.steamstatic.com` and `images.igdb.com` over HTTPS (`allowed`).
+- Only `*.steamstatic.com`, `images.igdb.com` and `app.jaststore.com/media/image/` over HTTPS (`allowed`).
 
 ## Cache (`<data>\gallery`, not in backups)
 - `lists\<game id>.json`: the list, when it expires, and a key of all it depends on (names, platforms, ids, links, matches, versions, whether IGDB is set up). Another key means a new search. Lists last 30 days, "no images" 7 days, and 1 day if a better source failed. Errors are never saved as "no images".

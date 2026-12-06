@@ -186,8 +186,69 @@ pub struct Picked {
     pub meta: Metadata,
     pub tags: Vec<String>,
     pub igdb_id: Option<i64>,
+    pub jast: Option<JastPick>,
     pub label: String,
 }
+
+/// JAST store images to store on Save, and which of them the user wants.
+#[derive(Clone)]
+pub struct JastPick {
+    pub code: String,
+    pub art: jast::Art,
+    /// Cover, banner, screenshots (the gallery).
+    pub take: [bool; 3],
+}
+
+impl JastPick {
+    pub fn new(g: &JastGame) -> Self {
+        let a = &g.art;
+        JastPick { code: g.code.clone(), art: a.clone(), take: [a.cover.is_some(), a.banner.is_some(), !a.shots.is_empty()] }
+    }
+
+    /// What row `r` (cover, banner, screenshots) offers, if anything.
+    pub fn offer(&self, r: usize) -> Option<String> {
+        let a = &self.art;
+        match r {
+            0 => a.cover.as_ref().map(|_| "Store cover".into()),
+            1 => a.banner.as_ref().map(|_| "Store banner".into()),
+            _ => (!a.shots.is_empty()).then(|| {
+                let adult = if a.mature > 0 { format!(", {} marked 18+", a.mature) } else { String::new() };
+                format!("{} screenshots{adult}", a.shots.len())
+            }),
+        }
+    }
+
+    pub fn any(&self) -> bool {
+        (0..3).any(|r| self.take[r] && self.offer(r).is_some())
+    }
+
+    /// "cover, banner and 7 screenshots", for messages.
+    pub fn summary(&self) -> String {
+        let parts: Vec<String> = (0..3)
+            .filter(|&r| self.take[r] && self.offer(r).is_some())
+            .map(|r| ["cover".to_string(), "banner".into(), format!("{} screenshots", self.art.shots.len())][r].clone())
+            .collect();
+        match parts.split_last() {
+            Some((last, [])) => last.clone(),
+            Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+            None => String::new(),
+        }
+    }
+
+    /// Checkboxes for the single-source preview.
+    pub fn ui(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Also on Save:").color(TEXT_DIM()));
+            for r in 0..3 {
+                if let Some(t) = self.offer(r) {
+                    ui.checkbox(&mut self.take[r], t);
+                }
+            }
+        });
+    }
+}
+
+pub const ART: [&str; 3] = ["Cover", "Banner", "Screenshots"];
 
 pub enum CompareOut {
     Close,
@@ -203,6 +264,8 @@ pub struct Compare {
     cols: Vec<Col>,
     /// Chosen column per field; follows the suggestion until the user clicks a cell.
     choice: [Option<usize>; 9],
+    /// Cover, banner and screenshot rows (only JAST has them).
+    art: [bool; 3],
     touched: bool,
 }
 
@@ -213,7 +276,7 @@ impl Compare {
             .map(|&src| Col { src, hits: Vec::new(), pick: 0, details: None, busy: false, error: None, rx: None })
             .collect();
         let platform = Some(platform.trim().to_string()).filter(|p| !p.is_empty());
-        let mut c = Compare { query: igdb::search_name(name), name: name.to_string(), platform, year, cols, choice: [None; 9], touched: false };
+        let mut c = Compare { query: igdb::search_name(name), name: name.to_string(), platform, year, cols, choice: [None; 9], art: [false; 3], touched: false };
         c.search_all(ctx, cfg);
         c
     }
@@ -223,11 +286,12 @@ impl Compare {
     pub fn filled(d: &VnDetails) -> Self {
         let col = |src| Col { src, hits: vec![Hit::Steam(1, d.title.clone())], pick: 0, details: Some(d.clone()), busy: false, error: None, rx: None };
         let cols = Src::ALL.map(col).into();
-        Compare { query: String::new(), name: String::new(), platform: None, year: None, cols, choice: [None; 9], touched: false }
+        Compare { query: String::new(), name: String::new(), platform: None, year: None, cols, choice: [None; 9], art: [false; 3], touched: false }
     }
 
     fn search_all(&mut self, ctx: &egui::Context, cfg: Option<&Config>) {
         self.choice = [None; 9];
+        self.art = [false; 3];
         self.touched = false;
         for i in 0..self.cols.len() {
             let col = &mut self.cols[i];
@@ -283,6 +347,18 @@ impl Compare {
             let has = |i: usize| self.cols[i].details.as_ref().is_some_and(|d| field(d, f).is_some());
             self.choice[f] = best.filter(|&b| has(b)).or_else(|| (0..self.cols.len()).find(|&i| has(i)));
         }
+        // JAST's images come along when any field does.
+        let jast = self.jast().map(|(i, _)| i);
+        let used = jast.is_some_and(|j| self.choice.contains(&Some(j)));
+        self.art = [used; 3];
+    }
+
+    /// The JAST column (index) and its loaded entry's images.
+    fn jast(&self) -> Option<(usize, JastPick)> {
+        self.cols.iter().enumerate().find_map(|(i, c)| match (c.details.as_ref(), c.hits.get(c.pick)) {
+            (Some(_), Some(Hit::Jast(g))) => Some((i, JastPick::new(g))),
+            _ => None,
+        })
     }
 
     pub fn show(&mut self, ui: &mut Ui, cfg: Option<&Config>) -> Option<CompareOut> {
@@ -433,6 +509,26 @@ impl Compare {
                 }
                 ui.end_row();
             }
+            let jast = self.jast();
+            for r in 0..ART.len() {
+                let offer = jast.as_ref().and_then(|(j, p)| Some((*j, p.offer(r)?)));
+                if offer.is_none() {
+                    continue;
+                }
+                ui.label(RichText::new(ART[r]).color(TEXT_DIM()));
+                for i in 0..self.cols.len() {
+                    let Some((_, text)) = offer.as_ref().filter(|(j, _)| *j == i) else {
+                        ui.label(RichText::new("—").color(TEXT_DIM()));
+                        continue;
+                    };
+                    let chosen = self.art[r];
+                    if cell(ui, ("cmp_art", r, i), text, chosen, col_w) {
+                        self.touched = true;
+                        self.art[r] = !chosen;
+                    }
+                }
+                ui.end_row();
+            }
         }));
         if let Some(i) = take_all {
             self.touched = true;
@@ -441,6 +537,9 @@ impl Compare {
                     self.choice[f] = Some(i);
                 }
             }
+            if self.jast().is_some_and(|(j, _)| j == i) {
+                self.art = [true; 3];
+            }
         }
         if let Some(i) = refetch {
             self.fetch(&ctx, i);
@@ -448,7 +547,7 @@ impl Compare {
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            let n = self.choice.iter().filter(|c| c.is_some()).count();
+            let n = self.choice.iter().filter(|c| c.is_some()).count() + self.picked_art().map_or(0, |p| p.take.iter().filter(|t| **t).count());
             let text = RichText::new(format!("Fill {n} fields"));
             if crate::tint::sized_button(ui, n > 0, text, egui::vec2(0.0, 28.0), ACCENT(), theme::ACCENT_2()).on_hover_text("Fill the form with the selected cells (nothing is saved until Save)").clicked() {
                 out = Some(CompareOut::Apply(self.picked()));
@@ -480,14 +579,54 @@ impl Compare {
             (Src::Igdb, Some(Hit::Igdb(g))) => Some(g.id),
             _ => None,
         });
+        let jast = self.picked_art();
+        if let Some(j) = jast.as_ref().and_then(|_| self.jast().map(|(j, _)| j)).filter(|j| !used.contains(j)) {
+            used.push(j);
+        }
         let label = used.iter().map(|&i| self.cols[i].src.name()).collect::<Vec<_>>().join(" + ");
-        Picked { meta, tags: d(8).map(|d| d.tags.clone()).unwrap_or_default(), igdb_id, label }
+        Picked { meta, tags: d(8).map(|d| d.tags.clone()).unwrap_or_default(), igdb_id, jast, label }
     }
+
+    /// JAST's images with the chosen rows, if any row is chosen.
+    fn picked_art(&self) -> Option<JastPick> {
+        let (_, mut p) = self.jast()?;
+        for r in 0..3 {
+            p.take[r] = self.art[r] && p.offer(r).is_some();
+        }
+        p.any().then_some(p)
+    }
+}
+
+/// A clickable cell of the compare grid; true when clicked.
+fn cell(ui: &mut Ui, id: (&str, usize, usize), text: &str, chosen: bool, col_w: f32) -> bool {
+    let frame = egui::Frame::new()
+        .fill(if chosen { CARD_HI() } else { egui::Color32::TRANSPARENT })
+        .stroke(if chosen { Stroke::new(1.5, ACCENT()) } else { Stroke::new(1.0, theme::edge()) })
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::same(6))
+        .show(ui, |ui| {
+            ui.set_width(col_w - 14.0);
+            ui.add(egui::Label::new(RichText::new(text).color(if chosen { TEXT() } else { TEXT_DIM() })).wrap().selectable(false));
+        });
+    let r = ui.interact(frame.response.rect, ui.scope_id().with(id), egui::Sense::click());
+    r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jast_pick_says_what_it_stores() {
+        let art = jast::Art { cover: Some("c".into()), banner: None, shots: vec!["a".into(), "b".into()], mature: 1 };
+        let g = JastGame { sku: "MU001".into(), code: "mu001".into(), year: None, studio: String::new(), adult: true, details: VnDetails { title: "Made-up".into(), meta: Metadata::default(), tags: vec![] }, art };
+        let mut p = JastPick::new(&g);
+        assert_eq!(p.take, [true, false, true]);
+        assert_eq!((p.offer(1), p.offer(2).as_deref()), (None, Some("2 screenshots, 1 marked 18+")));
+        assert_eq!(p.summary(), "cover and 2 screenshots");
+        p.take = [false, true, false];
+        assert!(!p.any(), "no banner to take");
+    }
 
     #[test]
     fn auto_pick_prefers_exact_title() {
