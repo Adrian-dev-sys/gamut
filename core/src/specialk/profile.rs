@@ -232,15 +232,98 @@ fn whitelist_line(text: &str, exe: &Path) -> Option<String> {
     if hit {
         return None;
     }
-    // ECMAScript-escaped folder: SK reads the lines with std::wregex.
-    let dir = exe.parent()?.to_string_lossy();
-    Some(dir.chars().fold(String::new(), |mut s, c| {
+    Some(escape(&exe.parent()?.to_string_lossy()))
+}
+
+/// ECMAScript-escaped path: SK reads list lines with std::wregex.
+fn escape(path: &str) -> String {
+    path.chars().fold(String::new(), |mut s, c| {
         if r"\^$.|?*+()[]{}".contains(c) {
             s.push('\\');
         }
         s.push(c);
         s
-    }))
+    })
+}
+
+/// The path a line escapes, or None when it is a real regex.
+fn unescape(line: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut it = line.chars();
+    while let Some(c) = it.next() {
+        match c {
+            '\\' => out.push(it.next()?),
+            c if "^$.|?*+()[]{}".contains(c) => return None,
+            c => out.push(c),
+        }
+    }
+    Some(out)
+}
+
+/// Keeps already-running SK services out of a game set to "never inject": blacklists its folders
+/// and drops whitelist lines inside them. Any other setting removes those blacklist lines again.
+pub fn exclude(sk_dir: &Path, g: &Game) -> Result<bool> {
+    let dirs: Vec<String> = crate::procs::game_dirs(g).iter().map(|d| d.to_string_lossy().into_owned()).collect();
+    if dirs.is_empty() {
+        return Ok(false);
+    }
+    let never = g.specialk == Some(false);
+    let global = sk_dir.join("Global");
+    let mut changed = edit_list(&global.join("blacklist.ini"), |t| blacklist_text(t, &dirs, never))?;
+    if never {
+        changed |= edit_list(&global.join("whitelist.ini"), |t| drop_inside(t, &dirs))?;
+    }
+    Ok(changed)
+}
+
+fn edit_list(file: &Path, f: impl FnOnce(&str) -> Option<String>) -> Result<bool> {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    let Some(new) = f(&text) else { return Ok(false) };
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(file, new)?;
+    Ok(true)
+}
+
+/// Adds (never) or removes (other settings) one blacklist line per game folder.
+fn blacklist_text(text: &str, dirs: &[String], never: bool) -> Option<String> {
+    let lines: Vec<String> = dirs.iter().map(|d| escape(d)).collect();
+    if !never {
+        return drop_lines(text, |t| lines.iter().any(|l| t.eq_ignore_ascii_case(l)));
+    }
+    let add: Vec<&String> = lines.iter().filter(|l| !text.lines().any(|t| t.trim().eq_ignore_ascii_case(l))).collect();
+    if add.is_empty() {
+        return None;
+    }
+    let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut out = text.to_string();
+    for l in add {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push_str(nl);
+        }
+        out.push_str(l);
+    }
+    Some(out)
+}
+
+/// Removes whitelist lines that name one of `dirs` or a folder inside it.
+fn drop_inside(text: &str, dirs: &[String]) -> Option<String> {
+    let norm = |p: &str| p.trim_end_matches('\\').to_lowercase();
+    let dirs: Vec<String> = dirs.iter().map(|d| norm(d)).collect();
+    drop_lines(text, |l| {
+        unescape(l).is_some_and(|p| {
+            let p = norm(&p);
+            dirs.iter().any(|d| p == *d || p.starts_with(&format!("{d}\\")))
+        })
+    })
+}
+
+/// `text` without the (trimmed) lines `hit` matches; None when nothing matched.
+fn drop_lines(text: &str, hit: impl Fn(&str) -> bool) -> Option<String> {
+    let parts: Vec<&str> = text.split_inclusive('\n').collect();
+    let kept: Vec<&str> = parts.iter().copied().filter(|l| l.trim().is_empty() || !hit(l.trim())).collect();
+    (kept.len() != parts.len()).then(|| kept.concat())
 }
 
 #[cfg(test)]
@@ -256,6 +339,20 @@ mod tests {
         let line = whitelist_line(text, xc2).unwrap();
         assert_eq!(line, r"D:\\Jocuri\\Recomps \(PC\)\\XC2-Setup\\extracted");
         assert_eq!(whitelist_line(&format!("{text}{line}"), xc2), None);
+    }
+
+    #[test]
+    fn never_inject_blacklists_and_unwhitelists() {
+        let dirs = [r"D:\Games\Made-up Recomp (PC)".to_string()];
+        let white = "Jocuri\\\\Other\r\nD:\\\\Games\\\\Made-up Recomp \\(PC\\)\\\\bin\r\nD:\\\\Games\\\\Made-up Recomp \\(PC\\)\r\nD:\\\\Games\\\\Made-up Recomp 2\r\n";
+        assert_eq!(drop_inside(white, &dirs).unwrap(), "Jocuri\\\\Other\r\nD:\\\\Games\\\\Made-up Recomp 2\r\n");
+        assert_eq!(drop_inside("Games\\\\.*\\.exe\r\n", &dirs), None, "real regexes stay");
+        let black = "Steam\\\\Some Game\r\n";
+        let added = blacklist_text(black, &dirs, true).unwrap();
+        assert_eq!(added, "Steam\\\\Some Game\r\nD:\\\\Games\\\\Made-up Recomp \\(PC\\)");
+        assert_eq!(blacklist_text(&added, &dirs, true), None);
+        assert_eq!(blacklist_text(&added, &dirs, false).unwrap(), black);
+        assert_eq!(blacklist_text(black, &dirs, false), None);
     }
 
     #[test]

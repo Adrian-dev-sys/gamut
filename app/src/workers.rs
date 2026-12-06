@@ -996,7 +996,7 @@ impl Workers {
             }
             crate::dlss_ui::before_launch(&g, &dlss, &dlss_cache, &dlss_state, &t.tx);
             with_reshade(&g, &rs, &cache, &t.tx);
-            let guard = if sk.mode == "off" && g.specialk != Some(true) { None } else { with_specialk(&g, &sk, &t.tx) };
+            let guard = with_specialk(&g, &sk, &t.tx);
             match launch::launch_with(&g, &specialk::game_env(&sk, &g)) {
                 Ok(l) => {
                     let _ = t.tx.send(Event::Launched(g.id));
@@ -1565,6 +1565,9 @@ fn with_reshade(g: &Game, rs: &gamut_core::reshade::Settings, cache: &std::path:
 
 /// Starts Special K's service if this game should get it. Problems are reported, never fatal.
 fn with_specialk(g: &Game, sk: &specialk::Settings, tx: &Sender<Event>) -> SkGuard {
+    if let Some(dir) = specialk::install_dir(&sk.path) {
+        specialk::exclude(&dir, g);
+    }
     if let Err(why) = specialk::decide(g, sk) {
         log::info!("Special K: skipping {}: {why}", g.name);
         return None;

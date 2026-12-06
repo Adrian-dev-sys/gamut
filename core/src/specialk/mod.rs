@@ -144,6 +144,16 @@ pub fn install_dir(custom: &str) -> Option<PathBuf> {
     p.join("Servlet").is_dir().then_some(p)
 }
 
+/// Blacklists a "never inject" game so running SK services skip it; undoes that otherwise.
+pub fn exclude(sk_dir: &Path, g: &Game) {
+    match profile::exclude(sk_dir, g) {
+        Ok(true) if g.specialk == Some(false) => log::info!("Special K: blacklisted {}", g.name),
+        Ok(true) => log::info!("Special K: removed {} from the blacklist", g.name),
+        Ok(false) => {}
+        Err(e) => log::warn!("Special K: updating blacklist.ini failed: {e:#}"),
+    }
+}
+
 /// Writes SK's per-launch files for `g`; failures are logged, never fatal.
 pub fn prepare(sk_dir: &Path, s: &Settings, g: &Game) {
     match profile::write_defaults(sk_dir, s) {
