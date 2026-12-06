@@ -2278,7 +2278,12 @@ impl GamutApp {
             let url = |r: usize, u: &Option<String>| u.clone().filter(|_| j.take[r]);
             let (cover, banner) = (url(0, &j.art.cover), url(1, &j.art.banner));
             if cover.is_some() || banner.is_some() {
-                self.workers.store_art(id, cover, banner);
+                // The cover worker must not store other art over these meanwhile.
+                let g = self.lib.get(id)?.ok_or_else(|| anyhow::anyhow!("the game is gone"))?;
+                if g.cover_state != state::DONE {
+                    self.lib.set_cover_state(id, g.has_cover, None, state::DONE)?;
+                }
+                self.workers.store_art(id, cover, banner, g.cover_state);
             }
         }
         self.reload_one(id);

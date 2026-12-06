@@ -818,9 +818,8 @@ impl Editor {
         if let (Some(j), Some(f)) = (&j, self.filled.as_mut()) {
             *f = f.replace("Review and Save.", &format!("Save also stores its {}.", j.summary()));
         }
-        if j.is_some() {
-            self.jast_pick = j;
-        }
+        // A later fill from elsewhere drops earlier JAST images: the note would no longer mention them.
+        self.jast_pick = j;
     }
 
     fn add_tags(&mut self, tags: &[String]) {

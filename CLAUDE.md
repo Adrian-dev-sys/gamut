@@ -41,7 +41,7 @@ Build only in the repo's `target`: never set `CARGO_TARGET_DIR` or make other bu
 - `docs/versions.md` – versions of a game on one tile: groups, main version, folding rules, badges, switching, suggestions.
 - `docs/health.md` – Library health: missing exe/ROM/folder/drive, no launcher, same-platform duplicates, skip/ignore settings.
 - `docs/screenshots.md` – F12 capture for non-Steam games (HDR tone-mapping), Steam screenshot import, Screenshots tabs and viewer.
-- `docs/gallery.md` – Gallery row on game pages: Steam/IGDB image sources, capped image cache, loading, viewer.
+- `docs/gallery.md` – Gallery row on game pages: Steam/IGDB/JAST image sources, capped image cache, loading, viewer.
 - `docs/igdb.md` – IGDB metadata/art for non-Steam games: Twitch credentials, strict matching, pipeline, manual fill (Steam, GOG, IGDB, VNDB, DLsite).
 - `docs/overlay.md` – in-game overlay: Alt+G/chord, hidden child viewport that never takes focus, slide, contents, Steam achievement progress, screenshots viewer, system volume.
 - `docs/links.md` – gamut:// links (play/open), protocol registration, hand-off to the running Gamut, desktop shortcuts, taskbar jump list.

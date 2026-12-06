@@ -249,29 +249,42 @@ impl Workers {
         });
     }
 
-    /// Downloads and stores a game's cover and banner from these addresses.
-    pub fn store_art(&self, id: i64, cover: Option<String>, banner: Option<String>) {
+    /// Downloads and stores a game's cover and banner from these addresses. `before` is the cover state
+    /// to restore when the cover fails (the caller marked it done so the cover worker stays away).
+    pub fn store_art(&self, id: i64, cover: Option<String>, banner: Option<String>, before: i32) {
+        use gamut_core::{http, images, model::state};
         let (paths, tx, ctx) = (self.paths.clone(), self.tx.clone(), self.ctx.clone());
         std::thread::spawn(move || {
+            let mut stored = (false, false);
             let r = (|| {
                 let lib = Library::open(&paths.db)?;
-                if let Some(u) = &cover {
-                    let bytes = gamut_core::http::get_bytes(u)?;
-                    gamut_core::images::store_cover(&bytes, &paths.cover(id), &paths.thumb(id))?;
-                    lib.set_cover_state(id, true, None, gamut_core::model::state::DONE)?;
+                let r = (|| {
+                    if let Some(u) = &cover {
+                        images::store_cover(&http::get_bytes(u)?, &paths.cover(id), &paths.thumb(id))?;
+                        lib.set_cover_state(id, true, None, state::DONE)?;
+                        stored.0 = true;
+                    }
+                    if let Some(u) = &banner {
+                        images::store_hero(&http::get_bytes(u)?, &paths.hero(id))?;
+                        let g = lib.get(id)?.ok_or_else(|| anyhow::anyhow!("the game is gone"))?;
+                        lib.set_cover_state(id, g.has_cover, Some(true), g.cover_state)?;
+                        stored.1 = true;
+                    }
+                    anyhow::Ok(())
+                })();
+                if r.is_err() && !stored.0 && before != state::DONE {
+                    if let Some(g) = lib.get(id)? {
+                        lib.set_cover_state(id, g.has_cover, None, before)?;
+                    }
                 }
-                if let Some(u) = &banner {
-                    let bytes = gamut_core::http::get_bytes(u)?;
-                    gamut_core::images::store_hero(&bytes, &paths.hero(id))?;
-                    let g = lib.get(id)?.ok_or_else(|| anyhow::anyhow!("the game is gone"))?;
-                    lib.set_cover_state(id, g.has_cover, Some(true), g.cover_state)?;
-                }
-                anyhow::Ok(())
+                r
             })();
-            let _ = tx.send(match r {
-                Ok(()) => Event::ArtSaved(id, banner.is_some()),
-                Err(e) => Event::Error(format!("Couldn't store the store images: {e:#}")),
-            });
+            if stored.0 || stored.1 {
+                let _ = tx.send(Event::ArtSaved(id, stored.1));
+            }
+            if let Err(e) = r {
+                let _ = tx.send(Event::Error(format!("Couldn't store the JAST images: {e:#}")));
+            }
             ctx.request_repaint();
         });
     }
