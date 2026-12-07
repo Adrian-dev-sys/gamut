@@ -2016,7 +2016,8 @@ impl GamutApp {
                                 actions.push(Action::Stop(id));
                             }
                         } else {
-                            let label = versions::play_text(&g, self.vers.name(id));
+                            // Just "Play"/"Install": the version buttons above already say which one.
+                            let label = versions::play_text(&g, None);
                             let can_play = versions::can_play(&g);
                             let r = tint::main_button(ui, can_play, &label, ACCENT(), theme::ACCENT_2()).on_disabled_hover_text(versions::NO_PLAY);
                             if focus_play && can_play {

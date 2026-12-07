@@ -32,7 +32,7 @@ without the user's say, and grouping or unfolding never removes or merges games.
 ## UI
 - Tiles: badges below the title, the shown version first and lit; what doesn't fit becomes "+2". `names` gives every version a
   different name, short on tiles ("PC") and long elsewhere ("PC recomp"), adding the emulator or store, or a number.
-- Game page: version buttons above Play, "This version" and "All versions" time. Switching (`switch_version`) keeps the
+- Game page: version buttons above Play (the button says just "Play"; the picked version shows above it), "This version" and "All versions" time. Switching (`switch_version`) keeps the
   scroll position (one scroll id per group) and the tab, and the focus on the buttons for a controller.
 - Right-click menu: *Play another version*; the controller's menu has those items without a submenu. All use `Action::Play`, so
   every launch check runs. *Hide*, *Remove*, *Favorite* and bulk actions are for the shown version only.
