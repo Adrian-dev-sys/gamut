@@ -76,8 +76,8 @@ impl PlayPick {
         }
     }
 
-    /// The dialog's body; returns (game, play it) when Show or Play is clicked.
-    fn ui(&mut self, ui: &mut Ui, games: &[Game]) -> Option<(i64, bool)> {
+    /// The dialog's body; returns (game, play it) when a cover or Play is clicked. `cover` gives a game's cover texture.
+    fn ui(&mut self, ui: &mut Ui, games: &[Game], mut cover: impl FnMut(i64, bool) -> Option<egui::TextureHandle>) -> Option<(i64, bool)> {
         let before = (self.length, self.installed, self.progress, self.unknown);
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
@@ -100,29 +100,49 @@ impl PlayPick {
         if self.picks.is_empty() {
             ui.label(theme::note("No game fits these choices."));
         }
-        for &id in &self.picks {
-            let Some(g) = games.iter().find(|g| g.id == id) else { continue };
-            theme::card(ui, &g.name, |ui| {
-                let mut facts = Vec::new();
-                facts.push(self.hours(id).map_or("Length unknown".to_string(), |h| format!("About {} main story", gamut_core::hltb::hours((h * 3600.0) as i64))));
-                if g.playtime_min > 0 {
-                    facts.push(format!("played {}", util::playtime(g.playtime_min)));
-                }
-                if let Some(p) = &g.platform {
-                    facts.push(p.clone());
-                }
-                ui.label(theme::note(&facts.join(" · ")));
-                ui.horizontal(|ui| {
+        // Covers side by side: something to look at, not a list of names. Clicking one shows the game.
+        let gap = 12.0;
+        let w = ((ui.available_width() - gap * (SHOWN - 1) as f32) / SHOWN as f32).floor();
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for &id in &self.picks {
+                let Some(g) = games.iter().find(|g| g.id == id) else { continue };
+                ui.allocate_ui_with_layout(vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_width(w);
+                    let (rect, r) = ui.allocate_exact_size(vec2(w, (w * 1.5).round()), Sense::click());
+                    let p = ui.painter();
+                    p.add(theme::card_shadow().as_shape(rect, 8));
+                    match cover(id, g.has_cover) {
+                        Some(t) => egui::Image::from_texture(&t).corner_radius(8).paint_at(ui, rect),
+                        None => {
+                            p.rect_filled(rect, 8.0, theme::well());
+                            let text = egui::WidgetText::from(RichText::new(&g.name).color(TEXT_DIM())).into_galley(ui, Some(egui::TextWrapMode::Wrap), w - 20.0, egui::TextStyle::Body);
+                            p.galley(rect.center() - text.size() / 2.0, text, TEXT_DIM());
+                        }
+                    }
+                    if r.hovered() {
+                        ui.painter().rect_stroke(rect, 8.0, egui::Stroke::new(2.0, ACCENT()), egui::StrokeKind::Inside);
+                    }
+                    if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("Show {}", g.name)).clicked() {
+                        out = Some((id, false));
+                    }
+                    ui.add_space(4.0);
+                    ui.add(egui::Label::new(RichText::new(&g.name).strong().color(theme::TEXT())).wrap());
+                    let mut facts = vec![self.hours(id).map_or("Length unknown".to_string(), |h| format!("About {} main story", gamut_core::hltb::hours((h * 3600.0) as i64)))];
+                    if g.playtime_min > 0 {
+                        facts.push(format!("played {}", util::playtime(g.playtime_min)));
+                    }
+                    if let Some(p) = &g.platform {
+                        facts.push(p.clone());
+                    }
+                    ui.label(theme::note(&facts.join(" · ")));
                     if ui.button("Play").clicked() {
                         out = Some((id, true));
                     }
-                    if ui.button("Show").clicked() {
-                        out = Some((id, false));
-                    }
                 });
-            });
-            ui.add_space(6.0);
-        }
+            }
+        });
+        ui.add_space(8.0);
         let known = games.iter().filter(|g| !g.hidden && self.hours(g.id).is_some()).count();
         let all = games.iter().filter(|g| !g.hidden).count();
         ui.label(theme::note(&format!("HowLongToBeat times for {} of {} games; the rest are looked up in the background.", crate::stats_tab::num(known as i64), crate::stats_tab::num(all as i64))));
@@ -139,10 +159,10 @@ impl GamutApp {
 
     pub(super) fn play_pick_window(&mut self, ctx: &egui::Context) {
         let Some(p) = self.play_pick.as_mut() else { return };
-        let games = &self.games;
+        let (games, thumbs) = (&self.games, &mut self.thumbs);
         let mut chosen = None;
         let buttons = [("Shuffle", Look::Main, ""), ("Close", Look::Plain, "")];
-        let a = dialog::ask(ctx, "play_pick", "What to play?", false, "A few games that fit how long you want to play.", "", |ui| chosen = p.ui(ui, games), &buttons);
+        let a = dialog::ask(ctx, "play_pick", "What to play?", false, "A few games that fit how long you want to play.", "", |ui| chosen = p.ui(ui, games, |id, has| thumbs.get(id, has).cloned()), &buttons);
         if a.clicked == Some(0) {
             p.shuffle(games);
         }
@@ -202,7 +222,7 @@ mod tests {
         let mut draw = |ctx: &egui::Context| {
             egui::Area::new(egui::Id::unique("pick")).show(ctx, |ui| {
                 ui.set_width(600.0);
-                if let Some(o) = p.borrow_mut().ui(ui, &games) {
+                if let Some(o) = p.borrow_mut().ui(ui, &games, |_, _| None) {
                     out.set(Some(o));
                 }
             });
