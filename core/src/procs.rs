@@ -2,17 +2,43 @@
 use crate::model::Game;
 use std::path::{Path, PathBuf};
 
-/// Folders a game's processes run from: install dir and the exe's folder.
+/// Folders a game's processes run from: install dir, the exe's folder, and folders named in its arguments
+/// (a launcher's `--play "D:\Games\X\game"` starts the game from there).
 pub fn game_dirs(g: &Game) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = g.install_dir.iter().filter(|d| !d.trim().is_empty()).map(PathBuf::from).collect();
-    if let Some(p) = g.exe.as_deref().map(Path::new).and_then(Path::parent) {
+    let exe_dir = g.exe.as_deref().map(Path::new).and_then(Path::parent).map(Path::to_path_buf);
+    // Only inside the exe folder's parent (`X\builder` gives `X\game`), never something broad like a library root.
+    let root = exe_dir.as_deref().and_then(Path::parent).filter(|r| r.components().count() > 2).map(|r| r.to_string_lossy().to_lowercase());
+    let near = |d: &PathBuf| root.as_ref().is_some_and(|r| d.to_string_lossy().to_lowercase().starts_with(&format!("{}\\", r.trim_end_matches('\\'))));
+    let args = arg_dirs(g.args.as_deref().unwrap_or_default()).into_iter().filter(near);
+    for p in exe_dir.into_iter().chain(args) {
         if !v.iter().any(|d| p.starts_with(d)) && p.is_dir() {
-            v.push(p.to_path_buf());
+            v.push(p);
         }
     }
     // Never treat a drive root or the Windows folder as a game folder.
     v.retain(|d| d.components().count() > 2 && !d.to_string_lossy().to_lowercase().contains(r"\windows\"));
     v
+}
+
+/// Absolute paths in a command line (quoted, bare or after `name=`); only existing folders count, not files.
+fn arg_dirs(args: &str) -> Vec<PathBuf> {
+    let (mut out, mut cur, mut quoted) = (Vec::new(), String::new(), false);
+    for c in args.chars().chain([' ']) {
+        match c {
+            '"' => quoted = !quoted,
+            c if c.is_whitespace() && !quoted => {
+                let t = std::mem::take(&mut cur);
+                let t = t.rsplit_once('=').map_or(t.as_str(), |(_, v)| v).trim_end_matches(['\\', '/']);
+                let p = Path::new(t);
+                if p.is_absolute() && p.is_dir() {
+                    out.push(p.to_path_buf());
+                }
+            }
+            c => cur.push(c),
+        }
+    }
+    out
 }
 
 /// Every process (pid, image path).
@@ -235,6 +261,22 @@ mod tests {
         let (is64, names) = pe_imports(&exe).unwrap();
         assert_eq!(is64, cfg!(target_pointer_width = "64"));
         assert!(names.iter().any(|n| n == "kernel32.dll"), "{names:?}");
+    }
+
+    #[test]
+    fn launcher_args_name_the_game_folder() {
+        let root = std::env::temp_dir().join(format!("gamut-argdirs-{}", std::process::id()));
+        let (builder, game) = (root.join("Some Recomp").join("builder"), root.join("Some Recomp").join("game"));
+        std::fs::create_dir_all(&builder).unwrap();
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("rom.bin"), b"x").unwrap();
+        let mut g = Game::new_custom("Some Recomp".into(), Some(builder.join("Launcher.exe").to_string_lossy().into_owned()));
+        g.args = Some(format!(r#"--play "{}" --rom={} -x"#, game.display(), game.join("rom.bin").display()));
+        assert_eq!(game_dirs(&g), vec![builder.clone(), game.clone()]);
+        // A folder outside the game's own (a library root, an emulator's ROM folder) doesn't count.
+        g.args = Some(format!(r#"--data "{}""#, root.display()));
+        assert_eq!(game_dirs(&g), vec![builder.clone()]);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

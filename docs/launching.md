@@ -19,7 +19,7 @@
   - Shortcuts and URLs: no process under `procs::game_dirs` any more.
 
   `wait_exit` waits up to 10 minutes for the game to appear first.
-- **Close dialog.** Clicking "Running" asks to close the game. Both actions target the processes whose image path is under the game's install or exe folder (`procs::under`):
+- **Close dialog.** Clicking "Running" asks to close the game. Both actions target the processes whose image path is under the game's folders (`procs::game_dirs`: install folder, exe folder, and a folder its arguments name next to the exe's, as a recomp launcher's `builder\Launcher.exe --play "…\game"`; `procs::under`):
   - "Close game" posts WM_CLOSE to their visible windows;
   - "Force close" terminates them.
 

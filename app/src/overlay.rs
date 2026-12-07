@@ -853,7 +853,7 @@ fn viewer(ui: &mut Ui, sh: &mut Shared, i: usize, acts: &mut Vec<Act>) {
     }
 }
 
-/// Shows the panel on the game's monitor without taking focus; `game` is the game's window.
+/// Shows the panel on the game's monitor and gives it focus; `game` is the game's window.
 pub fn show(game: Option<isize>) {
     sys::place(game, WIDTH);
     crate::shots::watch_mouse(true);
@@ -996,7 +996,7 @@ mod sys {
             let panel = RECT { left: r.right - w - m, top: r.top + m, right: r.right - m, bottom: r.top + m + h };
             let big = RECT { left: r.left + m, top: r.top + m, right: r.right - m, bottom: r.bottom - m };
             *SPOT.lock().unwrap() = Some(Spot { panel, big, wide: false });
-            set_style(p, true);
+            set_style(p, false);
             PANEL.store(p as isize, std::sync::atomic::Ordering::Relaxed);
             // Our own slide instead of Windows' fade. Windows 11's border and corners ignore the slide's
             // clip region (the border showed up first), so they're off and egui draws the border.
@@ -1010,7 +1010,9 @@ mod sys {
             SetWindowDisplayAffinity(p, WDA_EXCLUDEFROMCAPTURE);
             slide(0.0);
             SetWindowPos(p, HWND_TOPMOST, panel.left, panel.top, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-            log::info!("overlay shown at {},{} {w}x{h} (scale {dpi}); game still in front: {}", panel.left, panel.top, game.is_none_or(|g| GetForegroundWindow() as isize == g));
+            // Focus moves to the panel: games reading Raw Input or the controller stop while they're in the back.
+            front(p);
+            log::info!("overlay shown at {},{} {w}x{h} (scale {dpi}); took focus: {}", panel.left, panel.top, GetForegroundWindow() == p);
         }
     }
 
