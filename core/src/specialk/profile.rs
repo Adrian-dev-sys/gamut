@@ -131,6 +131,41 @@ fn apply_defaults(ini: &mut Ini, s: &Settings) {
     ini.set("Render.DXGI", "UseFlipDiscard", b(s.flip_model));
 }
 
+/// Profiles whose log shows a Vulkan game get `[NVIDIA.API] EnableVulkanBridge=1`, so SK stops asking to set up
+/// NVIDIA's Vulkan/DXGI layer at each launch. An explicit `0` (turned off by hand) is kept. Returns the profiles changed.
+pub fn vulkan_bridge(sk_dir: &Path) -> Result<Vec<String>> {
+    let mut changed = Vec::new();
+    for e in std::fs::read_dir(sk_dir.join("Profiles"))?.flatten() {
+        let ini_path = e.path().join("SpecialK.ini");
+        if !ini_path.is_file() {
+            continue;
+        }
+        let mut ini = Ini::load(&ini_path);
+        if matches!(ini.get("NVIDIA.API", "EnableVulkanBridge").as_deref(), Some("1" | "0")) {
+            continue;
+        }
+        if vulkan_log(&e.path().join("logs").join("SpecialK.log")) {
+            ini.set("NVIDIA.API", "EnableVulkanBridge", "1");
+            if ini.save(&ini_path)? {
+                changed.push(e.file_name().to_string_lossy().into_owned());
+            }
+        }
+    }
+    Ok(changed)
+}
+
+/// SK's log names a Vulkan swapchain (it says so within seconds, so the start of the log is enough).
+fn vulkan_log(path: &Path) -> bool {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    let Ok(f) = std::fs::File::open(path) else { return false };
+    if f.take(4 << 20).read_to_end(&mut buf).is_err() {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&buf);
+    text.contains("Vulkan/DXGI Interop SwapChain") || text.contains("[Vk Interop]")
+}
+
 /// Shipped ReShade effects, used when no shaders are installed to read techniques from.
 const DEFAULT_SORTING: &str = "AdvancedCRT@CRT.fx,ASCII@ASCII.fx,at@UIMask.fx,Before@Splitscreen.fx,Border@Border.fx,CA@ChromaticAberration.fx,Cartoon@Cartoon.fx,ColorMatrix@ColorMatrix.fx,ContrastAdaptiveSharpen@CAS.fx,Curves@Curves.fx,Daltonize@Daltonize.fx,Deband@Deband.fx,DisplayDepth@DisplayDepth.fx,DPX@DPX.fx,FilmGrain@FilmGrain.fx,FXAA@FXAA.fx,HDR@FakeHDR.fx,Layer@Layer.fx,Levels@Levels.fx,LiftGammaGain@LiftGammaGain.fx,LumaSharpen@LumaSharpen.fx,LUT@LUT.fx,Monochrome@Monochrome.fx,Nostalgia@Nostalgia.fx,SMAA@SMAA.fx,Technicolor@Technicolor.fx,Technicolor2@Technicolor2.fx,Tint@Sepia.fx,Tonemap@Tonemap.fx,Vibrance@Vibrance.fx,Vignette@Vignette.fx";
 
@@ -329,6 +364,27 @@ fn drop_lines(text: &str, hit: impl Fn(&str) -> bool) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vulkan_profiles_get_the_bridge() {
+        let sk = std::env::temp_dir().join(format!("gamut-skvk-{}", std::process::id()));
+        let mk = |name: &str, ini: &str, log: &str| {
+            let d = sk.join("Profiles").join(name);
+            std::fs::create_dir_all(d.join("logs")).unwrap();
+            std::fs::write(d.join("SpecialK.ini"), ini).unwrap();
+            std::fs::write(d.join("logs").join("SpecialK.log"), log).unwrap();
+        };
+        mk("vk.exe", "[NVIDIA.API]\r\nDisableHDR=false\r\nEnableVulkanBridge=-1\r\n", "[   DXGI   ] Detected a Vulkan/DXGI Interop SwapChain");
+        mk("dx.exe", "[Render.DXGI]\r\nUseFlipDiscard=true\r\n", "[   DXGI   ] D3D11 swapchain");
+        mk("off.exe", "[NVIDIA.API]\r\nEnableVulkanBridge=0\r\n", "[Vk Interop]  <*> Vulkan/D3D12 SwapChain Disabled");
+        assert_eq!(vulkan_bridge(&sk).unwrap(), ["vk.exe"]);
+        let read = |name: &str| std::fs::read_to_string(sk.join("Profiles").join(name).join("SpecialK.ini")).unwrap();
+        assert!(read("vk.exe").contains("DisableHDR=false\r\nEnableVulkanBridge=1\r\n"), "{}", read("vk.exe"));
+        assert!(!read("dx.exe").contains("Vulkan"));
+        assert!(read("off.exe").contains("EnableVulkanBridge=0"));
+        assert!(vulkan_bridge(&sk).unwrap().is_empty(), "nothing left to change");
+        std::fs::remove_dir_all(&sk).unwrap();
+    }
 
     #[test]
     fn whitelists_unmatched_folders() {

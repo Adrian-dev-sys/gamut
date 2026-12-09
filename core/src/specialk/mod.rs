@@ -166,6 +166,11 @@ pub fn prepare(sk_dir: &Path, s: &Settings, g: &Game) {
         Ok(None) => {}
         Err(e) => log::warn!("Special K: updating whitelist.ini failed: {e:#}"),
     }
+    match profile::vulkan_bridge(sk_dir) {
+        Ok(v) if !v.is_empty() => log::info!("Special K: Vulkan bridge on for {}", v.join(", ")),
+        Ok(_) => {}
+        Err(e) => log::warn!("Special K: setting the Vulkan bridge failed: {e:#}"),
+    }
     if s.reshade {
         if let Err(e) = profile::reshade_preset(sk_dir, g) {
             log::warn!("Special K: ReShade preset failed: {e:#}");

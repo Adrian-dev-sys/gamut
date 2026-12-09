@@ -39,6 +39,7 @@ These run when SK is injected into a game (`specialk::prepare`). Every file is w
   - `ReShade.ini` gets `[GENERAL] PresetPath` and `[APP] Force*=0`.
 - **`Global\whitelist.ini`**: SK only hooks games outside the stores it knows when a line (a case-insensitive regex) matches the exe path. For non-Steam games, if no line matches, Gamut appends the exe's folder, regex-escaped (`D:\\Games\\X \(v2\)`).
 - **`Global\blacklist.ini`**: SK services already running (e.g. SKIF autostart) inject into every whitelisted game, whatever Gamut decides. So each launch of a game set to never adds its folders (install and exe folder) to the blacklist and drops whitelist lines naming those folders or folders inside them; real regex lines stay. Launching it with any other setting removes those blacklist lines again (`profile::exclude`).
+- **Vulkan bridge**: each launch, every profile whose `logs\SpecialK.log` shows a Vulkan swapchain (`Vulkan/DXGI Interop SwapChain`, `[Vk Interop]`) gets `[NVIDIA.API] EnableVulkanBridge=1` (`profile::vulkan_bridge`), so SK stops showing "NVIDIA Vulkan/DXGI Layer Setup" at each start. An explicit `0` is kept. Not set in the template: with it on, SK forces 10 bpc output in any game that loads `vulkan-1.dll` and turns off the Steam and OBS Vulkan layers. A new Vulkan game still asks once, on its first run.
 - **`steam_appid.txt`** is written in a non-Steam game's install (or exe) folder, only when it's missing and the game has a matched Steam appid (`source_id`). Gamut doesn't search Steam by name.
 
 ## Big Picture overlay
