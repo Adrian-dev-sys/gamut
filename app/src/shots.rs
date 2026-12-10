@@ -195,9 +195,10 @@ mod sys {
                 } else if k.vkCode == 'G' as u32
                     && k.flags & LLKHF_INJECTED == 0
                     && crate::overlay::armed()
-                    && (OVERLAY_DOWN.load(Ordering::Relaxed) || (k.flags & LLKHF_ALTDOWN != 0 && ![VK_CONTROL, VK_SHIFT, VK_LWIN, VK_RWIN].into_iter().any(held)))
+                    && (OVERLAY_DOWN.load(Ordering::Relaxed) || ((k.flags & LLKHF_ALTDOWN != 0 || held(VK_MENU)) && ![VK_CONTROL, VK_SHIFT, VK_LWIN, VK_RWIN].into_iter().any(held)))
                 {
                     // Alt+G (not AltGr, which is Ctrl+Alt): the in-game overlay. The G doesn't reach the game.
+                    // Alt still held from opening comes without LLKHF_ALTDOWN once focus moved to the panel.
                     let down = wp == WM_KEYDOWN as usize || wp == WM_SYSKEYDOWN as usize;
                     if down {
                         if !OVERLAY_DOWN.swap(true, Ordering::Relaxed) {
