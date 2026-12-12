@@ -171,27 +171,34 @@ fn schema(k: &str, appid: u32) -> Result<(Vec<SchemaAch>, HashMap<String, f32>)>
     let url = format!("https://api.steampowered.com/ISteamUserStats/GetSchemaForGame/v2/?key={k}&appid={appid}&l=english");
     let schema: SchemaResp = crate::http::get_json(&url).ok().context("Steam achievement names request failed")?;
     let mut schema = schema.game.stats.map(|s| s.achievements).unwrap_or_default();
-    // It leaves out hidden ones' descriptions; this list (no key needed) has them.
-    if schema.iter().any(|s| s.description.is_empty()) {
+    let url = format!("https://api.steampowered.com/ISteamUserStats/GetGlobalAchievementPercentagesForApp/v2/?gameid={appid}");
+    let mut pct = crate::http::get_json::<Value>(&url).map(|v| percentages(&v)).unwrap_or_default();
+    // The schema leaves out hidden ones' descriptions and the rarity list lags behind newly added achievements;
+    // this list (no key needed) has both.
+    if schema.iter().any(|s| s.description.is_empty() || !pct.contains_key(&s.name)) {
         let url = format!("https://api.steampowered.com/IPlayerService/GetGameAchievements/v1/?appid={appid}&language=english");
         match crate::http::get_json::<Value>(&url) {
-            Ok(v) => fill_descriptions(&mut schema, &v),
-            Err(e) => log::warn!("Steam's hidden achievement descriptions for {appid} failed: {e:#}"),
+            Ok(v) => fill_descriptions(&mut schema, &mut pct, &v),
+            Err(e) => log::warn!("Steam's achievement list for {appid} failed: {e:#}"),
         }
     }
-    let url = format!("https://api.steampowered.com/ISteamUserStats/GetGlobalAchievementPercentagesForApp/v2/?gameid={appid}");
-    let pct = crate::http::get_json::<Value>(&url).map(|v| percentages(&v)).unwrap_or_default();
     Ok((schema, pct))
 }
 
-/// Fills in missing descriptions from `GetGameAchievements`.
-fn fill_descriptions(schema: &mut [SchemaAch], v: &Value) {
+/// Fills in missing descriptions and rarity from `GetGameAchievements`.
+fn fill_descriptions(schema: &mut [SchemaAch], pct: &mut HashMap<String, f32>, v: &Value) {
     let list = v.pointer("/response/achievements").and_then(Value::as_array);
     let text = |a: &Value, k: &str| a.get(k).and_then(Value::as_str).map(str::to_string);
     let found: HashMap<String, String> =
         list.into_iter().flatten().filter_map(|a| Some((text(a, "internal_name")?, text(a, "localized_desc")?))).collect();
     for s in schema.iter_mut().filter(|s| s.description.is_empty()) {
         s.description = found.get(&s.name).cloned().unwrap_or_default();
+    }
+    for a in list.into_iter().flatten() {
+        let p = a.get("player_percent_unlocked").and_then(|p| p.as_f64().or_else(|| p.as_str()?.parse().ok()));
+        if let (Some(name), Some(p)) = (text(a, "internal_name"), p) {
+            pct.entry(name).or_insert(p as f32);
+        }
     }
 }
 
@@ -263,12 +270,13 @@ mod tests {
         )
         .unwrap();
         let mut list = schema.game.stats.unwrap().achievements;
-        fill_descriptions(&mut list, &serde_json::json!({"response":{}}));
+        // B is newer than Steam's rarity list: its rarity comes from the achievement list.
+        let mut pct = percentages(&serde_json::json!({"achievementpercentages":{"achievements":[{"name":"A","percent":"12.5"}]}}));
+        fill_descriptions(&mut list, &mut pct, &serde_json::json!({"response":{}}));
         assert_eq!(list[1].description, "");
-        fill_descriptions(&mut list, &serde_json::json!({"response":{"achievements":[
-            {"internal_name":"A","localized_desc":"other"},{"internal_name":"B","localized_desc":"secret"},{"internal_name":"C"}]}}));
-        let pct = percentages(&serde_json::json!({"achievementpercentages":{"achievements":[
-            {"name":"A","percent":"12.5"},{"name":"B","percent":3.25}]}}));
+        fill_descriptions(&mut list, &mut pct, &serde_json::json!({"response":{"achievements":[
+            {"internal_name":"A","localized_desc":"other","player_percent_unlocked":"99.0"},
+            {"internal_name":"B","localized_desc":"secret","player_percent_unlocked":"3.25"},{"internal_name":"C"}]}}));
         let mut items: Vec<Achievement> = player
             .playerstats
             .achievements

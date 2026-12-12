@@ -10,7 +10,7 @@ Per-game achievements on the details page, cached in the library DB. Steam games
 ## Steam (`core/src/achievements.rs`)
 - `GetPlayerAchievements` (key + SteamID, `l=english`) gives unlocks plus names/descriptions. 400 = the game has no stats → `Fetched::None`.
 - 403 "Profile is not public" comes back both for a private profile and for a game the account doesn't own, so one 403 only marks that game.
-- `full` fetches add `GetSchemaForGame` (icons, hidden flag, order) and `GetGlobalAchievementPercentagesForApp` (rarity; `percent` is a string).
+- `full` fetches add `GetSchemaForGame` (icons, hidden flag, order) and `GetGlobalAchievementPercentagesForApp` (rarity; `percent` is a string). The rarity list lags behind achievements a game update adds; those (and hidden ones' descriptions) come from `IPlayerService/GetGameAchievements` (`player_percent_unlocked`). DB v7 re-reads lists where only some have rarity.
   The schema's icon addresses (`steamcdn-a…/steamcommunity/public/images/apps/<app>/<hash>.jpg`) 404 for newer icons, which are only at `shared.akamai.steamstatic.com/community_assets/images/apps/…`: a 403/404 retries there (`http::steam_image_alt`, used by `web.rs` and the unlock popup).
 - Neither of Steam's lists has hidden achievements' descriptions, even unlocked ones. When any are missing, `IPlayerService/GetGameAchievements` (no key, `localized_desc`) fills them in, also for local games. If that fails, descriptions saved before stay. Library version 6 made lists without them due once.
 - Error messages never include the URL (it carries the API key).

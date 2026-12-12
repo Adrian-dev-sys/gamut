@@ -298,6 +298,15 @@ impl Library {
             )?;
             tx.execute("PRAGMA user_version = 6", [])?;
         }
+        if version(&tx)? < 7 {
+            // v7: achievements newer than Steam's rarity list get it elsewhere; read lists missing some again.
+            tx.execute(
+                "UPDATE achievement_state SET fetched = 0, schema_at = 0 WHERE game_id IN
+                 (SELECT game_id FROM achievements GROUP BY game_id HAVING COUNT(percent) > 0 AND COUNT(percent) < COUNT(*))",
+                [],
+            )?;
+            tx.execute("PRAGMA user_version = 7", [])?;
+        }
         tx.commit()?;
         Ok(())
     }
