@@ -311,29 +311,14 @@ pub fn whitelist(sk_dir: &Path, g: &Game) -> Result<Option<String>> {
     if !exe.is_absolute() {
         return Ok(None);
     }
-    // A launcher (`builder\Inhale.exe --play "..\game"`) runs the game from another folder: that one gets SK,
-    // not the launcher's (where SK would load into its build tools).
+    // A launcher (`builder\Inhale.exe --play "..\game"`) runs the game from another folder: that one gets SK.
     // (Not the install folder: an emulator game's is its ROM folder.)
     let own = g.install_dir.as_deref().map(|d| PathBuf::from(d.trim_end_matches(['\\', '/'])));
     let elsewhere = crate::procs::game_dirs(g).into_iter().find(|d| !exe.starts_with(d) && own.as_deref() != Some(d.as_path()));
     let file = sk_dir.join("Global").join("whitelist.ini");
-    let (mut text, enc) = read_text(&file)?;
+    let (text, enc) = read_text(&file)?;
     let line = match &elsewhere {
-        Some(d) => {
-            let launcher = escape(&exe.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default());
-            let mut changed = false;
-            if let Some(t) = drop_lines(&text, |l| l.eq_ignore_ascii_case(&launcher)) {
-                (text, changed) = (t, true);
-            }
-            match whitelist_line(&text, &d.join("game.exe")) {
-                Some(l) => Some(l),
-                None if changed => {
-                    write_text(&file, &text, enc)?;
-                    return Ok(None);
-                }
-                None => None,
-            }
-        }
+        Some(d) => whitelist_line(&text, &d.join("game.exe")),
         None => whitelist_line(&text, exe),
     };
     let Some(line) = line else { return Ok(None) };
@@ -393,7 +378,14 @@ pub fn exclude(sk_dir: &Path, g: &Game) -> Result<bool> {
     let global = sk_dir.join("Global");
     // Lines Gamut added: only those are taken out again, never the user's own.
     let ours_file = global.join("gamut-blacklist.txt");
-    let mut ours: Vec<String> = read_text(&ours_file)?.0.lines().map(str::to_string).filter(|l| !l.is_empty()).collect();
+    let mut ours: Vec<String> = if ours_file.exists() {
+        read_text(&ours_file)?.0.lines().map(str::to_string).filter(|l| !l.is_empty()).collect()
+    } else {
+        // First run with the record: earlier Gamuts' lines are exact escaped absolute paths (the user's are usually regexes).
+        let seed: Vec<String> = read_text(&global.join("blacklist.ini"))?.0.lines().map(str::trim).filter(|l| unescape(l).is_some_and(|p| Path::new(&p).is_absolute())).map(str::to_string).collect();
+        write_text(&ours_file, &seed.iter().map(|l| format!("{l}\r\n")).collect::<String>(), Enc::Utf8)?;
+        seed
+    };
     let is_ours = |l: &str, ours: &[String]| ours.iter().any(|o| o.eq_ignore_ascii_case(l));
     let dirs: Vec<String> = if never { dirs } else { dirs.into_iter().filter(|d| is_ours(&escape(d), &ours)).collect() };
     let mut added = Vec::new();
@@ -540,6 +532,7 @@ mod tests {
         let sk = root.join("sk");
         let black = sk.join(r"Global\blacklist.ini");
         write_text(&black, &format!("{}\r\n", escape(&theirs.to_string_lossy())), Enc::Utf8).unwrap();
+        write_text(&sk.join(r"Global\gamut-blacklist.txt"), "", Enc::Utf8).unwrap();
         let game = |dir: &Path, never: bool| {
             let mut g = Game::new_custom("X".into(), Some(dir.join("x.exe").to_string_lossy().into_owned()));
             g.specialk = never.then_some(false);
@@ -551,6 +544,12 @@ mod tests {
         assert!(read_text(&black).unwrap().0.contains(&escape(&mine.to_string_lossy())));
         assert!(exclude(&sk, &game(&mine, false)).unwrap(), "Gamut's own line comes out again");
         assert_eq!(read_text(&black).unwrap().0, format!("{}\r\n", escape(&theirs.to_string_lossy())));
+        // Without a record yet, earlier Gamuts' exact-path lines count as Gamut's; regex lines stay the user's.
+        let sk2 = root.join("sk2");
+        let black2 = sk2.join(r"Global\blacklist.ini");
+        write_text(&black2, &format!("Some Recomp\\\\Game\\.exe\r\n{}\r\n", escape(&mine.to_string_lossy())), Enc::Utf8).unwrap();
+        assert!(exclude(&sk2, &game(&mine, false)).unwrap());
+        assert_eq!(read_text(&black2).unwrap().0, "Some Recomp\\\\Game\\.exe\r\n");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -564,8 +563,7 @@ mod tests {
         g.args = Some(format!(r#"--play "{}""#, game.display()));
         let sk = root.join("sk");
         let file = sk.join(r"Global\whitelist.ini");
-        // An earlier Gamut whitelisted the launcher's folder: replaced by the game's.
-        write_text(&file, &format!("Other\\\\Game\r\n{}\r\n", escape(&builder.to_string_lossy())), Enc::Utf8).unwrap();
+        write_text(&file, "Other\\\\Game\r\n", Enc::Utf8).unwrap();
         assert_eq!(whitelist(&sk, &g).unwrap(), Some(escape(&game.to_string_lossy())));
         assert_eq!(read_text(&file).unwrap().0, format!("Other\\\\Game\r\n{}", escape(&game.to_string_lossy())));
         assert_eq!(whitelist(&sk, &g).unwrap(), None);

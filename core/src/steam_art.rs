@@ -47,8 +47,13 @@ fn hash(bytes: &[u8]) -> String {
 
 /// Steam's current art exactly, when Steam keeps it in a hash folder: a cover from the store at 600x900
 /// (`<appid>/<hash>/<name>_2x.jpg`; the cached one is 300x450 for `library_capsule`), a banner as cached.
+/// The hash folder Steam keeps `cur` in, if any.
+fn hash_dir(cur: &Path) -> Option<String> {
+    cur.parent().and_then(Path::file_name).map(|h| h.to_string_lossy().into_owned()).filter(|h| h.len() >= 16 && h.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
 fn current(app: u32, cur: &Path, cover: bool, fetch: &dyn Fn(&str) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
-    let h = cur.parent().and_then(Path::file_name).map(|h| h.to_string_lossy().into_owned()).filter(|h| h.len() >= 16 && h.chars().all(|c| c.is_ascii_hexdigit()))?;
+    let h = hash_dir(cur)?;
     if !cover {
         return std::fs::read(cur).ok();
     }
@@ -119,7 +124,11 @@ fn check(c: &Ctx, id: i64, app: u32, kind: i32, cur: &Path, stored: &Path) -> Re
             // Art from the first import (Steam's store, Playnite) counts as Steam's; later art may be the user's.
             let imported = c.first_scan.zip(mtime(&meta)).is_some_and(|(first, m)| m <= first + IMPORT_WINDOW);
             // Steam's current art from the store (a 600x900 cover where the cache has 300x450) is Steam's too.
-            let same = same || (!imported && current(app, &src, kind == 0, c.fetch).as_deref() == Some(bytes.as_slice()));
+            let now = (!same && !imported).then(|| current(app, &src, kind == 0, c.fetch)).flatten();
+            let same = same || now.as_deref() == Some(bytes.as_slice());
+            if !same && !imported && now.is_none() && kind == 0 && hash_dir(&src).is_some() {
+                return Ok(false); // The store didn't answer: look again next scan.
+            }
             if !same && !imported {
                 c.set(id, kind, Taken { src: src_s, len, mtime: mt, hash: USER.into() });
                 return Ok(false);
@@ -317,6 +326,7 @@ mod tests {
         let store = |u: &str| match u.rsplit_once("/10/").map(|x| x.1) {
             Some(p) if p == format!("{H1}/library_capsule_2x.jpg") => Some(png(61)),
             Some(p) if p == format!("{H2}/library_capsule_2x.jpg") => Some(png(91)),
+            Some(p) if p == format!("{H3}/library_capsule_2x.jpg") => Some(png(96)),
             _ => None,
         };
         assert!(refresh(&lib, &paths, &cache, &store).unwrap().is_empty());
@@ -341,6 +351,14 @@ mod tests {
         assert!(refresh(&lib, &paths, &cache, &counting).unwrap().is_empty());
         assert_eq!(asked.get(), n, "no requests while nothing changed");
         assert_eq!(std::fs::read(paths.cover(id)).unwrap(), png(5));
+        // Offline: Steam's store copy can't be checked, so no note is made (it isn't marked as the user's).
+        lib.forget_steam_art(id, 0).unwrap();
+        std::fs::write(paths.cover(id), png(91)).unwrap();
+        let none = |_: &str| None;
+        assert!(refresh(&lib, &paths, &cache, &none).unwrap().is_empty());
+        assert!(lib.steam_art(id, 0).unwrap().is_none());
+        assert!(refresh(&lib, &paths, &cache, &store).unwrap().is_empty());
+        assert_eq!(lib.steam_art(id, 0).unwrap().unwrap().hash, USER, "png(91) isn't H3's store copy");
         drop(lib);
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -38,7 +38,7 @@ Metadata and art for games not on Steam (`core/src/igdb.rs`).
   `steam_scan_first`: store downloads, Playnite's art). Imported art that equals the store's plain-URL (old) version but not
   Steam's current one (`stale`) is replaced then; otherwise it's replaced if Steam's copy is newer than Gamut's file. Art equal
   to Steam's current store copy counts as Steam's too. Other art gets a `user` note: not followed, and not looked at again
-  (no store requests) until Steam's file changes. Notes made before these rules were rechecked once (`meta` key
+  (no store requests) until Steam's file changes. If the store doesn't answer, no note is made and it's tried next scan. Notes made before these rules were rechecked once (`meta` key
   `steam_art_recheck`). Downloads happen outside any transaction; the notes are written in one commit at the end.
   When Steam's file changes, Gamut's copy follows unless it no longer matches the note (the user replaced it), which drops
   the note for good. Art written later that never matched Steam's is never touched (it may be the user's pick).

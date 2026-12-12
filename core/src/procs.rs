@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 pub fn game_dirs(g: &Game) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = g.install_dir.iter().filter(|d| !d.trim().is_empty()).map(PathBuf::from).collect();
     let exe_dir = g.exe.as_deref().map(Path::new).and_then(Path::parent).map(Path::to_path_buf);
-    // Only inside the exe folder's parent (`X\builder` gives `X\game`), never a drive or library root (`D:\Games`).
-    let root = exe_dir.as_deref().and_then(Path::parent).filter(|r| r.components().count() > 3).map(|r| r.to_string_lossy().to_lowercase());
+    // Only inside the exe folder's parent (`X\builder` gives `X\game`), never a drive or library root.
+    let root = exe_dir.as_deref().and_then(Path::parent).filter(|r| r.components().count() > 3 && few_subdirs(r)).map(|r| r.to_string_lossy().to_lowercase());
     let near = |d: &PathBuf| root.as_ref().is_some_and(|r| d.to_string_lossy().to_lowercase().starts_with(&format!("{}\\", r.trim_end_matches('\\'))));
     let args = arg_dirs(g.args.as_deref().unwrap_or_default()).into_iter().filter(near);
     for p in exe_dir.into_iter().chain(args) {
@@ -19,6 +19,11 @@ pub fn game_dirs(g: &Game) -> Vec<PathBuf> {
     // Never treat a drive root or the Windows folder as a game folder.
     v.retain(|d| d.components().count() > 2 && !d.to_string_lossy().to_lowercase().contains(r"\windows\"));
     v
+}
+
+/// A game's own folder holds a few subfolders (`builder`, `game`); a library holds many.
+fn few_subdirs(dir: &Path) -> bool {
+    std::fs::read_dir(dir).map(|it| it.flatten().filter(|e| e.path().is_dir()).take(7).count() <= 6).unwrap_or(false)
 }
 
 /// Absolute paths in a command line (quoted, bare or after `name=`); only existing folders count, not files.
