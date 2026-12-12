@@ -183,7 +183,8 @@ enum Backup {
 }
 
 fn backup_plan(f: &Found) -> Backup {
-    if f.ours() || (f.marker.is_none() && f.swapper && !f.backup) {
+    // No marker but a backup: the marker was lost, and the backup may be the only original.
+    if f.ours() || (f.marker.is_none() && (f.swapper || f.backup)) {
         Backup::Keep
     } else {
         Backup::Write
@@ -273,8 +274,17 @@ fn swap(f: &Found, src: &Path, new: Ver) -> Result<()> {
         if backup_plan(f) == Backup::Write {
             std::fs::copy(&f.path, side(&f.path, BACKUP)).context("backing up the game's file")?;
         }
-        std::fs::rename(&tmp, &f.path).context("the file is in use (is the game running?)")?;
-        std::fs::write(side(&f.path, MARKER), new.to_string())?;
+        // The marker goes first, so a swapped file is never left without one.
+        let marker = side(&f.path, MARKER);
+        let before = std::fs::read(&marker).ok();
+        std::fs::write(&marker, new.to_string())?;
+        if let Err(e) = std::fs::rename(&tmp, &f.path) {
+            let _ = match before {
+                Some(b) => std::fs::write(&marker, b),
+                None => std::fs::remove_file(&marker),
+            };
+            return Err(anyhow::Error::from(e).context("the file is in use (is the game running?)"));
+        }
         Ok(())
     })();
     if r.is_err() {
@@ -596,6 +606,8 @@ mod tests {
         assert_eq!(backup_plan(&found(Some("310.1.0"), None, false, true)), Backup::Keep);
         // The game updated Gamut's copy: that's the new original.
         assert_eq!(backup_plan(&found(Some("3.8.0"), Some("310.1.0"), true, false)), Backup::Write);
+        // A backup with no marker: never overwritten.
+        assert_eq!(backup_plan(&found(Some("310.1.0"), None, true, false)), Backup::Keep);
     }
 
     #[test]

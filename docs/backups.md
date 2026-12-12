@@ -10,7 +10,7 @@ Code: `core/src/backup.rs` (create, list, rotate, stage/apply restore), `app/src
 - **Folder**: `backup.dir`, default `<data>\backups`. Another drive also survives a dead disk.
 - **Restore**: the dialog checks the zip and writes `<data>\restore.pending` (its path), then starts `gamut.exe --restarting` (waits up to 30 s for the lock) and quits. At start, after the lock and before anything opens the DB, `apply_pending` (marker removed first, never retried):
   - extracts and checks the DB; a damaged one changes nothing;
-  - moves `library.db` (+ `-journal`/`-wal`/`-shm`, so a stale journal is never replayed into the restored DB) and each restored file to `*.pre-restore-<time>`;
+  - moves `library.db` (+ `-journal`/`-wal`/`-shm`, so a stale journal is never replayed into the restored DB) and each restored file to `*.pre-restore-<time>` (settings are read from the zip first; any failed step undoes every move, so the old library stays in place);
   - puts back art missing from the data folder, only for game ids in the restored DB, and drops those covers' thumbs.
   - The result shows as a toast (`main::RESTORED`).
 
@@ -21,5 +21,5 @@ Code: `core/src/backup.rs` (create, list, rotate, stage/apply restore), `app/src
 - Off by default (Settings → General → "Save folder backups": skip folders over N MB, keep N per game). Only games with a save folder (`Game::save_dir`), not for Install clicks.
 - `<data>\save-backups\<id>\<ms>-<before|after|before-restore>.zip`: "before" is made in the play thread before scripts and launch, "after" when the game exits (`scripts::After::then`, after the after-scripts). Skipped when the folder's file list (names, sizes, times; FNV-1a in the zip comment) matches the newest backup, so deletions and old-dated files count as changes. The save folder check runs in the play thread, not the UI thread. Links/junctions aren't followed. A problem is a toast once per game per run, then only logged.
 - Refused for folders too broad to be one game's (`saves::too_broad`: drive roots, the profile, Documents, Saved Games, AppData…).
-- Restore (More → "Save backups…", asks first, refused while the game runs): the current saves are always backed up first (forced even if unchanged, no size limit, no pruning so the zip being restored can't go), the zip is unpacked next to the folder (`<name>.gamut-restore`, `enclosed_name` only), then folders are swapped by renaming (`<name>.gamut-old` removed after; put back on error).
+- Restore (More → "Save backups…", asks first, refused while the game runs): the current saves are always backed up first (forced even if unchanged, no size limit, no pruning so the zip being restored can't go), the zip is unpacked next to the folder (`<name>.gamut-restore`, `enclosed_name` only), then folders are swapped by renaming (`<name>.gamut-old` removed after; put back on error). A `.gamut-old` left by an interrupted restore is renamed back if the save folder is missing, else backed up as before-restore, never just deleted.
 - Removed with the game (ids get reused); the Remove dialog says so. Shown in Settings → Storage as "Save folder backups".

@@ -12,7 +12,7 @@ Code: `core/src/dlss.rs` (scan, versions, swap, restore, download, driver overri
 
 ## Updating
 - A file is replaced when the downloaded one of its kind is newer. Never downgraded; first-generation DLSS (1.x) is left alone (newer files don't work there).
-- Backups next to the file: `<dll>.gamut-backup` holds the game's own file, `<dll>.gamut` the version Gamut put there (so a game update, which replaces the file, is told apart from Gamut's copy). DLSS Swapper's `<dll>.dlsss` counts as the game's own file when Gamut hasn't touched it.
+- Backups next to the file: `<dll>.gamut-backup` holds the game's own file, `<dll>.gamut` the version Gamut put there (so a game update, which replaces the file, is told apart from Gamut's copy). DLSS Swapper's `<dll>.dlsss` counts as the game's own file when Gamut hasn't touched it. The marker is written before the swap; a `.gamut-backup` with no marker is never overwritten.
 - Swap: copy to `<dll>.gamut-new`, back up when the file there is the game's own, rename over (fails cleanly when in use or read-only: logged and skipped).
 - Restore: puts `.gamut-backup` (else `.dlsss`) back, removes the marker, and sets the game to "Keep the game's own" (`games.dlss = 0`). When the game updated the file since, the stale backup is deleted and the game's file stays.
 - Before launch (`dlss_ui::before_launch`, before ReShade): when Settings → DLSS "before a game starts" is on or the game is set to "Update before each start"; a toast lists what changed.

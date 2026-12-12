@@ -96,10 +96,17 @@ pub fn check(sk_dir: &Path, channel: &str) -> Result<Status> {
     }))
 }
 
+/// SK's installer is unsigned, so it's only taken from Special K's own site (the SHA comes from the same feed).
+fn official(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else { return false };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("").to_ascii_lowercase();
+    !host.contains(['@', ':']) && (host == "special-k.info" || host.ends_with(".special-k.info"))
+}
+
 /// Downloads the installer, checks its SHA-256, stops SK's services and runs it (interactive);
 /// returns once the installer exits.
 pub fn install(sk_dir: &Path, u: &Update) -> Result<()> {
-    if !u.installer.starts_with("https://") {
+    if !official(&u.installer) {
         bail!("unexpected installer URL: {}", u.installer);
     }
     let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -137,6 +144,15 @@ pub fn install(sk_dir: &Path, u: &Update) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::newer;
+
+    #[test]
+    fn installer_only_from_special_k() {
+        assert!(super::official("https://sk-data.special-k.info/SpecialK_25.1.exe"));
+        assert!(!super::official("http://sk-data.special-k.info/a.exe"));
+        assert!(!super::official("https://evil.example/special-k.info/a.exe"));
+        assert!(!super::official("https://sk-data.special-k.info@evil.example/a.exe"));
+        assert!(!super::official("https://notspecial-k.info/a.exe"));
+    }
 
     #[test]
     fn version_order() {

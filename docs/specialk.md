@@ -11,7 +11,7 @@ Modeled on Playnite's Special K Helper extension. The code is `core/src/specialk
    - the hand-modded check (`own_setup`), skipped when the game is set to "always": the exe folder or install root has a ReShade file (`ReShade.ini`, `reshade-shaders`, …), a ReShade add-on (`*.addon*`, e.g. RenoDX), or a proxy DLL (`dxgi`, `d3d9/11/12`, `opengl32`, `dinput8` for REFramework, `dsound`, `SpecialK64/32`). A folder with Gamut's own `gamut-reshade.txt` doesn't count. Seen: SK on top of REFramework + ReShade + RenoDX crashed MH Wilds at the first frame (DXGI device removed).
 2. **Find SK.** Use `Settings.path` if set (the folder or SKIF.exe). Otherwise read the registry value `HKCU\Software\Kaldaien\Special K` → `Path`. The folder must contain `Servlet\`.
 3. **Create the named event** `Local\SKIF_InjectAckEx` (auto-reset), before the game starts. `SpecialK64.dll` signals it once injected.
-4. **Start the services.** For each of `SKIFsvc32` and `SKIFsvc64` that isn't running, run `Servlet\SKIFsvcNN.exe Start` and poll up to 2 s for the process. Gamut stops only the services it started, and only once no other launch still holds a `Guard`.
+4. **Start the services.** For each of `SKIFsvc32` and `SKIFsvc64` that isn't running, run `Servlet\SKIFsvcNN.exe Start` and poll up to 2 s for the process. Gamut stops only the services it started, and only once no other launch still holds a `Guard`; if one fails to start, the one it just started is stopped again. The SK folder is re-read whenever no launch is running.
 5. **Launch the game**, then stop the services according to `stop`:
    - `injection`: once the event fires, or after 5 minutes;
    - `exit`: when the tracked process exits. Steam and URL launches can't be tracked, so they fall back to `injection`;
@@ -51,7 +51,7 @@ When the option is on and Steam's "Steam Big Picture Mode" window exists, non-St
 - **Notify:** a toast announces a newer release, and Settings shows an "Install update" button. Otherwise it says Special K is up to date (and on which channel) or that the check failed (`update::Status`).
 - **Install:**
   1. download the installer;
-  2. check its SHA-256 against the feed;
+  2. check its SHA-256 against the feed (SK is unsigned, so the URL must also be https on `special-k.info`);
   3. stop all SK services;
   4. run the installer interactively and wait for it to exit;
   5. delete the downloaded installer.

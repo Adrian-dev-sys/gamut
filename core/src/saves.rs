@@ -172,14 +172,22 @@ pub fn restore(paths: &Paths, id: i64, save_dir: &Path, zip_path: &Path) -> Resu
     if too_broad(save_dir) {
         bail!("{} is too broad to restore into", save_dir.display());
     }
-    if save_dir.is_dir() {
-        // Always made, with no size limit and no pruning (that could take the zip being restored): the way back.
-        make(paths, id, save_dir, "before-restore", u64::MAX, None, true)?;
-    }
     let name = save_dir.file_name().context("no folder name")?.to_string_lossy().to_string();
     let parent = save_dir.parent().context("no parent folder")?;
     let new = parent.join(format!("{name}.gamut-restore"));
     let old = parent.join(format!("{name}.gamut-old"));
+    // A leftover from an interrupted restore may be the only copy of the saves: put it back or back it up.
+    if old.is_dir() {
+        if !save_dir.exists() {
+            fs::rename(&old, save_dir).context("putting back the saves from an interrupted restore")?;
+        } else {
+            make(paths, id, &old, "before-restore", u64::MAX, None, true)?;
+        }
+    }
+    if save_dir.is_dir() {
+        // Always made, with no size limit and no pruning (that could take the zip being restored): the way back.
+        make(paths, id, save_dir, "before-restore", u64::MAX, None, true)?;
+    }
     let _ = fs::remove_dir_all(&new);
     fs::create_dir_all(&new)?;
     let unpacked = (|| -> Result<()> {
@@ -236,6 +244,25 @@ mod tests {
     fn tmp(tag: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         std::env::temp_dir().join(format!("gamut-saves-{tag}-{}-{nanos}", std::process::id()))
+    }
+
+    #[test]
+    fn interrupted_restore_keeps_the_saves() {
+        let root = tmp("int");
+        let paths = Paths::at(root.join("data")).unwrap();
+        let saves = root.join("Saves");
+        fs::create_dir_all(&saves).unwrap();
+        fs::write(saves.join("a.dat"), "old").unwrap();
+        let s = Settings { enabled: true, max_mb: 1, keep: 3 };
+        backup(&paths, 1, &saves, "before", &s).unwrap();
+        fs::write(saves.join("a.dat"), "newest").unwrap();
+        // Cut off after the saves were moved aside.
+        fs::rename(&saves, root.join("Saves.gamut-old")).unwrap();
+        let zip = list(&paths, 1)[0].path.clone();
+        restore(&paths, 1, &saves, &zip).unwrap();
+        assert_eq!(fs::read_to_string(saves.join("a.dat")).unwrap(), "old");
+        assert_eq!(list(&paths, 1)[0].label, "before-restore", "the newest saves were backed up");
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

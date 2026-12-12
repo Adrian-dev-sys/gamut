@@ -245,27 +245,40 @@ pub fn install(g: &Game, cache: &Path) -> Result<Outcome> {
     let Some((is64, hook)) = hook_for(&exe) else { return Ok(Outcome::Skipped("couldn't read the executable".into())) };
     download(cache, false)?;
     let mut added = Vec::new();
-    match hook {
-        Hook::Proxy(dll) => {
-            std::fs::copy(cache.join(if is64 { "ReShade64.dll" } else { "ReShade32.dll" }), dir.join(dll))
-                .with_context(|| format!("copying ReShade into {}", dir.display()))?;
-            added.push(dll);
-        }
-        Hook::Vulkan => vulkan::ensure_layer(cache)?,
+    if let Hook::Proxy(dll) = hook {
+        added.push(dll);
     }
-    let shaders = cache.join("reshade-shaders");
-    std::fs::write(
-        dir.join("ReShade.ini"),
-        format!(
-            "[GENERAL]\r\nEffectSearchPaths={}\\Shaders\\**\r\nTextureSearchPaths={}\\Textures\\**\r\nPresetPath=.\\ReShadePreset.ini\r\n",
-            shaders.display(),
-            shaders.display()
-        ),
-    )?;
-    // Effects start switched off, like a fresh ReShade install; pick them in the overlay (Home).
-    std::fs::write(dir.join("ReShadePreset.ini"), "Techniques=\r\nTechniqueSorting=\r\n")?;
     added.extend(["ReShade.ini", "ReShadePreset.ini", "ReShade.log"]);
+    // The marker goes first, so a half-done install can still be removed; on error it's undone here.
     std::fs::write(dir.join(MARKER), added.join("\r\n") + "\r\n")?;
+    let r = (|| -> Result<()> {
+        match hook {
+            Hook::Proxy(dll) => {
+                std::fs::copy(cache.join(if is64 { "ReShade64.dll" } else { "ReShade32.dll" }), dir.join(dll))
+                    .with_context(|| format!("copying ReShade into {}", dir.display()))?;
+            }
+            Hook::Vulkan => vulkan::ensure_layer(cache)?,
+        }
+        let shaders = cache.join("reshade-shaders");
+        std::fs::write(
+            dir.join("ReShade.ini"),
+            format!(
+                "[GENERAL]\r\nEffectSearchPaths={}\\Shaders\\**\r\nTextureSearchPaths={}\\Textures\\**\r\nPresetPath=.\\ReShadePreset.ini\r\n",
+                shaders.display(),
+                shaders.display()
+            ),
+        )?;
+        // Effects start switched off, like a fresh ReShade install; pick them in the overlay (Home).
+        std::fs::write(dir.join("ReShadePreset.ini"), "Techniques=\r\nTechniqueSorting=\r\n")?;
+        Ok(())
+    })();
+    if let Err(e) = r {
+        for f in &added {
+            let _ = std::fs::remove_file(dir.join(f));
+        }
+        let _ = std::fs::remove_file(dir.join(MARKER));
+        return Err(e);
+    }
     let how = match hook {
         Hook::Proxy(dll) => dll.to_string(),
         Hook::Vulkan => "Vulkan layer".into(),
@@ -429,11 +442,12 @@ pub mod vulkan {
     fn manifest(bits: u32) -> String {
         format!(
             r#"{{
-	"file_format_version": "1.0.0",
+	"file_format_version": "1.2.1",
 	"layer": {{
 		"name": "{NAME}",
 		"type": "GLOBAL",
 		"library_path": ".\\ReShade{bits}.dll",
+		"library_arch": "{bits}",
 		"api_version": "1.3.268",
 		"implementation_version": "1",
 		"description": "ReShade post-processing injector ({bits}-bit, set up by Gamut)",
@@ -463,6 +477,12 @@ pub mod vulkan {
     /// copy for the current user (HKCU, no admin needed).
     pub fn ensure_layer(cache: &Path) -> Result<()> {
         if let Some(p) = registered() {
+            // Gamut's own older manifests lack library_arch, so each loader also tried the other bitness.
+            if p.starts_with(cache.join("vulkan")) {
+                for bits in [64, 32] {
+                    std::fs::write(cache.join("vulkan").join(format!("ReShade{bits}.json")), manifest(bits))?;
+                }
+            }
             log::info!("ReShade: using the Vulkan layer at {}", p.display());
             return Ok(());
         }

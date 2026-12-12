@@ -43,7 +43,7 @@ fn wait(child: &mut Child, until: Instant, what: &str) -> Result<bool> {
 }
 
 /// Runs the "before" scripts, every game's (`all`) first, and waits for them: both together up to `limit`,
-/// then the game starts anyway.
+/// then the game starts anyway. A late one still lets the game's own script start.
 pub fn before(g: &Game, all: &str, limit: Duration) -> Result<()> {
     let until = Instant::now() + limit;
     let what = [(set(Some(all)), "the script before every game".to_string()), (set(g.script_before.as_deref()), format!("the script before {}", g.name))];
@@ -55,7 +55,6 @@ pub fn before(g: &Game, all: &str, limit: Duration) -> Result<()> {
             Ok(true) => {}
             Ok(false) => {
                 log::warn!("{what} still running after {limit:?}; starting the game");
-                return first;
             }
             Err(e) => first = first.and(Err(e)),
         }

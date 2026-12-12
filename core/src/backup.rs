@@ -202,36 +202,81 @@ fn restore(paths: &Paths, zip_path: &Path) -> Result<String> {
         let _ = fs::remove_file(&incoming);
         return Err(e.context("the backup's database is damaged; nothing was changed"));
     }
-    let stamp = stamp();
-    let aside = |p: &Path| PathBuf::from(format!("{}.pre-restore-{stamp}", p.display()));
-    // The current database moves aside with its journal; a stale journal would be replayed into the restored one.
-    if paths.db.exists() {
-        fs::rename(&paths.db, aside(&paths.db))?;
-    }
-    for ext in ["-journal", "-wal", "-shm"] {
-        let j = PathBuf::from(format!("{}{ext}", paths.db.display()));
-        if j.exists() {
-            fs::rename(&j, PathBuf::from(format!("{}{ext}", aside(&paths.db).display())))?;
-        }
-    }
-    fs::rename(&incoming, &paths.db)?;
+    // Extras are read first so nothing is moved if the zip can't be read.
+    let mut extras = Vec::new();
     for name in EXTRA {
         let Ok(mut e) = z.by_name(name) else { continue };
         let mut bytes = Vec::new();
         e.read_to_end(&mut bytes)?;
-        let p = paths.root.join(name);
-        if p.exists() {
-            fs::rename(&p, aside(&p))?;
-        }
-        fs::write(&p, bytes)?;
+        extras.push((paths.root.join(name), bytes));
+    }
+    let stamp = stamp();
+    let aside = |p: &Path| PathBuf::from(format!("{}.pre-restore-{stamp}", p.display()));
+    let mut moves = Moves::default();
+    if let Err(e) = swap_in(paths, &incoming, &extras, &aside, &mut moves) {
+        moves.undo();
+        let _ = fs::remove_file(&incoming);
+        return Err(e.context("restore failed; the previous library was put back"));
     }
     let art = zip_path.parent().map(|d| d.join("art")).filter(|d| d.is_dir());
-    let filled = match art {
-        Some(a) => fill_art(paths, &a)?,
+    // The library is already restored here, so missing art is only logged.
+    let filled = match art.map(|a| fill_art(paths, &a)) {
+        Some(Ok(n)) => n,
+        Some(Err(e)) => {
+            log::warn!("restore: putting art back failed: {e:#}");
+            0
+        }
         None => 0,
     };
     let name = zip_path.file_name().unwrap_or_default().to_string_lossy();
     Ok(format!("Restored {name} ({filled} art files put back). The previous library was kept as library.db.pre-restore-{stamp}."))
+}
+
+/// Renames done so far, undone in reverse if a later step fails.
+#[derive(Default)]
+struct Moves {
+    done: Vec<(PathBuf, PathBuf)>,
+    written: Vec<PathBuf>,
+}
+
+impl Moves {
+    fn mv(&mut self, from: &Path, to: &Path) -> Result<()> {
+        fs::rename(from, to).with_context(|| format!("moving {}", from.display()))?;
+        self.done.push((from.to_path_buf(), to.to_path_buf()));
+        Ok(())
+    }
+    fn undo(self) {
+        for p in self.written.iter().rev() {
+            let _ = fs::remove_file(p);
+        }
+        for (from, to) in self.done.into_iter().rev() {
+            if let Err(e) = fs::rename(&to, &from) {
+                log::error!("restore rollback: moving {} back failed: {e}", to.display());
+            }
+        }
+    }
+}
+
+fn swap_in(paths: &Paths, incoming: &Path, extras: &[(PathBuf, Vec<u8>)], aside: &dyn Fn(&Path) -> PathBuf, m: &mut Moves) -> Result<()> {
+    // The current database moves aside with its journal; a stale journal would be replayed into the restored one.
+    if paths.db.exists() {
+        m.mv(&paths.db, &aside(&paths.db))?;
+    }
+    for ext in ["-journal", "-wal", "-shm"] {
+        let j = PathBuf::from(format!("{}{ext}", paths.db.display()));
+        if j.exists() {
+            m.mv(&j, &PathBuf::from(format!("{}{ext}", aside(&paths.db).display())))?;
+        }
+    }
+    m.mv(incoming, &paths.db)?;
+    for (p, bytes) in extras {
+        if p.exists() {
+            m.mv(p, &aside(p))?;
+        }
+        m.written.push(p.clone());
+        fs::write(p, bytes).with_context(|| format!("writing {}", p.display()))?;
+    }
+    Ok(())
 }
 
 /// Puts back art missing from the data folder, for games in the restored library only.
@@ -324,6 +369,27 @@ mod tests {
         create(&paths, &s).unwrap();
         assert_eq!(list(&dir(&paths, &s)).len(), 2);
         assert!(!due(&dir(&paths, &s), 1));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn failed_restore_puts_everything_back() {
+        let root = tmp("undo");
+        fs::create_dir_all(&root).unwrap();
+        let (db, inc, cfg) = (root.join("library.db"), root.join("in"), root.join("config.toml"));
+        fs::write(&db, b"old").unwrap();
+        fs::write(&inc, b"new").unwrap();
+        fs::write(&cfg, b"oldcfg").unwrap();
+        let mut m = Moves::default();
+        m.mv(&db, &root.join("db.aside")).unwrap();
+        m.mv(&inc, &db).unwrap();
+        m.mv(&cfg, &root.join("cfg.aside")).unwrap();
+        m.written.push(cfg.clone());
+        fs::write(&cfg, b"newcfg").unwrap();
+        m.undo();
+        assert_eq!(fs::read(&db).unwrap(), b"old");
+        assert_eq!(fs::read(&cfg).unwrap(), b"oldcfg");
+        assert_eq!(fs::read(&inc).unwrap(), b"new");
         let _ = fs::remove_dir_all(&root);
     }
 

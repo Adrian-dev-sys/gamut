@@ -35,7 +35,7 @@ Columns on `games` (added in `db.rs` `ADDED_COLS`): `sort_name`, `user_score`, `
 ## Launching
 - Extra actions appear in the More / right-click menu. "Counts as playing" goes through `Workers::play` with `Game::with_action` (time tracked, Special K/ReShade/HDR, scripts); otherwise the file is just opened. A tracked action is refused while the game runs.
 - `scripts::before` runs `powershell -NoProfile -ExecutionPolicy Bypass -Command`, hidden, waited for up to 2 minutes; a failure is a toast and the game still starts. `scripts::After` runs on drop, i.e. when tracking sees the game exit. Env: `GAMUT_GAME_NAME`, `GAMUT_GAME_DIR`, `GAMUT_GAME_EXE`.
-- Settings → General → "Scripts for every game" (`script_before_all`/`script_after_all` in config): every game's before-script runs first and shares the 2-minute limit with the game's; after the game exits its own after-script runs, then every game's, one after the other on a thread. Not for Install clicks (game not installed).
+- Settings → General → "Scripts for every game" (`script_before_all`/`script_after_all` in config): every game's before-script runs first and shares the 2-minute limit with the game's (if it runs late, the game's own still starts); after the game exits its own after-script runs, then every game's, one after the other on a thread. Not for Install clicks (game not installed).
 - Manual: a web link or a document file (`Game::manual_target`: http(s), or an absolute existing file with a document extension, never a program). The "Manual" chip on the details page and More → "Open manual" check it only on click (a file on a sleeping drive mustn't stall drawing); a bad one is a toast.
 
 ## Display mode (`core/src/display.rs`)

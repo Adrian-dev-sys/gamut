@@ -224,6 +224,22 @@ pub struct Guard(());
 pub fn acquire(dir: &Path) -> Result<Guard> {
     let mut st = STATE.lock().unwrap();
     let state = st.get_or_insert_with(|| State { owned: Vec::new(), users: 0, dir: dir.to_path_buf() });
+    // With no launch in flight, follow a moved SK folder.
+    if state.users == 0 {
+        state.dir = dir.to_path_buf();
+    }
+    if let Err(e) = start_missing(state, dir) {
+        // Don't leave a half-started pair running when no launch will drop a Guard for it.
+        if state.users == 0 {
+            stop_owned(state);
+        }
+        return Err(e);
+    }
+    state.users += 1;
+    Ok(Guard(()))
+}
+
+fn start_missing(state: &mut State, dir: &Path) -> Result<()> {
     for svc in SERVICES {
         if sys::process_running(svc) {
             continue;
@@ -249,8 +265,20 @@ pub fn acquire(dir: &Path) -> Result<Guard> {
             state.owned.push(svc);
         }
     }
-    state.users += 1;
-    Ok(Guard(()))
+    Ok(())
+}
+
+fn stop_owned(state: &mut State) {
+    for svc in std::mem::take(&mut state.owned) {
+        if !sys::process_running(svc) {
+            continue;
+        }
+        let servlet = state.dir.join("Servlet");
+        match std::process::Command::new(servlet.join(format!("{svc}.exe"))).arg("Stop").current_dir(&servlet).spawn() {
+            Ok(_) => log::info!("Special K: stopped {svc}"),
+            Err(e) => log::warn!("Special K: stopping {svc} failed: {e}"),
+        }
+    }
 }
 
 impl Drop for Guard {
@@ -258,18 +286,8 @@ impl Drop for Guard {
         let mut st = STATE.lock().unwrap();
         let Some(state) = st.as_mut() else { return };
         state.users = state.users.saturating_sub(1);
-        if state.users > 0 {
-            return;
-        }
-        for svc in std::mem::take(&mut state.owned) {
-            if !sys::process_running(svc) {
-                continue;
-            }
-            let servlet = state.dir.join("Servlet");
-            match std::process::Command::new(servlet.join(format!("{svc}.exe"))).arg("Stop").current_dir(&servlet).spawn() {
-                Ok(_) => log::info!("Special K: stopped {svc}"),
-                Err(e) => log::warn!("Special K: stopping {svc} failed: {e}"),
-            }
+        if state.users == 0 {
+            stop_owned(state);
         }
     }
 }
