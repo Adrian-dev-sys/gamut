@@ -247,13 +247,15 @@ impl Library {
 
     /// Adds missing columns; safe to race with another handle (checked under a write lock).
     fn migrate(&mut self) -> Result<()> {
+        const LATEST: i64 = 7;
         let missing = |c: &Connection| -> rusqlite::Result<Vec<(&str, &str)>> {
             let mut st = c.prepare("SELECT name FROM pragma_table_info('games')")?;
             let have: Vec<String> = st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
             Ok(ADDED_COLS.iter().copied().filter(|(n, _)| !have.iter().any(|h| h == n)).collect())
         };
         let version = |c: &Connection| c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0));
-        if missing(&self.conn)?.is_empty() && version(&self.conn)? >= 6 {
+        // Raise with each new step below, or that step never runs.
+        if missing(&self.conn)?.is_empty() && version(&self.conn)? >= LATEST {
             return Ok(());
         }
         let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -1922,6 +1924,29 @@ mod tests {
         let added = |n: &str| lib.conn.query_row("SELECT added FROM games WHERE name = ?1", [n], |r| r.get::<_, i64>(0)).unwrap();
         assert_eq!(added("Old"), 0);
         assert!(added("New") > 0);
+        drop(lib);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_library_at_the_previous_version_gets_the_new_steps() {
+        use crate::achievements::{Achievement, Fetched};
+        let dir = std::env::temp_dir().join(format!("gamut-mig7-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.db");
+        let id = {
+            let mut lib = Library::open(&path).unwrap();
+            let id = lib.add_custom(&Game::new_custom("G".into(), None)).unwrap();
+            let a = |k: &str, p| Achievement { key: k.into(), name: k.into(), percent: p, ..Default::default() };
+            lib.save_achievements(id, &Fetched::List { items: vec![a("old", Some(5.0)), a("new", None)], full: true }).unwrap();
+            lib.conn.execute_batch("PRAGMA user_version = 6").unwrap();
+            id
+        };
+        let lib = Library::open(&path).unwrap();
+        let v: i64 = lib.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, 7);
+        let st = lib.achievement_state(id).unwrap().unwrap();
+        assert_eq!((st.fetched, st.schema_at), (0, 0), "a list missing some rarity is read again");
         drop(lib);
         let _ = std::fs::remove_dir_all(&dir);
     }
