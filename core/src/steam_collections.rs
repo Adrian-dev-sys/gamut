@@ -196,7 +196,11 @@ fn apply(lib: &mut Library, colls: &[SteamCollection], ignored: &[String], vr_of
         out.changed += lib.replace_steam_members(id, &ids)? as usize;
         out.synced += 1;
     }
-    // Deleted in Steam: gone here too, unless it also holds non-Steam games.
+    // Deleted in Steam: gone here too, unless it also holds non-Steam games. A list with none at all is
+    // more likely a fresh or not yet synced Steam than every collection deleted.
+    if colls.is_empty() {
+        return Ok(out);
+    }
     let steam_ids: HashSet<i64> = games.iter().map(|g| g.0).collect();
     for e in existing.iter().filter(|e| e.steam.as_ref().is_some_and(|k| !colls.iter().any(|c| &c.key == k))) {
         out.changed += 1;
@@ -286,6 +290,10 @@ mod tests {
         lib.update_user_fields(&g).unwrap();
         assert_eq!(apply(&mut lib, &[fav2, fin], &[], |_| HashSet::new()).unwrap().beaten, 0);
         assert_eq!(status(&lib, g1).as_deref(), Some("Playing"));
+        // An empty Steam list (fresh install, not synced yet) deletes nothing.
+        let before = lib.collections().unwrap().len();
+        apply(&mut lib, &[], &[], |_| HashSet::new()).unwrap();
+        assert_eq!(lib.collections().unwrap().len(), before);
 
         // Hidden in Steam → hidden here once; shown again by hand, it stays shown.
         let hidden = |lib: &Library, id| lib.get(id).unwrap().unwrap().hidden;

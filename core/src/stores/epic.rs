@@ -170,7 +170,8 @@ fn owned(data: &Path) -> Result<Vec<StoreGame>> {
     let mut url = LIBRARY_URL.to_string();
     for _ in 0..50 {
         let page = get(&url, &tok)?;
-        items.extend(page["records"].as_array().cloned().unwrap_or_default());
+        // A page without its list isn't "no games": linked ones would go back to Install.
+        items.extend(page["records"].as_array().cloned().context("Epic sent no library list")?);
         match page["responseMetadata"]["nextCursor"].as_str() {
             Some(c) if !c.is_empty() => url = format!("{LIBRARY_URL}&cursor={c}"),
             _ => break,

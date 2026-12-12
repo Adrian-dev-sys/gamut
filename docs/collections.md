@@ -37,7 +37,7 @@ Steam-style groups of games, shown as tiles on the **Collections** tab (between 
   VR comes from `appcache\appinfo.vdf` (binary KeyValues v28/v29): `common.openvrsupport` / `onlyvrsupport` / `othervrsupport`.
   Steam's own VR filter is slightly narrower (it showed 15 where these flags give 18). Other filters: only hand-added games sync.
 - Linked by `collections.steam` (Steam's collection id). Steam decides the Steam games in a synced collection; non-Steam games added in Gamut stay.
-  The name is set once, so renaming in Gamut sticks. Deleted in Steam → deleted here (or unlinked if it holds non-Steam games).
+  The name is set once, so renaming in Gamut sticks. Deleted in Steam → deleted here (or unlinked if it holds non-Steam games). A Steam file with no collections at all deletes nothing (a fresh or not yet synced Steam).
 - Toggle: Settings → Library → "Sync collections from Steam" (`no_steam_collections`).
 - Scans end with a toast (games, new ones, collections synced/updated); automatic hourly scans only when something changed.
 - Steam collections named Finished/Beaten/Completed/Done set the **Beaten** status on their games, once per game (`steam_beaten`),

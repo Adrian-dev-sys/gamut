@@ -16,9 +16,17 @@ pub struct Rgba {
 pub fn store_cover(bytes: &[u8], cover: &Path, thumb: &Path) -> Result<()> {
     let img = image::load_from_memory(bytes)?;
     let t = img.resize_to_fill(THUMB_W, THUMB_H, FilterType::Triangle).to_rgb8();
-    let mut out = std::io::BufWriter::new(std::fs::File::create(thumb)?);
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 88).encode_image(&t)?;
-    std::fs::write(cover, bytes)?;
+    let mut jpg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, 88).encode_image(&t)?;
+    put(cover, bytes)?;
+    put(thumb, &jpg)
+}
+
+/// Writes next to `path`, then swaps it in: a failed write keeps the old file, and readers never see half of one.
+fn put(path: &Path, bytes: &[u8]) -> Result<()> {
+    let tmp = path.with_extension("part");
+    std::fs::write(&tmp, bytes).inspect_err(|_| _ = std::fs::remove_file(&tmp))?;
+    std::fs::rename(&tmp, path).inspect_err(|_| _ = std::fs::remove_file(&tmp))?;
     Ok(())
 }
 
@@ -35,8 +43,7 @@ pub fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
 /// Validates and stores a hero/background image.
 pub fn store_hero(bytes: &[u8], hero: &Path) -> Result<()> {
     image::guess_format(bytes)?;
-    std::fs::write(hero, bytes)?;
-    Ok(())
+    put(hero, bytes)
 }
 
 /// Decodes an image file to RGBA, downscaling so it fits within `max_w` wide.
