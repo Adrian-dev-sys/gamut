@@ -5,7 +5,7 @@
 ## Model
 - Store games are custom rows with `store` = the store's name (Playnite's source name, e.g. "GOG"). The link lives in `store_links (store, store_id, game_id)`; `store_skipped` remembers games the user chose not to import. Both survive `salvage`; `delete` turns a game's links into skips, so removed games don't come back on the next sync ("Offer them again" does).
 - Installed: `exe`/`args`/`work_dir` from the store, `install_dir` its folder. Not installed: `exe` = the store link (e.g. `goggalaxy://openGameView/<id>`), `installed = 0`; `Game::needs_install` makes Play read "Install". Install opens the link (a missing protocol handler gives "needs GOG Galaxy"), and `watch_install` checks `Store::installed` (local only) every minute for up to 3 h, then syncs the store once the game is there.
-- A linked row's launch only changes while it isn't a working exe of the user's (empty, a link, or a missing file), so custom launch setups survive.
+- A linked row's launch only changes while it isn't a working exe of the user's (empty, a link, or a missing file on a connected drive), so custom launch setups survive; an exe on a drive that isn't connected is kept.
 - Linked rows missing from a sync's scan go back to Install unless their exe still works (`sync::missing`).
 - `StoreGame.open` overrides the store link per game; `playtime_min` and `last_played` only ever raise a row's playtime and last played date (`played_at` drops placeholder and future dates; only Xbox and PlayStation send one). Syncs add no play sessions or play counts.
 

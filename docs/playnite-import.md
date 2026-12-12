@@ -41,7 +41,7 @@ or the Playnite folder itself for portable installs. Playnite must be closed, be
 
 ## Schema
 The Playnite columns (`playnite_id, platform, store, completion, play_count, critic_score, community_score, tags,
-series`) are added by `Library::migrate` on open. `user_version` 2 requeued games with a cover but no banner once. Salvage reads older files by substituting defaults for missing columns.
+series`) are added by `Library::migrate` on open. `user_version` 2 requeued games with a cover but no banner once. Salvage reads older files by substituting defaults for missing columns. It also copies sessions, achievements, HLTB/IGDB/JAST picks, Steam art notes, `steam_seen` (rows of recovered games, shared columns only) and `meta`; the damaged file moves aside with its `-journal`/`-wal`/`-shm`, and if that fails the rebuild stops (the rebuilt copy stays as `.rebuild`).
 
 ## Preview
 `playnite::summarize` returns a `Summary` (counts plus playable / unplayable / reason groups). The app renders it as

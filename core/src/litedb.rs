@@ -101,7 +101,7 @@ pub fn parse(f: &[u8]) -> Result<Vec<Doc>> {
                     let (_, next, _, free) = hdr(e).context("extend page out of range")?;
                     let s = e * PAGE + HEADER;
                     let len = (PAGE - HEADER).saturating_sub(free as usize);
-                    data.extend_from_slice(&f[s..s + len]);
+                    data.extend_from_slice(f.get(s..s + len).context("extend page truncated")?);
                     e = next as usize;
                     hops += 1;
                     if hops > pages {

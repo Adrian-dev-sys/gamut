@@ -302,8 +302,25 @@ impl Editor {
         }
     }
 
-    /// Copies the edited values into `g` (empty fields become NULL).
+    /// Copies the fields edited since opening into `g` (a fresh read), so changes made meanwhile by syncs and
+    /// scrapers to other fields stay.
     pub fn apply_to(&self, g: &mut Game) {
+        let (mut base, mut mine) = (self.orig.clone(), self.orig.clone());
+        Editor::from_game(&self.orig).fill(&mut base);
+        self.fill(&mut mine);
+        macro_rules! take {
+            ($($f:ident),*) => { $( if mine.$f != base.$f { g.$f = mine.$f.clone(); } )* };
+        }
+        take!(
+            name, exe, args, work_dir, specialk, reshade, dlss, auto_hdr, display, description, developer, publisher,
+            release_date, series, platform, store, completion, critic_score, community_score, genres, tags, sort_name,
+            user_score, notes, links, actions, script_before, script_after, install_dir, install_size, save_dir, manual,
+            age_rating, region, features
+        );
+    }
+
+    /// Copies every editor value into `g` (empty fields become NULL).
+    fn fill(&self, g: &mut Game) {
         let score = |s: &str| s.trim().parse::<i64>().ok().map(|v| v.clamp(0, 100));
         let join = |v: &[String]| (!v.is_empty()).then(|| v.join(", "));
         g.name = self.name.trim().into();
@@ -1545,6 +1562,18 @@ mod tests {
         g.links = to_json(&[Link::default(), Link::default()]);
         g.actions = to_json(&[PlayAction::default()]);
         g
+    }
+
+    #[test]
+    fn save_keeps_changes_made_while_open() {
+        let g = game(Source::Custom);
+        let mut ed = Editor::from_game(&g);
+        ed.notes = "mine".into();
+        // A sync changed the launch while the editor was open.
+        let mut fresh = Game { exe: Some("goggalaxy://x".into()), store: Some("GOG".into()), ..g.clone() };
+        ed.apply_to(&mut fresh);
+        assert_eq!((fresh.notes.as_deref(), fresh.exe.as_deref(), fresh.store.as_deref()), (Some("mine"), Some("goggalaxy://x"), Some("GOG")));
+        assert_eq!(fresh.tags, g.tags);
     }
 
     fn entry() -> VnDetails {

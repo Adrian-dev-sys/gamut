@@ -327,7 +327,7 @@ impl Library {
         use std::collections::HashSet;
         let file = |suffix: &str| std::path::PathBuf::from(format!("{}{suffix}", path.display()));
         let tmp = file(".rebuild");
-        for sfx in ["", "-wal", "-shm"] {
+        for sfx in ["", "-journal", "-wal", "-shm"] {
             let _ = std::fs::remove_file(file(&format!(".rebuild{sfx}")));
         }
         let saved;
@@ -390,17 +390,47 @@ impl Library {
                 let _ = new.conn.execute_batch(&format!("INSERT OR IGNORE INTO {table} ({cols}) SELECT {cols} FROM old.{table} WHERE game_id IN (SELECT id FROM games)"));
             }
             let _ = new.conn.execute(PRUNE_VERSIONS, []);
+            // Play history, achievements, picks and one-time markers: only columns both files have.
+            for (table, per_game) in [
+                ("sessions", true), ("achievements", true), ("achievement_state", true), ("hltb", true), ("igdb_match", true),
+                ("jast_match", true), ("steam_art", true), ("steam_seen", true), ("meta", false),
+            ] {
+                if let Err(e) = new.copy_table(table, per_game) {
+                    log::warn!("rebuild: {table} not carried over: {e}")
+                }
+            }
             let _ = new.conn.execute_batch("DETACH DATABASE old");
         }
         let backup = format!(".damaged-{}", crate::now());
-        for sfx in ["", "-wal", "-shm"] {
-            let _ = std::fs::rename(file(sfx), file(&format!("{backup}{sfx}")));
+        // The journal moves too: a hot one would be replayed into the rebuilt file.
+        for sfx in ["", "-journal", "-wal", "-shm"] {
+            match std::fs::rename(file(sfx), file(&format!("{backup}{sfx}"))) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    anyhow::bail!("can't move the damaged library aside ({e}); the rebuilt copy is {}", tmp.display())
+                }
+                _ => {}
+            }
         }
         std::fs::rename(&tmp, path)?;
         Ok(format!(
             "The library database was damaged and has been rebuilt: {saved} games recovered, {lost} unreadable (Steam games come back on the next scan). The damaged copy was kept as {}{backup}.",
             path.file_name().unwrap_or_default().to_string_lossy()
         ))
+    }
+
+    /// Copies `table` from the attached `old` file (rows of games that were recovered, if `per_game`).
+    fn copy_table(&self, table: &str, per_game: bool) -> rusqlite::Result<usize> {
+        let cols = |schema: &str| -> rusqlite::Result<Vec<String>> {
+            self.conn.prepare("SELECT name FROM pragma_table_info(?1, ?2)")?.query_map([table, schema], |r| r.get(0))?.collect()
+        };
+        let old = cols("old")?;
+        let both: Vec<String> = cols("main")?.into_iter().filter(|c| old.contains(c)).collect();
+        if both.is_empty() {
+            return Ok(0);
+        }
+        let list = both.join(", ");
+        let filter = if per_game { " WHERE game_id IN (SELECT id FROM games)" } else { "" };
+        self.conn.execute(&format!("INSERT OR IGNORE INTO {table} ({list}) SELECT {list} FROM old.{table}{filter}"), [])
     }
 
     /// COLS, with defaults in place of columns an older (unmigrated) file lacks.
@@ -1808,6 +1838,34 @@ mod tests {
         let rows: i64 = lib.conn.query_row("SELECT COUNT(*) FROM versions", [], |r| r.get(0)).unwrap();
         assert_eq!((rows, lib.version_skips().unwrap()), (2, [(id[0], "star".to_string())].into()));
         drop(lib);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rebuild_keeps_play_history_and_markers() {
+        let dir = std::env::temp_dir().join(format!("gamut-history-rebuild-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.db");
+        let lib = Library::open(&path).unwrap();
+        let (a, b) = (lib.add_custom(&Game::new_custom("A".into(), None)).unwrap(), lib.add_custom(&Game::new_custom("B".into(), None)).unwrap());
+        lib.add_playtime(a, 30, 1000).unwrap();
+        lib.add_playtime(b, 10, 2000).unwrap();
+        lib.set_igdb_id(a, 42).unwrap();
+        assert!(lib.first_time("steam_first:x:1").unwrap());
+        lib.conn.execute("DELETE FROM games WHERE id = ?1", [b]).unwrap();
+        drop(lib);
+        Library::salvage(&path).unwrap();
+        let lib = Library::open(&path).unwrap();
+        assert_eq!(lib.game_sessions(a).unwrap(), [(1000, 30, 0)]);
+        assert!(lib.game_sessions(b).unwrap().is_empty(), "ids get reused");
+        assert_eq!(lib.igdb_id(a).unwrap(), Some(42));
+        assert!(!lib.first_time("steam_first:x:1").unwrap());
+        drop(lib);
+        // A stale journal next to the damaged file goes aside with it.
+        std::fs::write(dir.join("t.db-journal"), b"junk").unwrap();
+        Library::salvage(&path).unwrap();
+        assert!(!dir.join("t.db-journal").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

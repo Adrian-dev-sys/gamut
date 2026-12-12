@@ -285,7 +285,7 @@ fn follow(lib: &Library, store: Store, g: &Game, sg: &StoreGame) -> Result<bool>
     }
     // Xbox games only start reliably through Windows, so a scanner's exe inside the package goes too.
     let packaged = store == Store::Xbox && sg.install_dir.as_deref().is_some_and(|d| health::is_inside(cur, d));
-    let replaceable = cur.is_empty() || cur.contains("://") || packaged || !Path::new(cur).is_file();
+    let replaceable = cur.is_empty() || cur.contains("://") || packaged || gone(cur);
     let uri = sg.open.clone().unwrap_or_else(|| store.open_uri(&sg.id));
     let launch = match (&sg.exe, replaceable) {
         (_, false) => None,
@@ -295,6 +295,12 @@ fn follow(lib: &Library, store: Store, g: &Game, sg: &StoreGame) -> Result<bool>
     let installed = sg.installed || (g.installed && !replaceable);
     let changed = lib.set_store_state(g.id, store.name(), installed, sg.install_dir.as_deref().filter(|_| sg.installed), launch)?;
     Ok(changed | raise(lib, g, sg)?)
+}
+
+/// The exe is missing, and not just on a drive that isn't connected right now.
+fn gone(exe: &str) -> bool {
+    let p = Path::new(exe);
+    !p.is_file() && (!p.is_absolute() || p.ancestors().last().is_some_and(Path::is_dir))
 }
 
 /// Playtime and the last played date only go up.
@@ -378,6 +384,16 @@ pub fn decided(map: &HashMap<String, Decision>) -> impl Fn(&Planned) -> Option<D
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_exe_on_a_disconnected_drive_is_kept() {
+        let tmp = std::env::temp_dir();
+        assert!(gone(&tmp.join("gamut-no-such.exe").display().to_string()));
+        assert!(gone("game.exe"));
+        if let Some(d) = ('Q'..='Z').map(|c| format!("{c}:\\")).find(|d| !Path::new(d).exists()) {
+            assert!(!gone(&format!("{d}Games\\x.exe")));
+        }
+    }
 
     #[test]
     fn steam_comes_before_ubisoft() {

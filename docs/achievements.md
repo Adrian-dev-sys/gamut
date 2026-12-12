@@ -5,7 +5,7 @@ Per-game achievements on the details page, cached in the library DB. Steam games
 ## Storage (`core/src/db.rs`)
 - `achievements(game_id, key, ord, name, description, icon, icon_locked, hidden, unlocked, percent, points, trophy)`; `unlocked` is a unix time, 0 = locked, 1 = unlocked at an unknown time. `points` is RetroAchievements only (the tab adds them up as RA points); `trophy` is a PlayStation grade.
 - `achievement_state(game_id, fetched, schema_at, total, unlocked, error, stamp)`: one row per fetched game; `stamp` is for stores. `total = 0` means "no achievements"; `error = 'private'` means Steam refused.
-- Both are a cache: `delete` clears them with the game (ids get reused), a DB salvage doesn't copy them.
+- Both are a cache: `delete` clears them with the game (ids get reused); a DB salvage copies them for recovered games.
 
 ## Steam (`core/src/achievements.rs`)
 - `GetPlayerAchievements` (key + SteamID, `l=english`) gives unlocks plus names/descriptions. 400 = the game has no stats → `Fetched::None`.
