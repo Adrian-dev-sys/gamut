@@ -2,11 +2,12 @@
 use super::*;
 use gamut_core::uninstall::{self, Uninstaller};
 
-/// Whether the menu offers Uninstall (the registry is only read on click).
+/// Whether the menu offers Uninstall. No disk access (drawn every frame; a sleeping drive would freeze the UI):
+/// the folder and registry are only read on click.
 pub(super) fn offered(g: &Game) -> bool {
     match g.source {
         Source::Steam => g.installed,
-        _ => g.rom().is_none() && g.folder().is_some_and(|d| d.is_dir()),
+        _ => g.rom().is_none() && g.folder().is_some(),
     }
 }
 

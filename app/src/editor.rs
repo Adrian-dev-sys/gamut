@@ -1035,12 +1035,12 @@ impl Editor {
         });
     }
 
-    /// The folder the size is measured in.
+    /// The folder the size is measured in. Not checked on disk: this runs every frame (the worker reports 0 if it's gone).
     fn folder(&self) -> Option<std::path::PathBuf> {
         let mut g = self.orig.clone();
         g.install_dir = opt(&self.install_dir).or(g.install_dir);
         g.exe = opt(&self.exe).or(g.exe);
-        g.folder().filter(|d| d.is_dir())
+        g.folder()
     }
 
     /// Resolution / refresh rate / screen while the game runs; restored when it exits.
