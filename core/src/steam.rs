@@ -214,7 +214,6 @@ pub fn local_icon(appid: u32) -> Option<PathBuf> {
 /// Locally cached library art (Steam client cache), if present.
 pub fn local_art(appid: u32, file: &str) -> Option<PathBuf> {
     let cache = steam_path()?.join(r"appcache\librarycache");
-    [cache.join(appid.to_string()).join(file), cache.join(format!("{appid}_{file}"))]
-        .into_iter()
-        .find(|p| p.exists())
+    // Newer Steam keeps each version in `<appid>\<hash>\file`: the newest one is the current art.
+    crate::steam_art::newest(&cache.join(appid.to_string()), file).or_else(|| Some(cache.join(format!("{appid}_{file}"))).filter(|p| p.exists()))
 }

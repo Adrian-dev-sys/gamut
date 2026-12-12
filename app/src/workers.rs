@@ -19,6 +19,8 @@ pub enum Event {
     Info(String),
     /// Cover and/or banner (true when the banner changed) stored for a game.
     ArtSaved(i64, bool),
+    /// Steam's art changed for these games (true when the banner did) and Gamut's copy followed.
+    SteamArt(Vec<(i64, bool)>),
     /// Playnite folder + dry-run report, or why it couldn't be read.
     PlaynitePreview(Result<(std::path::PathBuf, gamut_core::playnite::Summary), String>),
     /// Finished import summary (or error); covers changed for these ids.
@@ -625,6 +627,16 @@ impl Scanner {
                 let before = lib.steam_games()?.len();
                 lib.sync_steam_running(&entries, steam::running_appid())?;
                 let total = lib.steam_games()?.len();
+                // Publishers update their art: follow it unless the user replaced Gamut's copy.
+                if let Some(root) = steam::steam_path() {
+                    match gamut_core::steam_art::refresh(&lib, &paths, &root.join(r"appcache\librarycache")) {
+                        Ok(v) if !v.is_empty() => {
+                            let _ = tx.send(Event::SteamArt(v));
+                        }
+                        Ok(_) => {}
+                        Err(e) => log::warn!("Steam art check: {e:#}"),
+                    }
+                }
                 // Steam is the master list for its games' collections.
                 let mut colls = None;
                 if let Some(root) = steam::steam_path().filter(|_| !c.no_steam_collections) {

@@ -30,6 +30,11 @@ Metadata and art for games not on Steam (`core/src/igdb.rs`).
   and player perspectives. New games get them with their metadata; `sync::fill_tags` (a minute after start) gives
   existing ones theirs, once per game (`meta` key `tags_filled:<id>`), so tags removed by hand don't come back.
 - `fetch_cover`: Steam CDN, then SteamGridDB, then IGDB (cover; artwork or screenshot as banner).
+- Steam games follow their publisher's art (`steam_art.rs`, after each Steam scan): Steam's cache keeps the current art in
+  `librarycache\<appid>\<hash>\` (older Steam: `<appid>\`; `steam_art::newest`, also used by `steam::local_art`). A stored
+  cover/banner byte-identical to Steam's copy is noted in `steam_art` (Steam's file, size, mtime, SHA-256). When Steam's
+  copy changes, Gamut's is replaced, unless the stored file no longer matches the note (replaced by the user), which drops
+  the note for good. Art that never matched Steam's cache (the store CDN's 2x covers, picked art) is never touched.
 - `Library::igdb_requeue`: once per new Client ID + secret (hash in `meta.igdb_client`) and after a passing check, custom
   games with gaps (not found, missing description/developer/genres/date, or no cover) are queued again and old
   "no match" results forgotten. Runs at startup and when the credentials are saved.

@@ -896,6 +896,15 @@ impl GamutApp {
                     }
                     self.reload_one(id);
                 }
+                Event::SteamArt(list) => {
+                    self.toasts.info(format!("Steam art updated for {} game{}.", list.len(), if list.len() == 1 { "" } else { "s" }));
+                    for (id, banner) in list {
+                        if banner {
+                            self.hero = self.hero.take().filter(|h| h.0 != id);
+                        }
+                        self.reload_one(id);
+                    }
+                }
                 Event::Achievements(id) => {
                     if let Some(a) = self.ach.as_mut().filter(|a| a.id == id) {
                         let show_all = a.show_all;

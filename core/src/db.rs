@@ -159,6 +159,9 @@ impl Library {
              CREATE TABLE IF NOT EXISTS igdb_match (game_id INTEGER PRIMARY KEY, igdb_id INTEGER NOT NULL);
              -- JAST Store product code the user picked (gallery images).
              CREATE TABLE IF NOT EXISTS jast_match (game_id INTEGER PRIMARY KEY, code TEXT NOT NULL);
+             -- Art taken from Steam's cache (kind 0 cover, 1 banner): Steam's file then and the bytes' hash (steam_art.rs).
+             CREATE TABLE IF NOT EXISTS steam_art (game_id INTEGER NOT NULL, kind INTEGER NOT NULL, src TEXT NOT NULL,
+                 len INTEGER NOT NULL, mtime INTEGER NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (game_id, kind));
              -- Last Steam API total per game and when it was first seen at that value (session baseline).
              CREATE TABLE IF NOT EXISTS hltb (game_id INTEGER PRIMARY KEY, hltb_id INTEGER NOT NULL, main INTEGER NOT NULL,
                  plus INTEGER NOT NULL, full INTEGER NOT NULL, fetched INTEGER NOT NULL);
@@ -828,6 +831,7 @@ impl Library {
             self.conn.execute("DELETE FROM steam_seen WHERE game_id = ?1", [id])?;
             self.conn.execute("DELETE FROM igdb_match WHERE game_id = ?1", [id])?;
             self.conn.execute("DELETE FROM jast_match WHERE game_id = ?1", [id])?;
+            self.conn.execute("DELETE FROM steam_art WHERE game_id = ?1", [id])?;
             self.conn.execute("DELETE FROM hltb WHERE game_id = ?1", [id])?;
             self.conn.execute("DELETE FROM collection_games WHERE game_id = ?1", [id])?;
             self.conn.execute("DELETE FROM steam_beaten WHERE game_id = ?1", [id])?;
@@ -1431,6 +1435,36 @@ impl Library {
     /// The stored IGDB match: None = not looked up, Some(0) = no confident match.
     pub fn igdb_id(&self, id: i64) -> Result<Option<i64>> {
         Ok(self.conn.query_row("SELECT igdb_id FROM igdb_match WHERE game_id = ?1", [id], |r| r.get(0)).optional()?)
+    }
+
+    /// Runs `f` in one transaction (many small writes, one commit).
+    pub fn batch<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        let tx = self.conn.unchecked_transaction()?;
+        let out = f()?;
+        tx.commit()?;
+        Ok(out)
+    }
+
+    pub fn steam_art(&self, id: i64, kind: i32) -> Result<Option<crate::steam_art::Taken>> {
+        Ok(self
+            .conn
+            .query_row("SELECT src, len, mtime, hash FROM steam_art WHERE game_id = ?1 AND kind = ?2", params![id, kind], |r| {
+                Ok(crate::steam_art::Taken { src: r.get(0)?, len: r.get(1)?, mtime: r.get(2)?, hash: r.get(3)? })
+            })
+            .optional()?)
+    }
+
+    pub fn set_steam_art(&self, id: i64, kind: i32, t: &crate::steam_art::Taken) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO steam_art (game_id, kind, src, len, mtime, hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id, kind, t.src, t.len, t.mtime, t.hash],
+        )?;
+        Ok(())
+    }
+
+    pub fn forget_steam_art(&self, id: i64, kind: i32) -> Result<()> {
+        self.conn.execute("DELETE FROM steam_art WHERE game_id = ?1 AND kind = ?2", params![id, kind])?;
+        Ok(())
     }
 
     /// The JAST Store product the user picked for a game.
