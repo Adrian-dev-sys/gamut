@@ -76,11 +76,27 @@ fn best(app: u32, cur: &Path, cover: bool, fetch: &dyn Fn(&str) -> Option<Vec<u8
     }
 }
 
+/// Note hash for art that isn't Steam's (the user's own): not followed, looked at again when Steam's changes.
+const USER: &str = "user";
+
+/// Note changes, written in one short transaction after the downloads (never holding the database meanwhile).
+enum Op {
+    Set(i64, i32, Taken),
+    Forget(i64, i32),
+}
+
 struct Ctx<'a> {
     lib: &'a Library,
     paths: &'a Paths,
     first_scan: Option<i64>,
     fetch: &'a dyn Fn(&str) -> Option<Vec<u8>>,
+    ops: std::cell::RefCell<Vec<Op>>,
+}
+
+impl Ctx<'_> {
+    fn set(&self, id: i64, kind: i32, t: Taken) {
+        self.ops.borrow_mut().push(Op::Set(id, kind, t));
+    }
 }
 
 /// One kind of art (0 = cover, 1 = banner) of one game; true when it was replaced.
@@ -91,17 +107,21 @@ fn check(c: &Ctx, id: i64, app: u32, kind: i32, cur: &Path, stored: &Path) -> Re
     let stored_hash = || -> Result<String> { Ok(hash(&std::fs::read(stored)?)) };
     let follows = match c.lib.steam_art(id, kind)? {
         Some(row) if row.src == src_s && row.len == len && row.mtime == mt => return Ok(false),
-        // Replaced since Gamut stored it (the picker, a fill): the user's art stays.
-        Some(row) if stored_hash()? != row.hash => {
-            c.lib.forget_steam_art(id, kind)?;
+        // Replaced since Gamut stored it (the picker, a fill), or the user's art all along: it stays.
+        Some(row) if row.hash == USER || stored_hash()? != row.hash => {
+            c.ops.borrow_mut().push(Op::Forget(id, kind));
             return Ok(false);
         }
         Some(_) => true,
         None => {
-            let same = meta.len() as i64 == len && std::fs::read(stored)? == std::fs::read(&src)?;
-            // Art from the first import (Steam's store, Playnite) counts as Steam's; later art that never matched may be the user's.
+            let bytes = std::fs::read(stored)?;
+            let same = meta.len() as i64 == len && bytes == std::fs::read(&src)?;
+            // Art from the first import (Steam's store, Playnite) counts as Steam's; later art may be the user's.
             let imported = c.first_scan.zip(mtime(&meta)).is_some_and(|(first, m)| m <= first + IMPORT_WINDOW);
+            // Steam's current art from the store (a 600x900 cover where the cache has 300x450) is Steam's too.
+            let same = same || (!imported && current(app, &src, kind == 0, c.fetch).as_deref() == Some(bytes.as_slice()));
             if !same && !imported {
+                c.set(id, kind, Taken { src: src_s, len, mtime: mt, hash: USER.into() });
                 return Ok(false);
             }
             // Imported art may be Steam's old art (see `stale`); otherwise Steam's copy being newer means it changed since.
@@ -118,7 +138,7 @@ fn check(c: &Ctx, id: i64, app: u32, kind: i32, cur: &Path, stored: &Path) -> Re
         let b = best(app, &src, kind == 0, c.fetch)?;
         return replace(c, id, kind, stored, &b, Taken { src: src_s, len, mtime: mt, hash: hash(&b) });
     }
-    c.lib.set_steam_art(id, kind, &Taken { src: src_s, len, mtime: mt, hash: stored_hash()? })?;
+    c.set(id, kind, Taken { src: src_s, len, mtime: mt, hash: stored_hash()? });
     Ok(false)
 }
 
@@ -132,17 +152,16 @@ fn replace(c: &Ctx, id: i64, kind: i32, stored: &Path, b: &[u8], t: Taken) -> Re
             images::store_hero(b, stored)?;
         }
     }
-    c.lib.set_steam_art(id, kind, &t)?;
+    c.set(id, kind, t);
     Ok(changed)
 }
 
 /// Checks every Steam game against Steam's cache in `cache` (`appcache\librarycache`); returns (game, banner changed)
 /// for each game whose art was replaced. `fetch` downloads (None on failure).
 pub fn refresh(lib: &Library, paths: &Paths, cache: &Path, fetch: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Vec<(i64, bool)>> {
-    let c = Ctx { lib, paths, first_scan: lib.meta_value("steam_scan_first")?, fetch };
-    // One commit: the first run notes a thousand games.
+    let c = Ctx { lib, paths, first_scan: lib.meta_value("steam_scan_first")?, fetch, ops: Default::default() };
+    // Once: notes made from imported art that wasn't Steam's current copy get a second first look (with `current`).
     lib.atomic(|| {
-        // Once: notes made from imported art that wasn't Steam's current copy get a second first look (with `current`).
         if lib.first_time("steam_art_recheck")? {
             for (id, kind, t) in lib.steam_art_all()? {
                 if std::fs::read(&t.src).map(|b| hash(&b)).ok().as_ref() != Some(&t.hash) {
@@ -150,6 +169,9 @@ pub fn refresh(lib: &Library, paths: &Paths, cache: &Path, fetch: &dyn Fn(&str) 
                 }
             }
         }
+        Ok(())
+    })?;
+    let out = {
         let mut out = Vec::new();
         for g in lib.all()?.into_iter().filter(|g| g.source == Source::Steam) {
             let Some(app) = g.steam_appid() else { continue };
@@ -171,8 +193,20 @@ pub fn refresh(lib: &Library, paths: &Paths, cache: &Path, fetch: &dyn Fn(&str) 
                 out.push((g.id, hero));
             }
         }
-        Ok(out)
-    })
+        out
+    };
+    // One commit: the first run notes a thousand games.
+    let ops = c.ops.take();
+    lib.atomic(|| {
+        for op in &ops {
+            match op {
+                Op::Set(id, kind, t) => lib.set_steam_art(*id, *kind, t)?,
+                Op::Forget(id, kind) => lib.forget_steam_art(*id, *kind)?,
+            }
+        }
+        Ok(())
+    })?;
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -270,6 +304,45 @@ mod tests {
         drop((lib, lib2));
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&root2);
+    }
+
+    #[test]
+    fn store_copy_without_a_note_still_follows() {
+        // Gamut took the store's 600x900 (the cache has 300x450), then its note was dropped: still Steam's art.
+        let (root, paths, cache, lib, id) = setup("storecopy", Some(5));
+        let first = lib.meta_value("steam_scan_first").unwrap().unwrap();
+        lib.set_meta_for_test("steam_scan_first", first - 10 * DAY as i64);
+        write_aged(&cache.join(format!(r"10\{H1}\library_capsule.jpg")), &png(60), DAY);
+        std::fs::write(paths.cover(id), png(61)).unwrap();
+        let store = |u: &str| match u.rsplit_once("/10/").map(|x| x.1) {
+            Some(p) if p == format!("{H1}/library_capsule_2x.jpg") => Some(png(61)),
+            Some(p) if p == format!("{H2}/library_capsule_2x.jpg") => Some(png(91)),
+            _ => None,
+        };
+        assert!(refresh(&lib, &paths, &cache, &store).unwrap().is_empty());
+        assert_eq!(lib.steam_art(id, 0).unwrap().unwrap().hash, hash(&png(61)), "noted as Steam's");
+        // The publisher changes it again: followed.
+        write_aged(&cache.join(format!(r"10\{H2}\library_capsule.jpg")), &png(90), 0);
+        assert_eq!(refresh(&lib, &paths, &cache, &store).unwrap(), [(id, false)]);
+        assert_eq!(std::fs::read(paths.cover(id)).unwrap(), png(91));
+
+        // The user's own art gets a "user" note: no store requests until Steam's art changes.
+        std::fs::write(paths.cover(id), png(5)).unwrap();
+        write_aged(&cache.join(format!(r"10\{H3}\library_capsule.jpg")), &png(95), 0);
+        let asked = std::cell::Cell::new(0);
+        let counting = |u: &str| {
+            asked.set(asked.get() + 1);
+            store(u)
+        };
+        assert!(refresh(&lib, &paths, &cache, &counting).unwrap().is_empty(), "replaced by the user: forgotten");
+        assert!(refresh(&lib, &paths, &cache, &counting).unwrap().is_empty());
+        assert_eq!(lib.steam_art(id, 0).unwrap().unwrap().hash, USER);
+        let n = asked.get();
+        assert!(refresh(&lib, &paths, &cache, &counting).unwrap().is_empty());
+        assert_eq!(asked.get(), n, "no requests while nothing changed");
+        assert_eq!(std::fs::read(paths.cover(id)).unwrap(), png(5));
+        drop(lib);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

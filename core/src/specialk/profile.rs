@@ -2,26 +2,76 @@
 use super::Settings;
 use crate::model::{Game, Source};
 use anyhow::Result;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-/// Minimal INI editor that keeps the rest of the file (comments, order, BOM) untouched.
+/// How a text file is stored, kept when it's written back: SK saves profiles as UTF-16LE with a BOM.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+enum Enc {
+    #[default]
+    Utf8,
+    Utf8Bom,
+    Utf16Le,
+    Utf16Be,
+}
+
+/// Reads a text file in any of SK's encodings. A missing file is empty; one that can't be read or decoded is an
+/// error, so it's never rewritten from nothing.
+fn read_text(path: &Path) -> Result<(String, Enc)> {
+    let b = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((String::new(), Enc::Utf8)),
+        Err(e) => return Err(e.into()),
+    };
+    let utf16 = |b: &[u8], le: bool| -> Result<String> {
+        anyhow::ensure!(b.len() % 2 == 0, "{}: odd length for UTF-16", path.display());
+        let units: Vec<u16> = b.chunks_exact(2).map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) }).collect();
+        Ok(String::from_utf16(&units)?)
+    };
+    Ok(if let Some(r) = b.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        (String::from_utf8(r.to_vec())?, Enc::Utf8Bom)
+    } else if let Some(r) = b.strip_prefix(&[0xFF, 0xFE]) {
+        (utf16(r, true)?, Enc::Utf16Le)
+    } else if let Some(r) = b.strip_prefix(&[0xFE, 0xFF]) {
+        (utf16(r, false)?, Enc::Utf16Be)
+    } else if b.len() >= 2 && b[1] == 0 && b[0] != 0 {
+        // UTF-16LE without a BOM.
+        (utf16(&b, true)?, Enc::Utf16Le)
+    } else {
+        (String::from_utf8(b).map_err(|_| anyhow::anyhow!("{} isn't UTF-8 or UTF-16", path.display()))?, Enc::Utf8)
+    })
+}
+
+/// Writes `text` in `enc` (with its BOM).
+fn write_text(path: &Path, text: &str, enc: Enc) -> Result<()> {
+    let bytes: Vec<u8> = match enc {
+        Enc::Utf8 => text.as_bytes().to_vec(),
+        Enc::Utf8Bom => [&[0xEF, 0xBB, 0xBF][..], text.as_bytes()].concat(),
+        Enc::Utf16Le => [0xFF, 0xFE].into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect(),
+        Enc::Utf16Be => [0xFE, 0xFF].into_iter().chain(text.encode_utf16().flat_map(u16::to_be_bytes)).collect(),
+    };
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    std::fs::write(path, bytes)?;
+    Ok(())
+}
+
+/// Minimal INI editor that keeps the rest of the file (comments, order, encoding) untouched.
 struct Ini {
     lines: Vec<String>,
-    bom: bool,
+    enc: Enc,
     changed: bool,
 }
 
 impl Ini {
-    fn load(path: &Path) -> Ini {
-        let text = std::fs::read_to_string(path).unwrap_or_default();
-        let bom = text.starts_with('\u{feff}');
-        let lines = text.trim_start_matches('\u{feff}').lines().map(str::to_string).collect();
-        Ini { lines, bom, changed: false }
+    fn load(path: &Path) -> Result<Ini> {
+        let (text, enc) = read_text(path)?;
+        Ok(Ini { lines: text.lines().map(str::to_string).collect(), enc, changed: false })
     }
 
     #[cfg(test)]
     fn parse(text: &str) -> Ini {
-        Ini { lines: text.lines().map(str::to_string).collect(), bom: false, changed: false }
+        Ini { lines: text.lines().map(str::to_string).collect(), enc: Enc::Utf8, changed: false }
     }
 
     /// Line range of `[section]`'s body.
@@ -74,21 +124,17 @@ impl Ini {
     }
 
     fn text(&self) -> String {
-        let mut s = if self.bom { "\u{feff}".to_string() } else { String::new() };
-        s.push_str(&self.lines.join("\r\n"));
+        let mut s = self.lines.join("\r\n");
         s.push_str("\r\n");
         s
     }
 
-    /// Writes only if something changed; returns whether it did.
+    /// Writes only if something changed, in the file's own encoding; returns whether it did.
     fn save(&self, path: &Path) -> Result<bool> {
         if !self.changed {
             return Ok(false);
         }
-        if let Some(d) = path.parent() {
-            std::fs::create_dir_all(d)?;
-        }
-        std::fs::write(path, self.text())?;
+        write_text(path, &self.text(), self.enc)?;
         Ok(true)
     }
 }
@@ -99,7 +145,7 @@ const RESHADE: &str = r"..\..\PlugIns\ThirdParty\ReShade";
 /// into each game's profile the first time it injects).
 pub fn write_defaults(sk_dir: &Path, s: &Settings) -> Result<bool> {
     let path = sk_dir.join(r"Global\default_SpecialK.ini");
-    let mut ini = Ini::load(&path);
+    let mut ini = Ini::load(&path)?;
     apply_defaults(&mut ini, s);
     ini.save(&path)
 }
@@ -140,7 +186,13 @@ pub fn vulkan_bridge(sk_dir: &Path) -> Result<Vec<String>> {
         if !ini_path.is_file() {
             continue;
         }
-        let mut ini = Ini::load(&ini_path);
+        let mut ini = match Ini::load(&ini_path) {
+            Ok(i) => i,
+            Err(e) => {
+                log::warn!("Special K: can't read {}: {e:#}", ini_path.display());
+                continue;
+            }
+        };
         if matches!(ini.get("NVIDIA.API", "EnableVulkanBridge").as_deref(), Some("1" | "0")) {
             continue;
         }
@@ -155,15 +207,27 @@ pub fn vulkan_bridge(sk_dir: &Path) -> Result<Vec<String>> {
 }
 
 /// SK's log names a Vulkan swapchain (it says so within seconds, so the start of the log is enough).
+/// Logs already found without one are skipped until they change (this run).
 fn vulkan_log(path: &Path) -> bool {
     use std::io::Read;
+    static SEEN: std::sync::Mutex<Vec<(std::path::PathBuf, std::time::SystemTime)>> = std::sync::Mutex::new(Vec::new());
+    let Some(mtime) = std::fs::metadata(path).and_then(|m| m.modified()).ok() else { return false };
+    if SEEN.lock().unwrap().iter().any(|(p, t)| p == path && *t == mtime) {
+        return false;
+    }
     let mut buf = Vec::new();
     let Ok(f) = std::fs::File::open(path) else { return false };
-    if f.take(4 << 20).read_to_end(&mut buf).is_err() {
+    if f.take(1 << 20).read_to_end(&mut buf).is_err() {
         return false;
     }
     let text = String::from_utf8_lossy(&buf);
-    text.contains("Vulkan/DXGI Interop SwapChain") || text.contains("[Vk Interop]")
+    let vk = text.contains("Vulkan/DXGI Interop SwapChain") || text.contains("[Vk Interop]");
+    if !vk {
+        let mut seen = SEEN.lock().unwrap();
+        seen.retain(|(p, _)| p != path);
+        seen.push((path.to_path_buf(), mtime));
+    }
+    vk
 }
 
 /// Shipped ReShade effects, used when no shaders are installed to read techniques from.
@@ -192,7 +256,7 @@ pub fn reshade_preset(sk_dir: &Path, g: &Game) -> Result<()> {
         log::info!("Special K: created ReShade preset {}", preset.display());
     }
     let path = dir.join("ReShade.ini");
-    let mut ini = Ini::load(&path);
+    let mut ini = Ini::load(&path)?;
     ini.set("GENERAL", "PresetPath", &format!(r".\reshade-presets\{id}.ini"));
     for k in ["ForceVSync", "ForceWindowed", "ForceFullscreen", "Force10BitFormat"] {
         ini.set("APP", k, "0");
@@ -241,18 +305,41 @@ pub fn steam_appid(g: &Game) -> Result<()> {
 }
 
 /// SK only hooks non-store games whose path matches a `Global\whitelist.ini` line (a regex);
-/// adds the exe's folder when none matches. Returns the added line.
+/// adds the game's folder when none matches. Returns the added line.
 pub fn whitelist(sk_dir: &Path, g: &Game) -> Result<Option<String>> {
     let Some(exe) = (g.source != Source::Steam).then_some(g.exe.as_deref()).flatten().map(Path::new) else { return Ok(None) };
     if !exe.is_absolute() {
         return Ok(None);
     }
+    // A launcher (`builder\Inhale.exe --play "..\game"`) runs the game from another folder: that one gets SK,
+    // not the launcher's (where SK would load into its build tools).
+    // (Not the install folder: an emulator game's is its ROM folder.)
+    let own = g.install_dir.as_deref().map(|d| PathBuf::from(d.trim_end_matches(['\\', '/'])));
+    let elsewhere = crate::procs::game_dirs(g).into_iter().find(|d| !exe.starts_with(d) && own.as_deref() != Some(d.as_path()));
     let file = sk_dir.join("Global").join("whitelist.ini");
-    let text = std::fs::read_to_string(&file).unwrap_or_default();
-    let Some(line) = whitelist_line(&text, exe) else { return Ok(None) };
+    let (mut text, enc) = read_text(&file)?;
+    let line = match &elsewhere {
+        Some(d) => {
+            let launcher = escape(&exe.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default());
+            let mut changed = false;
+            if let Some(t) = drop_lines(&text, |l| l.eq_ignore_ascii_case(&launcher)) {
+                (text, changed) = (t, true);
+            }
+            match whitelist_line(&text, &d.join("game.exe")) {
+                Some(l) => Some(l),
+                None if changed => {
+                    write_text(&file, &text, enc)?;
+                    return Ok(None);
+                }
+                None => None,
+            }
+        }
+        None => whitelist_line(&text, exe),
+    };
+    let Some(line) = line else { return Ok(None) };
     let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let sep = if text.is_empty() || text.ends_with('\n') { "" } else { nl };
-    std::fs::write(&file, format!("{text}{sep}{line}"))?;
+    write_text(&file, &format!("{text}{sep}{line}"), enc)?;
     Ok(Some(line))
 }
 
@@ -304,7 +391,29 @@ pub fn exclude(sk_dir: &Path, g: &Game) -> Result<bool> {
     }
     let never = g.specialk == Some(false);
     let global = sk_dir.join("Global");
-    let mut changed = edit_list(&global.join("blacklist.ini"), |t| blacklist_text(t, &dirs, never))?;
+    // Lines Gamut added: only those are taken out again, never the user's own.
+    let ours_file = global.join("gamut-blacklist.txt");
+    let mut ours: Vec<String> = read_text(&ours_file)?.0.lines().map(str::to_string).filter(|l| !l.is_empty()).collect();
+    let is_ours = |l: &str, ours: &[String]| ours.iter().any(|o| o.eq_ignore_ascii_case(l));
+    let dirs: Vec<String> = if never { dirs } else { dirs.into_iter().filter(|d| is_ours(&escape(d), &ours)).collect() };
+    let mut added = Vec::new();
+    let mut changed = edit_list(&global.join("blacklist.ini"), |t| {
+        added = dirs.iter().map(|d| escape(d)).filter(|l| !t.lines().any(|x| x.trim().eq_ignore_ascii_case(l))).collect();
+        blacklist_text(t, &dirs, never)
+    })?;
+    if changed {
+        let before = ours.len();
+        if never {
+            let new: Vec<String> = added.into_iter().filter(|l| !is_ours(l, &ours)).collect();
+            ours.extend(new);
+        } else {
+            let gone: Vec<String> = dirs.iter().map(|d| escape(d)).collect();
+            ours.retain(|o| !is_ours(o, &gone));
+        }
+        if ours.len() != before {
+            write_text(&ours_file, &(ours.join("\r\n") + "\r\n"), Enc::Utf8)?;
+        }
+    }
     if never {
         changed |= edit_list(&global.join("whitelist.ini"), |t| drop_inside(t, &dirs))?;
     }
@@ -312,12 +421,9 @@ pub fn exclude(sk_dir: &Path, g: &Game) -> Result<bool> {
 }
 
 fn edit_list(file: &Path, f: impl FnOnce(&str) -> Option<String>) -> Result<bool> {
-    let text = std::fs::read_to_string(file).unwrap_or_default();
+    let (text, enc) = read_text(file)?;
     let Some(new) = f(&text) else { return Ok(false) };
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    std::fs::write(file, new)?;
+    write_text(file, &new, enc)?;
     Ok(true)
 }
 
@@ -366,6 +472,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn utf16_profiles_keep_everything() {
+        let sk = std::env::temp_dir().join(format!("gamut-sk16-{}", std::process::id()));
+        let d = sk.join(r"Profiles\game.exe");
+        std::fs::create_dir_all(d.join("logs")).unwrap();
+        let text = "[Render.FrameRate]\r\nTargetFPS=60.0\r\n\r\n[NVIDIA.API]\r\nDisableHDR=false\r\n";
+        write_text(&d.join("SpecialK.ini"), text, Enc::Utf16Le).unwrap();
+        std::fs::write(d.join(r"logs\SpecialK.log"), "Detected a Vulkan/DXGI Interop SwapChain").unwrap();
+        // Not UTF-8 nor UTF-16: left alone, never rewritten.
+        let bad = sk.join(r"Profiles\bad.exe");
+        std::fs::create_dir_all(bad.join("logs")).unwrap();
+        std::fs::write(bad.join("SpecialK.ini"), [0x5B, 0xC3, 0x28, 0x41, 0x42]).unwrap();
+        std::fs::write(bad.join(r"logs\SpecialK.log"), "[Vk Interop]").unwrap();
+        assert_eq!(vulkan_bridge(&sk).unwrap(), ["game.exe"]);
+        let raw = std::fs::read(d.join("SpecialK.ini")).unwrap();
+        assert_eq!(&raw[..2], &[0xFF, 0xFE], "still UTF-16LE");
+        let (back, enc) = read_text(&d.join("SpecialK.ini")).unwrap();
+        assert_eq!(enc, Enc::Utf16Le);
+        assert_eq!(back, "[Render.FrameRate]\r\nTargetFPS=60.0\r\n\r\n[NVIDIA.API]\r\nDisableHDR=false\r\nEnableVulkanBridge=1\r\n");
+        assert_eq!(std::fs::read(bad.join("SpecialK.ini")).unwrap(), [0x5B, 0xC3, 0x28, 0x41, 0x42]);
+        // Lists in UTF-16 stay UTF-16 too.
+        let list = sk.join(r"Global\blacklist.ini");
+        write_text(&list, "Games\\\\A\r\n", Enc::Utf16Le).unwrap();
+        assert!(edit_list(&list, |t| Some(format!("{t}Games\\\\B"))).unwrap());
+        assert_eq!(read_text(&list).unwrap(), ("Games\\\\A\r\nGames\\\\B".to_string(), Enc::Utf16Le));
+        std::fs::remove_dir_all(&sk).unwrap();
+    }
+
+    #[test]
     fn vulkan_profiles_get_the_bridge() {
         let sk = std::env::temp_dir().join(format!("gamut-skvk-{}", std::process::id()));
         let mk = |name: &str, ini: &str, log: &str| {
@@ -395,6 +529,51 @@ mod tests {
         let line = whitelist_line(text, xc2).unwrap();
         assert_eq!(line, r"D:\\Jocuri\\Recomps \(PC\)\\XC2-Setup\\extracted");
         assert_eq!(whitelist_line(&format!("{text}{line}"), xc2), None);
+    }
+
+    #[test]
+    fn only_gamuts_blacklist_lines_are_removed() {
+        let root = std::env::temp_dir().join(format!("gamut-skbl-{}", std::process::id()));
+        let (mine, theirs) = (root.join(r"Games\Mine"), root.join(r"Games\Theirs"));
+        std::fs::create_dir_all(&mine).unwrap();
+        std::fs::create_dir_all(&theirs).unwrap();
+        let sk = root.join("sk");
+        let black = sk.join(r"Global\blacklist.ini");
+        write_text(&black, &format!("{}\r\n", escape(&theirs.to_string_lossy())), Enc::Utf8).unwrap();
+        let game = |dir: &Path, never: bool| {
+            let mut g = Game::new_custom("X".into(), Some(dir.join("x.exe").to_string_lossy().into_owned()));
+            g.specialk = never.then_some(false);
+            g
+        };
+        // The user's own line stays when the game is launched with SK allowed.
+        assert!(!exclude(&sk, &game(&theirs, false)).unwrap());
+        assert!(exclude(&sk, &game(&mine, true)).unwrap());
+        assert!(read_text(&black).unwrap().0.contains(&escape(&mine.to_string_lossy())));
+        assert!(exclude(&sk, &game(&mine, false)).unwrap(), "Gamut's own line comes out again");
+        assert_eq!(read_text(&black).unwrap().0, format!("{}\r\n", escape(&theirs.to_string_lossy())));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn launchers_whitelist_the_game_folder() {
+        let root = std::env::temp_dir().join(format!("gamut-skwl-{}", std::process::id()));
+        let (builder, game) = (root.join(r"Games\Some Recomp\builder"), root.join(r"Games\Some Recomp\game"));
+        std::fs::create_dir_all(&builder).unwrap();
+        std::fs::create_dir_all(&game).unwrap();
+        let mut g = Game::new_custom("Some Recomp".into(), Some(builder.join("Launcher.exe").to_string_lossy().into_owned()));
+        g.args = Some(format!(r#"--play "{}""#, game.display()));
+        let sk = root.join("sk");
+        let file = sk.join(r"Global\whitelist.ini");
+        // An earlier Gamut whitelisted the launcher's folder: replaced by the game's.
+        write_text(&file, &format!("Other\\\\Game\r\n{}\r\n", escape(&builder.to_string_lossy())), Enc::Utf8).unwrap();
+        assert_eq!(whitelist(&sk, &g).unwrap(), Some(escape(&game.to_string_lossy())));
+        assert_eq!(read_text(&file).unwrap().0, format!("Other\\\\Game\r\n{}", escape(&game.to_string_lossy())));
+        assert_eq!(whitelist(&sk, &g).unwrap(), None);
+        // An emulator game: its install folder (the ROMs) isn't where the emulator runs.
+        let mut emu = Game::new_custom("Some Rom".into(), Some(builder.join("emu.exe").to_string_lossy().into_owned()));
+        emu.install_dir = Some(game.to_string_lossy().into_owned() + "\\");
+        assert_eq!(whitelist(&sk, &emu).unwrap(), Some(escape(&builder.to_string_lossy())));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

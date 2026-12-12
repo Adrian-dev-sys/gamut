@@ -260,20 +260,25 @@ impl Workers {
             let mut stored = (false, false);
             let r = (|| {
                 let lib = Library::open(&paths.db)?;
-                let r = (|| {
-                    if let Some(u) = &cover {
-                        images::store_cover(&http::get_bytes(u)?, &paths.cover(id), &paths.thumb(id))?;
-                        lib.set_cover_state(id, true, None, state::DONE)?;
-                        stored.0 = true;
-                    }
-                    if let Some(u) = &banner {
-                        images::store_hero(&http::get_bytes(u)?, &paths.hero(id))?;
-                        let g = lib.get(id)?.ok_or_else(|| anyhow::anyhow!("the game is gone"))?;
-                        lib.set_cover_state(id, g.has_cover, Some(true), g.cover_state)?;
-                        stored.1 = true;
-                    }
-                    anyhow::Ok(())
-                })();
+                // Each image on its own: a missing cover doesn't cost the banner.
+                let c = cover.as_ref().map(|u| -> anyhow::Result<()> {
+                    images::store_cover(&http::get_bytes(u)?, &paths.cover(id), &paths.thumb(id))?;
+                    lib.set_cover_state(id, true, None, state::DONE)?;
+                    stored.0 = true;
+                    Ok(())
+                });
+                let b = banner.as_ref().map(|u| -> anyhow::Result<()> {
+                    images::store_hero(&http::get_bytes(u)?, &paths.hero(id))?;
+                    let g = lib.get(id)?.ok_or_else(|| anyhow::anyhow!("the game is gone"))?;
+                    lib.set_cover_state(id, g.has_cover, Some(true), g.cover_state)?;
+                    stored.1 = true;
+                    Ok(())
+                });
+                let r = match (c, b) {
+                    (Some(Err(e)), _) => Err(e.context("cover")),
+                    (_, Some(Err(e))) => Err(e.context("banner")),
+                    _ => Ok(()),
+                };
                 if r.is_err() && !stored.0 && before != state::DONE {
                     if let Some(g) = lib.get(id)? {
                         lib.set_cover_state(id, g.has_cover, None, before)?;

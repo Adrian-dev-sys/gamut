@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 pub fn game_dirs(g: &Game) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = g.install_dir.iter().filter(|d| !d.trim().is_empty()).map(PathBuf::from).collect();
     let exe_dir = g.exe.as_deref().map(Path::new).and_then(Path::parent).map(Path::to_path_buf);
-    // Only inside the exe folder's parent (`X\builder` gives `X\game`), never something broad like a library root.
-    let root = exe_dir.as_deref().and_then(Path::parent).filter(|r| r.components().count() > 2).map(|r| r.to_string_lossy().to_lowercase());
+    // Only inside the exe folder's parent (`X\builder` gives `X\game`), never a drive or library root (`D:\Games`).
+    let root = exe_dir.as_deref().and_then(Path::parent).filter(|r| r.components().count() > 3).map(|r| r.to_string_lossy().to_lowercase());
     let near = |d: &PathBuf| root.as_ref().is_some_and(|r| d.to_string_lossy().to_lowercase().starts_with(&format!("{}\\", r.trim_end_matches('\\'))));
     let args = arg_dirs(g.args.as_deref().unwrap_or_default()).into_iter().filter(near);
     for p in exe_dir.into_iter().chain(args) {
