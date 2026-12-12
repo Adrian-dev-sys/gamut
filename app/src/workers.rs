@@ -629,7 +629,7 @@ impl Scanner {
                 let total = lib.steam_games()?.len();
                 // Publishers update their art: follow it unless the user replaced Gamut's copy.
                 if let Some(root) = steam::steam_path() {
-                    match gamut_core::steam_art::refresh(&lib, &paths, &root.join(r"appcache\librarycache")) {
+                    match gamut_core::steam_art::refresh(&lib, &paths, &root.join(r"appcache\librarycache"), &|u| gamut_core::http::get_bytes_opt(u).ok().flatten()) {
                         Ok(v) if !v.is_empty() => {
                             let _ = tx.send(Event::SteamArt(v));
                         }

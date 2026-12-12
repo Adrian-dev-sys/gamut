@@ -30,11 +30,14 @@ Metadata and art for games not on Steam (`core/src/igdb.rs`).
   and player perspectives. New games get them with their metadata; `sync::fill_tags` (a minute after start) gives
   existing ones theirs, once per game (`meta` key `tags_filled:<id>`), so tags removed by hand don't come back.
 - `fetch_cover`: Steam CDN, then SteamGridDB, then IGDB (cover; artwork or screenshot as banner).
-- Steam games follow their publisher's art (`steam_art.rs`, after each Steam scan): Steam's cache keeps the current art in
-  `librarycache\<appid>\<hash>\` (older Steam: `<appid>\`; `steam_art::newest`, also used by `steam::local_art`). A stored
-  cover/banner byte-identical to Steam's copy is noted in `steam_art` (Steam's file, size, mtime, SHA-256). When Steam's
-  copy changes, Gamut's is replaced, unless the stored file no longer matches the note (replaced by the user), which drops
-  the note for good. Art that never matched Steam's cache (the store CDN's 2x covers, picked art) is never touched.
+- Steam games follow their publisher's art (`steam_art.rs`, after each Steam scan). Steam's cache keeps the current art in
+  `librarycache\<appid>\<hash>\` (older Steam: `<appid>\`); newer Steam calls the cover `library_capsule.jpg` (300x450 there,
+  so the store's `<appid>/<hash>/library_capsule_2x.jpg`, 600x900, is downloaded). The store's plain `library_600x900_2x.jpg`
+  and `library_hero.jpg` keep serving the old art. A note in `steam_art` (Steam's file, size, mtime, SHA-256 of Gamut's copy)
+  is made on first look for art that is Steam's copy or came with the first import (written within 3 days of
+  `steam_scan_first`: store downloads, Playnite's art); if Steam's copy is already newer than Gamut's, it's taken then.
+  When Steam's file changes, Gamut's copy follows unless it no longer matches the note (the user replaced it), which drops
+  the note for good. Art written later that never matched Steam's is never touched (it may be the user's pick).
 - `Library::igdb_requeue`: once per new Client ID + secret (hash in `meta.igdb_client`) and after a passing check, custom
   games with gaps (not found, missing description/developer/genres/date, or no cover) are queued again and old
   "no match" results forgotten. Runs at startup and when the credentials are saved.

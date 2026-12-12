@@ -1437,12 +1437,14 @@ impl Library {
         Ok(self.conn.query_row("SELECT igdb_id FROM igdb_match WHERE game_id = ?1", [id], |r| r.get(0)).optional()?)
     }
 
-    /// Runs `f` in one transaction (many small writes, one commit).
-    pub fn batch<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
-        let tx = self.conn.unchecked_transaction()?;
-        let out = f()?;
-        tx.commit()?;
-        Ok(out)
+    #[cfg(test)]
+    pub fn set_meta_for_test(&self, key: &str, v: i64) {
+        self.conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)", params![key, v]).unwrap();
+    }
+
+    /// A number kept in the `meta` table.
+    pub fn meta_value(&self, key: &str) -> Result<Option<i64>> {
+        Ok(self.conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0)).optional()?)
     }
 
     pub fn steam_art(&self, id: i64, kind: i32) -> Result<Option<crate::steam_art::Taken>> {
