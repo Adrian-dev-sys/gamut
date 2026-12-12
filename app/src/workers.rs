@@ -1424,7 +1424,7 @@ impl UnlockWatch {
                 let a = list.iter().find(|a| a.key.to_lowercase() == *k);
                 let icon = a
                     .filter(|a| !a.icon.is_empty())
-                    .and_then(|a| gamut_core::http::get_bytes(&a.icon).ok())
+                    .and_then(|a| gamut_core::http::get_image(&a.icon).ok())
                     .and_then(|b| gamut_core::images::decode_bytes(&b, 256).ok())
                     .map(|i| (i.pixels, i.width, i.height));
                 let title = a.map_or(k.clone(), |a| a.name.clone());

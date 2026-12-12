@@ -113,6 +113,35 @@ pub fn is_missing(e: &anyhow::Error) -> bool {
     matches!(e.downcast_ref::<ureq::Error>(), Some(ureq::Error::StatusCode(403 | 404)))
 }
 
+/// Steam's newer community images (achievement icons) are only on its shared CDN, though its API still gives the old
+/// address: the same file there.
+pub fn steam_image_alt(url: &str) -> Option<String> {
+    let rest = url.split_once("://")?.1;
+    let (host, path) = rest.split_once('/')?;
+    let tail = path.strip_prefix("steamcommunity/public/images/apps/")?;
+    let steam = host.eq_ignore_ascii_case("steamcdn-a.akamaihd.net") || host.to_ascii_lowercase().ends_with(".steamstatic.com");
+    (steam && !host.eq_ignore_ascii_case("shared.akamai.steamstatic.com")).then(|| format!("https://shared.akamai.steamstatic.com/community_assets/images/apps/{tail}"))
+}
+
+/// A GET of an image (not throttled), trying Steam's shared CDN when an old community image address is missing.
+pub fn call_image(url: &str) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+    match (agent().get(url).call(), steam_image_alt(url)) {
+        (Err(ureq::Error::StatusCode(403 | 404)), Some(alt)) => agent().get(&alt).call(),
+        (r, _) => r,
+    }
+}
+
+/// `get_bytes`, trying Steam's shared CDN when an old community image address is missing.
+pub fn get_image(url: &str) -> anyhow::Result<Vec<u8>> {
+    match get_bytes(url) {
+        Err(e) if is_missing(&e) => match steam_image_alt(url) {
+            Some(alt) => get_bytes(&alt),
+            None => Err(e),
+        },
+        r => r,
+    }
+}
+
 /// Like `get_bytes`, but a missing resource is `Ok(None)`; network errors stay errors.
 pub fn get_bytes_opt(url: &str) -> anyhow::Result<Option<Vec<u8>>> {
     match get_bytes(url) {
@@ -125,6 +154,15 @@ pub fn get_bytes_opt(url: &str) -> anyhow::Result<Option<Vec<u8>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_steam_icon_addresses_have_a_shared_cdn_twin() {
+        let old = "https://steamcdn-a.akamaihd.net/steamcommunity/public/images/apps/10/abc.jpg";
+        assert_eq!(steam_image_alt(old).as_deref(), Some("https://shared.akamai.steamstatic.com/community_assets/images/apps/10/abc.jpg"));
+        assert!(steam_image_alt("https://cdn.akamai.steamstatic.com/steamcommunity/public/images/apps/10/abc.jpg").is_some());
+        assert_eq!(steam_image_alt("https://evil.example/steamcommunity/public/images/apps/10/abc.jpg"), None);
+        assert_eq!(steam_image_alt("https://steamcdn-a.akamaihd.net/other/abc.jpg"), None);
+    }
 
     #[test]
     fn plain_http_is_upgraded_or_refused() {

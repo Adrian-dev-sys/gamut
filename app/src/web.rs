@@ -31,7 +31,8 @@ fn web(uri: &str) -> bool {
 fn fetch(uri: &str) -> Result<(Vec<u8>, Option<String>), String> {
     let url = gamut_core::http::secure(uri);
     let host = url.split('/').nth(2).unwrap_or_default().to_string();
-    let mut r = gamut_core::http::agent().get(&*url).call().map_err(|e| format!("couldn't load an image from {host}: {e}"))?;
+    // Newer Steam achievement icons are only on its shared CDN.
+    let mut r = gamut_core::http::call_image(&url).map_err(|e| format!("couldn't load an image from {host}: {e}"))?;
     let mime = r.headers().get("content-type").and_then(|v| v.to_str().ok()).map(str::to_string);
     let bytes = r.body_mut().with_config().limit(MAX).read_to_vec().map_err(|e| format!("couldn't load an image from {host}: {e}"))?;
     Ok((bytes, mime))
