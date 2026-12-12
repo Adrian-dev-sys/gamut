@@ -45,17 +45,35 @@ fn hash(bytes: &[u8]) -> String {
     sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The art to store for Steam's file `cur`: a cover from a hash folder comes from the store at 600x900
-/// (`<appid>/<hash>/<name>_2x.jpg`), else the cached file itself.
-fn best(app: u32, cur: &Path, cover: bool, fetch: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Vec<u8>> {
-    let hashed = cur.parent().and_then(Path::file_name).map(|h| h.to_string_lossy().into_owned()).filter(|h| h.len() >= 16 && h.chars().all(|c| c.is_ascii_hexdigit()));
-    if let (true, Some(h), Some(stem)) = (cover, hashed, cur.file_stem()) {
-        let url = format!("{}/{app}/{h}/{}_2x.jpg", crate::scrape::CDN, stem.to_string_lossy());
-        if let Some(b) = fetch(&url).filter(|b| images::dimensions(b).is_some()) {
-            return Ok(b);
-        }
+/// Steam's current art exactly, when Steam keeps it in a hash folder: a cover from the store at 600x900
+/// (`<appid>/<hash>/<name>_2x.jpg`; the cached one is 300x450 for `library_capsule`), a banner as cached.
+fn current(app: u32, cur: &Path, cover: bool, fetch: &dyn Fn(&str) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
+    let h = cur.parent().and_then(Path::file_name).map(|h| h.to_string_lossy().into_owned()).filter(|h| h.len() >= 16 && h.chars().all(|c| c.is_ascii_hexdigit()))?;
+    if !cover {
+        return std::fs::read(cur).ok();
     }
-    Ok(std::fs::read(cur)?)
+    let url = format!("{}/{app}/{h}/{}_2x.jpg", crate::scrape::CDN, cur.file_stem()?.to_string_lossy());
+    fetch(&url).filter(|b| images::dimensions(b).is_some())
+}
+
+/// Imported art that is Steam's old art: the store's plain URLs keep serving it after a change, so an import
+/// (Playnite, Gamut's first fetch) may have brought it. Returns Steam's current art to store instead.
+fn stale(app: u32, cur: &Path, cover: bool, stored: &[u8], fetch: &dyn Fn(&str) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
+    let now = current(app, cur, cover, fetch)?;
+    let cached = std::fs::read(cur).ok();
+    if stored == now.as_slice() || cached.as_deref() == Some(stored) {
+        return None;
+    }
+    let plain: &[&str] = if cover { &["library_600x900_2x.jpg", "library_600x900.jpg"] } else { &["library_hero.jpg", "library_hero_2x.jpg"] };
+    plain.iter().any(|n| fetch(&format!("{}/{app}/{n}", crate::scrape::CDN)).as_deref() == Some(stored)).then_some(now)
+}
+
+/// The art to store for Steam's file `cur`: `current`, else the cached file itself.
+fn best(app: u32, cur: &Path, cover: bool, fetch: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Vec<u8>> {
+    match current(app, cur, cover, fetch) {
+        Some(b) => Ok(b),
+        None => Ok(std::fs::read(cur)?),
+    }
 }
 
 struct Ctx<'a> {
@@ -86,25 +104,35 @@ fn check(c: &Ctx, id: i64, app: u32, kind: i32, cur: &Path, stored: &Path) -> Re
             if !same && !imported {
                 return Ok(false);
             }
-            // Steam's copy newer than Gamut's: the publisher changed it before this was first checked.
-            !same && mtime(&meta).is_some_and(|m| mt > m)
+            // Imported art may be Steam's old art (see `stale`); otherwise Steam's copy being newer means it changed since.
+            if same {
+                false
+            } else if let Some(b) = stale(app, &src, kind == 0, &std::fs::read(stored)?, c.fetch) {
+                return replace(c, id, kind, stored, &b, Taken { src: src_s, len, mtime: mt, hash: hash(&b) });
+            } else {
+                mtime(&meta).is_some_and(|m| mt > m)
+            }
         }
     };
-    let mut changed = false;
-    let mut h = stored_hash()?;
     if follows {
         let b = best(app, &src, kind == 0, c.fetch)?;
-        let nh = hash(&b);
-        if nh != h {
-            if kind == 0 {
-                images::store_cover(&b, stored, &c.paths.thumb(id))?;
-            } else {
-                images::store_hero(&b, stored)?;
-            }
-            (changed, h) = (true, nh);
+        return replace(c, id, kind, stored, &b, Taken { src: src_s, len, mtime: mt, hash: hash(&b) });
+    }
+    c.lib.set_steam_art(id, kind, &Taken { src: src_s, len, mtime: mt, hash: stored_hash()? })?;
+    Ok(false)
+}
+
+/// Stores `b` unless Gamut's copy already is it, and notes `t` (whose hash is `b`'s); true when replaced.
+fn replace(c: &Ctx, id: i64, kind: i32, stored: &Path, b: &[u8], t: Taken) -> Result<bool> {
+    let changed = hash(&std::fs::read(stored)?) != t.hash;
+    if changed {
+        if kind == 0 {
+            images::store_cover(b, stored, &c.paths.thumb(id))?;
+        } else {
+            images::store_hero(b, stored)?;
         }
     }
-    c.lib.set_steam_art(id, kind, &Taken { src: src_s, len, mtime: mt, hash: h })?;
+    c.lib.set_steam_art(id, kind, &t)?;
     Ok(changed)
 }
 
@@ -114,6 +142,14 @@ pub fn refresh(lib: &Library, paths: &Paths, cache: &Path, fetch: &dyn Fn(&str) 
     let c = Ctx { lib, paths, first_scan: lib.meta_value("steam_scan_first")?, fetch };
     // One commit: the first run notes a thousand games.
     lib.atomic(|| {
+        // Once: notes made from imported art that wasn't Steam's current copy get a second first look (with `current`).
+        if lib.first_time("steam_art_recheck")? {
+            for (id, kind, t) in lib.steam_art_all()? {
+                if std::fs::read(&t.src).map(|b| hash(&b)).ok().as_ref() != Some(&t.hash) {
+                    lib.forget_steam_art(id, kind)?;
+                }
+            }
+        }
         let mut out = Vec::new();
         for g in lib.all()?.into_iter().filter(|g| g.source == Source::Steam) {
             let Some(app) = g.steam_appid() else { continue };
@@ -234,5 +270,38 @@ mod tests {
         drop((lib, lib2));
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&root2);
+    }
+
+    #[test]
+    fn imported_old_art_is_replaced_by_steams_current() {
+        let (root, paths, cache, lib, id) = setup("stale", Some(5));
+        let none = |_: &str| None;
+        lib.set_cover_state(id, true, Some(true), state::DONE).unwrap();
+        // Imported after Steam already had new art, but the import brought the old one (the store's plain URL):
+        // Steam's current art (the store's 600x900 for the hash folder) replaces it; the banner as cached.
+        write_aged(&cache.join(format!(r"10\{H2}\library_capsule.jpg")), &png(70), 5 * DAY);
+        write_aged(&cache.join(format!(r"10\{H3}\library_hero.jpg")), &png(80), 5 * DAY);
+        write_aged(&paths.cover(id), &png(10), DAY);
+        write_aged(&paths.hero(id), &png(11), DAY);
+        // The store: the current cover at the hash folder; the old art (Gamut's copies) at the plain URLs.
+        let store = |u: &str| match u.rsplit_once("/10/").map(|x| x.1) {
+            Some(p) if p == format!("{H2}/library_capsule_2x.jpg") => Some(png(71)),
+            Some("library_600x900_2x.jpg") => Some(png(10)),
+            Some("library_hero.jpg") => Some(png(11)),
+            _ => None,
+        };
+        assert_eq!(refresh(&lib, &paths, &cache, &store).unwrap(), [(id, true)]);
+        assert_eq!((std::fs::read(paths.cover(id)).unwrap(), std::fs::read(paths.hero(id)).unwrap()), (png(71), png(80)));
+        assert!(refresh(&lib, &paths, &cache, &none).unwrap().is_empty(), "nothing new");
+
+        // Imported art that isn't any of Steam's (Playnite's own pick, SteamGridDB) stays.
+        let (root2, paths2, cache2, lib2, id2) = setup("stale-own", Some(5));
+        write_aged(&cache2.join(format!(r"10\{H2}\library_capsule.jpg")), &png(70), 5 * DAY);
+        write_aged(&paths2.cover(id2), &png(33), DAY);
+        assert!(refresh(&lib2, &paths2, &cache2, &store).unwrap().is_empty());
+        assert_eq!(std::fs::read(paths2.cover(id2)).unwrap(), png(33));
+        drop((lib, lib2));
+        let _ = std::fs::remove_dir_all(&root2);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

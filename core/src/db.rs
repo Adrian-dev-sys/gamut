@@ -1456,6 +1456,12 @@ impl Library {
             .optional()?)
     }
 
+    pub fn steam_art_all(&self) -> Result<Vec<(i64, i32, crate::steam_art::Taken)>> {
+        let mut st = self.conn.prepare("SELECT game_id, kind, src, len, mtime, hash FROM steam_art")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, crate::steam_art::Taken { src: r.get(2)?, len: r.get(3)?, mtime: r.get(4)?, hash: r.get(5)? })))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn set_steam_art(&self, id: i64, kind: i32, t: &crate::steam_art::Taken) -> Result<()> {
         self.conn.execute(
             "INSERT OR REPLACE INTO steam_art (game_id, kind, src, len, mtime, hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",

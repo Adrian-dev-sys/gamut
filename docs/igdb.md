@@ -35,7 +35,9 @@ Metadata and art for games not on Steam (`core/src/igdb.rs`).
   so the store's `<appid>/<hash>/library_capsule_2x.jpg`, 600x900, is downloaded). The store's plain `library_600x900_2x.jpg`
   and `library_hero.jpg` keep serving the old art. A note in `steam_art` (Steam's file, size, mtime, SHA-256 of Gamut's copy)
   is made on first look for art that is Steam's copy or came with the first import (written within 3 days of
-  `steam_scan_first`: store downloads, Playnite's art); if Steam's copy is already newer than Gamut's, it's taken then.
+  `steam_scan_first`: store downloads, Playnite's art). Imported art that equals the store's plain-URL (old) version but not
+  Steam's current one (`stale`) is replaced then; otherwise it's replaced if Steam's copy is newer than Gamut's file. Notes
+  made before this rule were rechecked once (`meta` key `steam_art_recheck`).
   When Steam's file changes, Gamut's copy follows unless it no longer matches the note (the user replaced it), which drops
   the note for good. Art written later that never matched Steam's is never touched (it may be the user's pick).
 - `Library::igdb_requeue`: once per new Client ID + secret (hash in `meta.igdb_client`) and after a passing check, custom
