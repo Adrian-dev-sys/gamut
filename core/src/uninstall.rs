@@ -74,7 +74,8 @@ fn command_exe(cmd: &str) -> Option<PathBuf> {
     if let Some(rest) = cmd.strip_prefix('"') {
         return rest.split('"').next().map(PathBuf::from);
     }
-    let end = cmd.to_lowercase().find(".exe")? + 4;
+    // ASCII lowercase keeps byte offsets, so the slice below stays on a char boundary.
+    let end = cmd.to_ascii_lowercase().find(".exe")? + 4;
     Some(PathBuf::from(&cmd[..end]))
 }
 

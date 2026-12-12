@@ -2695,7 +2695,7 @@ impl GamutApp {
     fn stop_game(&mut self, g: &Game, force: bool) {
         let id = g.id;
         let session = self.workers.sessions.lock().unwrap().get(&id).cloned();
-        let mut pids: Vec<u32> = gamut_core::procs::under(&gamut_core::procs::game_dirs(g)).into_iter().map(|(p, _)| p).collect();
+        let mut pids: Vec<u32> = gamut_core::procs::under_game(g, &self.games).into_iter().map(|(p, _)| p).collect();
         // The started program may be outside the game's folder (cmd.exe for a .bat).
         let child = session.as_ref().and_then(|s| s.pid()).filter(|p| !pids.contains(p));
         pids.extend(child);

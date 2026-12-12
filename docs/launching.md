@@ -19,7 +19,7 @@
   - Shortcuts and URLs: no process under `procs::game_dirs` any more.
 
   `wait_exit` waits up to 10 minutes for the game to appear first.
-- **Close dialog.** Clicking "Running" asks to close the game. Both actions target the processes whose image path is under the game's folders (`procs::game_dirs`: install folder, exe folder, and a folder its arguments name next to the exe's, as a recomp launcher's `builder\Launcher.exe --play "…\game"`; `procs::under`):
+- **Close dialog.** Clicking "Running" asks to close the game. Both actions target the processes whose image path is under the game's folders (`procs::game_dirs`: install folder, exe folder, and a folder its arguments name next to the exe's, as a recomp launcher's `builder\Launcher.exe --play "…\game"`; `procs::under_game`). Never drive roots, Windows, Program Files, ProgramData, Users or the profile's AppData folders, and never processes inside another library game's folder within this one's (a loose exe scanned in a library folder):
   - "Close game" posts WM_CLOSE to their visible windows;
   - "Force close" terminates them.
 
@@ -28,7 +28,7 @@
   own `Session`, and only the tracking thread clears "running", after releasing HDR, the display mode, Special K and the after-script.
 - **HDR.** A per-game `games.auto_hdr` setting.
   - `hdr::Guard` switches "Use HDR" on (DisplayConfigSetDeviceInfo, advanced color state) on HDR-capable displays, if it was off, then waits 2 s.
-  - It turns HDR back off when the last HDR game exits, and only if Gamut was the one that turned it on.
+  - It turns HDR back off when the last HDR game exits, only on the displays Gamut turned on (one that fails to switch doesn't strand the others).
 - **Second game.** Games may run side by side, except two Steam games: Steam runs one at a time, so
   starting one while another Steam game runs asks first (`play_window`, Cancel focused).
 

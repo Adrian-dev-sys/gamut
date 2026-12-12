@@ -3,7 +3,8 @@ use anyhow::Result;
 use std::sync::Mutex;
 
 /// (games needing HDR, whether Gamut turned it on)
-static USERS: Mutex<(usize, bool)> = Mutex::new((0, false));
+/// Launches holding HDR on, and the displays Gamut turned on (only those go back off).
+static USERS: Mutex<(usize, Vec<((u32, i32), u32)>)> = Mutex::new((0, Vec::new()));
 
 /// Keeps HDR on while alive; HDR goes back off when the last guard drops, if Gamut turned it on.
 pub struct Guard(());
@@ -13,8 +14,11 @@ impl Guard {
     pub fn acquire() -> Result<Guard> {
         let mut u = USERS.lock().unwrap();
         if u.0 == 0 && enabled() == Some(false) {
-            set(true)?;
-            u.1 = true;
+            let turned = switch(true);
+            if turned.is_empty() {
+                anyhow::bail!("Windows refused to switch HDR on");
+            }
+            u.1 = turned;
             log::info!("HDR turned on");
             std::thread::sleep(std::time::Duration::from_secs(2));
         }
@@ -27,10 +31,13 @@ impl Drop for Guard {
     fn drop(&mut self) {
         let mut u = USERS.lock().unwrap();
         u.0 = u.0.saturating_sub(1);
-        if u.0 == 0 && std::mem::take(&mut u.1) {
-            match set(false) {
-                Ok(_) => log::info!("HDR turned back off"),
-                Err(e) => log::warn!("turning HDR back off failed: {e:#}"),
+        if u.0 == 0 {
+            let ours = std::mem::take(&mut u.1);
+            for d in sys::displays().into_iter().filter(|d| d.enabled && ours.contains(&(d.adapter, d.id))) {
+                match sys::set(&d, false) {
+                    Ok(()) => log::info!("HDR turned back off"),
+                    Err(e) => log::warn!("turning HDR back off failed: {e:#}"),
+                }
             }
         }
     }
@@ -43,6 +50,18 @@ pub fn enabled() -> Option<bool> {
 }
 
 /// Turns HDR on or off on every display that supports it; returns how many changed.
+/// Switches every supported display it can; returns those switched (a failure on one doesn't strand the others).
+fn switch(on: bool) -> Vec<((u32, i32), u32)> {
+    let mut out = Vec::new();
+    for d in sys::displays().into_iter().filter(|d| d.supported && d.enabled != on) {
+        match sys::set(&d, on) {
+            Ok(()) => out.push((d.adapter, d.id)),
+            Err(e) => log::warn!("HDR on display {}: {e:#}", d.id),
+        }
+    }
+    out
+}
+
 pub fn set(on: bool) -> Result<usize> {
     let mut n = 0;
     for d in sys::displays().into_iter().filter(|d| d.supported && d.enabled != on) {

@@ -16,9 +16,41 @@ pub fn game_dirs(g: &Game) -> Vec<PathBuf> {
             v.push(p);
         }
     }
-    // Never treat a drive root or the Windows folder as a game folder.
-    v.retain(|d| d.components().count() > 2 && !d.to_string_lossy().to_lowercase().contains(r"\windows\"));
+    // Never treat a drive root, the Windows folder or a shared system folder as a game folder.
+    v.retain(|d| d.components().count() > 2 && !d.to_string_lossy().to_lowercase().contains(r"\windows\") && !shared(d));
     v
+}
+
+/// Program Files, ProgramData, Users and the profile's own folders: many programs live there.
+fn shared(d: &Path) -> bool {
+    let key = |p: &Path| p.to_string_lossy().trim_end_matches(['\\', '/']).replace('/', "\\").to_lowercase();
+    let d = key(d);
+    let named = d.split('\\').nth(1).is_some_and(|n| ["program files", "program files (x86)", "programdata", "users"].contains(&n)) && d.matches('\\').count() == 1;
+    let env = ["USERPROFILE", "APPDATA", "LOCALAPPDATA"].iter().filter_map(std::env::var_os).map(PathBuf::from);
+    named || env.flat_map(|e| [e.clone(), e.join("Programs")]).any(|e| key(&e) == d)
+}
+
+/// What `under` finds for this game, minus processes in another game's folder inside its own
+/// (a loose exe scanned in a library folder would otherwise take every game there). No disk access for others.
+pub fn under_game(g: &Game, all: &[Game]) -> Vec<(u32, PathBuf)> {
+    let mine = game_dirs(g);
+    let inner = others_inside(g, all, &mine);
+    under(&mine).into_iter().filter(|(_, p)| !inner.iter().any(|d| prefix(p).starts_with(d))).collect()
+}
+
+fn prefix(p: &Path) -> String {
+    format!("{}\\", p.to_string_lossy().trim_end_matches(['\\', '/']).replace('/', "\\").to_lowercase())
+}
+
+/// Other games' folders strictly inside `mine`, as lowercase prefixes.
+fn others_inside(g: &Game, all: &[Game], mine: &[PathBuf]) -> Vec<String> {
+    let own: Vec<String> = mine.iter().map(|d| prefix(d)).collect();
+    all.iter()
+        .filter(|o| o.id != g.id)
+        .flat_map(|o| o.install_dir.iter().map(PathBuf::from).chain(o.exe.as_deref().map(Path::new).and_then(Path::parent).map(Path::to_path_buf)))
+        .map(|d| prefix(&d))
+        .filter(|d| own.iter().any(|m| d.starts_with(m) && d != m))
+        .collect()
 }
 
 /// A game's own folder holds a few subfolders (`builder`, `game`); a library holds many.
@@ -282,6 +314,21 @@ mod tests {
         g.args = Some(format!(r#"--data "{}""#, root.display()));
         assert_eq!(game_dirs(&g), vec![builder.clone()]);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn force_close_spares_other_games_and_shared_folders() {
+        assert!(shared(Path::new(r"C:\Program Files")) && shared(Path::new(r"D:\Program Files (x86)\")));
+        assert!(!shared(Path::new(r"C:\Program Files\Some Game")));
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            assert!(shared(&PathBuf::from(local).join("Programs")));
+        }
+        let mut loose = Game::new_custom("Loose".into(), Some(r"D:\Library\loose.exe".into()));
+        loose.id = 1;
+        let mut other = Game::new_custom("Other".into(), Some(r"D:\Library\Other\bin\other.exe".into()));
+        (other.id, other.install_dir) = (2, Some(r"D:\Library\Other".into()));
+        let inner = others_inside(&loose, &[loose.clone(), other], &[PathBuf::from(r"D:\Library")]);
+        assert_eq!(inner, [r"d:\library\other\", r"d:\library\other\bin\"]);
     }
 
     #[test]
