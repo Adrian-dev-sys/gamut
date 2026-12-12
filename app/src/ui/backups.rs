@@ -11,16 +11,35 @@ pub(super) struct BackupList {
     read_at: f64,
     dir: PathBuf,
     items: Vec<Backup>,
+    /// Whether the folder exists, as last read.
+    exists: bool,
+    /// Read on a worker: the folder can be on a network share or a sleeping drive.
+    rx: Option<crossbeam_channel::Receiver<(PathBuf, Vec<Backup>, bool)>>,
 }
 
 /// The Backups tab of Settings; `restore` is set when one is picked.
 pub(super) fn tab(ui: &mut Ui, s: &mut Settings, paths: &gamut_core::Paths, workers: &crate::workers::Workers, list: &mut BackupList, restore: &mut Option<PathBuf>) {
     let dir = backup::dir(paths, s);
     let now = ui.input(|i| i.time);
-    if list.dir != dir || now - list.read_at > 2.0 {
-        (list.dir, list.read_at, list.items) = (dir.clone(), now, backup::list(&dir));
+    if let Some((d, items, exists)) = list.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+        (list.items, list.exists, list.rx) = (if d == dir { items } else { Vec::new() }, exists && d == dir, None);
     }
-    match cards(ui, s, &dir, &list.items, workers.backing_up.load(Ordering::Relaxed)) {
+    // Typing a path waits a moment before it's read.
+    if list.dir != dir {
+        (list.dir, list.read_at, list.items, list.exists) = (dir.clone(), now - 1.6, Vec::new(), false);
+    }
+    if list.rx.is_none() && now - list.read_at > 2.0 {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let (d, ctx) = (dir.clone(), ui.ctx().clone());
+        std::thread::spawn(move || {
+            let r = (backup::list(&d), d.is_dir());
+            let _ = tx.send((d, r.0, r.1));
+            ctx.request_repaint();
+        });
+        (list.rx, list.read_at) = (Some(rx), now);
+    }
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+    match cards(ui, s, &dir, list.exists, &list.items, workers.backing_up.load(Ordering::Relaxed)) {
         Some(Ask::Browse) => {
             if let Some(d) = rfd::FileDialog::new().set_title("Backup folder").pick_folder() {
                 s.dir = d.display().to_string();
@@ -41,7 +60,7 @@ enum Ask {
 }
 
 /// The tab itself. `dir` is the folder in use.
-fn cards(ui: &mut Ui, s: &mut Settings, dir: &std::path::Path, items: &[Backup], busy: bool) -> Option<Ask> {
+fn cards(ui: &mut Ui, s: &mut Settings, dir: &std::path::Path, exists: bool, items: &[Backup], busy: bool) -> Option<Ask> {
     let mut ask = None;
     theme::card(ui, "Backups", |ui| {
         ui.label(theme::note(
@@ -68,7 +87,7 @@ fn cards(ui: &mut Ui, s: &mut Settings, dir: &std::path::Path, items: &[Backup],
                 ui.spinner();
                 ui.label(theme::note("Backing up…"));
             }
-            if ui.add_enabled(dir.is_dir(), egui::Button::new("Open folder")).clicked() {
+            if ui.add_enabled(exists, egui::Button::new("Open folder")).clicked() {
                 ask = Some(Ask::Open);
             }
         });
@@ -145,5 +164,5 @@ pub(super) fn sample(ui: &mut Ui, full: bool) {
     let (mut s, dir) = (Settings::default(), std::path::Path::new("made-up\\a-long-folder-name\\that-goes-on\\and-on-and-on-and-on\\backups"));
     let backup = |n| Backup { path: dir.join(format!("gamut-backup-2026-11-{n:02}-1530.zip")), time: std::time::UNIX_EPOCH, size: 34_567_890 };
     let items: Vec<Backup> = if full { (10..20).map(backup).collect() } else { Vec::new() };
-    let _ = cards(ui, &mut s, dir, &items, full);
+    let _ = cards(ui, &mut s, dir, true, &items, full);
 }

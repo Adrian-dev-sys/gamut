@@ -26,3 +26,4 @@
 
 - The viewer also shows galleries of store images (`docs/gallery.md`), read-only.
 - The details About tab shows the newest screenshots under the description (up to 2 rows, 320 px tiles; "All N" opens the Screenshots tab).
+- A game name that cleans to nothing ("???") or a reserved device name ("Con", "COM1") gets " (game <id>)" in its folder name.

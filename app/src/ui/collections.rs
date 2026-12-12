@@ -167,6 +167,8 @@ impl GamutApp {
             Err(e) => self.toasts.error(format!("Loading collections failed: {e:#}")),
         }
         self.collections = v;
+        // The cursor stays on a tile that still exists.
+        self.coll_cursor = self.coll_cursor.map(|c| c.min(self.collections.len().saturating_sub(1)));
         if self.collection.is_some_and(|id| !self.collections.iter().any(|c| c.id == id)) {
             self.collection = None;
         }
@@ -379,11 +381,9 @@ impl GamutApp {
         };
         let a = dialog::ask(ctx, "Delete collection", "Delete collection", false, &text, note, |_| {}, &[("Delete", Look::Danger, ""), ("Cancel", Look::Plain, "")]);
         if a.clicked == Some(0) {
-            if let Err(e) = self.lib.delete_collection(id) {
-                self.toasts.error(format!("{e:#}"));
-            }
-            // A synced one stays deleted: stop syncing it.
-            if let Some(key) = self.collections.iter().find(|c| c.id == id).and_then(|c| c.steam.clone()) {
+            let deleted = self.lib.delete_collection(id).inspect_err(|e| self.toasts.error(format!("{e:#}"))).is_ok();
+            // A synced one stays deleted: stop syncing it (only once it's really gone).
+            if let Some(key) = self.collections.iter().find(|c| c.id == id).and_then(|c| c.steam.clone()).filter(|_| deleted) {
                 let mut cfg = self.cfg.write().unwrap();
                 log::info!("Steam collection {key} deleted in Gamut: no longer synced");
                 cfg.steam_collections_ignored.push(key);

@@ -232,7 +232,7 @@ fn list(ui: &mut Ui, a: &mut GameAch) {
 
 /// The unlock's date; 1 = unlocked at an unknown time.
 pub fn unlock_date(t: i64) -> String {
-    if t == 1 { "Unlocked".into() } else { crate::util::date(t) }
+    if t == 1 { "Unlocked".into() } else { crate::util::date(gamut_core::local(t)) }
 }
 
 /// Mipmapped filtering so badges scaled to a non-native size stay smooth.

@@ -128,7 +128,10 @@ pub fn pick_games(result: &str) -> Result<String, String> {
 pub fn save(data: &Path, list: &str) -> Result<usize> {
     let games = parse_owned(&serde_json::from_str(list)?)?;
     let n = games.len();
-    std::fs::write(games_file(data), serde_json::to_string(&Saved { read: crate::now(), games })?).context("saving the games list")?;
+    // Swapped in whole: a crash mid-write never loses the list.
+    let (file, text) = (games_file(data), serde_json::to_string(&Saved { read: crate::now(), games })?);
+    let tmp = file.with_extension("json.tmp");
+    std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &file)).context("saving the games list")?;
     Ok(n)
 }
 

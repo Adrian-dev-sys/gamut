@@ -66,3 +66,4 @@ Hidden games don't count.
   changed). They change the totals only, never the sessions table. Steam games' time is read-only: Steam scans
   overwrite it and would log the difference as a session.
 - Older Steam sessions were split at every scan; `Library::open` merges them once (`merge_split_steam_sessions`, meta key `steam_sessions_merged`): kind-1 rows of one game starting less than an hour after the previous end become one (Steam reported playtime late, leaving 30–45 min gaps).
+- Dates use `gamut_core::local(t)`: the UTC offset in force at that moment (a July session stays in summer time when viewed in December). `util::date` itself is UTC.

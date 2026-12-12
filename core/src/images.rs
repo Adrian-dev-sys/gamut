@@ -14,17 +14,30 @@ pub struct Rgba {
 
 /// Stores the original cover and writes its grid thumbnail.
 pub fn store_cover(bytes: &[u8], cover: &Path, thumb: &Path) -> Result<()> {
-    let img = image::load_from_memory(bytes)?;
-    let t = img.resize_to_fill(THUMB_W, THUMB_H, FilterType::Triangle).to_rgb8();
-    let mut jpg = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, 88).encode_image(&t)?;
+    let jpg = thumb_jpeg(bytes)?;
     put(cover, bytes)?;
     put(thumb, &jpg)
 }
 
+/// Writes only the thumbnail (rebuilding a deleted one never rewrites the cover).
+pub fn store_thumb(bytes: &[u8], thumb: &Path) -> Result<()> {
+    put(thumb, &thumb_jpeg(bytes)?)
+}
+
+fn thumb_jpeg(bytes: &[u8]) -> Result<Vec<u8>> {
+    let img = image::load_from_memory(bytes)?;
+    let t = img.resize_to_fill(THUMB_W, THUMB_H, FilterType::Triangle).to_rgb8();
+    let mut jpg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, 88).encode_image(&t)?;
+    Ok(jpg)
+}
+
 /// Writes next to `path`, then swaps it in: a failed write keeps the old file, and readers never see half of one.
 fn put(path: &Path, bytes: &[u8]) -> Result<()> {
-    let tmp = path.with_extension("part");
+    // Unique per write: two writers of one file never share a temp file.
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("{}-{n}.part", std::process::id()));
     std::fs::write(&tmp, bytes).inspect_err(|_| _ = std::fs::remove_file(&tmp))?;
     std::fs::rename(&tmp, path).inspect_err(|_| _ = std::fs::remove_file(&tmp))?;
     Ok(())

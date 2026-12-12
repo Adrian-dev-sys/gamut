@@ -1,7 +1,7 @@
 //! Epic Games: installed games from the launcher's manifests; owned games (and playtime) from Epic's web API
 //! after the user signs in once (authorization code, like Playnite's manual login). Tokens live in
 //! `<data>\epic.json`, the refresh token DPAPI-encrypted.
-use super::StoreGame;
+use super::{Store, StoreGame};
 use crate::http::{agent, throttle};
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
@@ -45,6 +45,8 @@ pub fn login(data: &Path, pasted: &str) -> Result<String> {
     let code = code_from(pasted).context("there's no authorization code in that (if it says null, sign in on Epic's site and open the page again)")?;
     let t = token(&[("grant_type", "authorization_code"), ("code", &code), ("token_type", "eg1")])
         .map_err(|e| rejected(e, "Epic didn't accept the code (it works once, for a few minutes)"))?;
+    // Another account's DLC never shows under this one.
+    crate::dlc::forget(data, Store::Epic);
     save(data, &t)?;
     Ok(t["displayName"].as_str().unwrap_or("Epic account").to_string())
 }
@@ -147,10 +149,11 @@ fn install_uri(ns: &str, cat: &str, app: &str) -> String {
 
 pub fn scan(data: &Path) -> Result<Vec<StoreGame>> {
     let mut games: HashMap<String, StoreGame> = HashMap::new();
-    if account(data).is_some() {
-        for g in owned(data)? {
-            games.insert(g.id.clone(), g);
-        }
+    // An expired sign-in still lets installed games sync, as when signed out.
+    match account(data).map(|_| owned(data)) {
+        Some(Ok(list)) => games.extend(list.into_iter().map(|g| (g.id.clone(), g))),
+        Some(Err(e)) => log::warn!("Epic library: {e:#}; syncing installed games only"),
+        None => {}
     }
     for g in installed() {
         let e = games.entry(g.id.clone()).or_default();

@@ -76,6 +76,14 @@ pub fn fetch_cover(lib: &Library, paths: &Paths, cfg: &Config, g: &Game) -> Resu
         return Err(e);
     }
 
+    // Art the user picked while this ran isn't replaced.
+    let g = &lib.get(g.id)?.unwrap_or_else(|| g.clone());
+    if g.has_hero {
+        hero = None;
+    }
+    if g.has_cover && g.cover_state == state::DONE {
+        cover = None;
+    }
     let has_hero = match hero {
         Some(h) => images::store_hero(&h, &paths.hero(g.id)).is_ok() || g.has_hero,
         None => g.has_hero,
@@ -263,7 +271,9 @@ pub fn fetch_meta(lib: &Library, cfg: &Config, g: &Game) -> Result<bool> {
     };
     let matched = (g.source == Source::Custom && g.source_id.is_empty()).then_some(appid);
     lib.save_metadata(g.id, &d.meta, matched)?;
-    if matches!(d.kind.as_str(), "dlc" | "music" | "video" | "advertising" | "series" | "episode") {
+    // Steam's own soundtrack/DLC entries, on their first fetch only: a game the user unhid or added stays shown.
+    let first = g.description.is_none() && g.developer.is_none();
+    if g.source == Source::Steam && first && matches!(d.kind.as_str(), "dlc" | "music" | "video" | "advertising" | "series" | "episode") {
         lib.set_hidden(g.id, true)?;
     }
     // A fresh Steam match may unlock Steam CDN art for a custom game.

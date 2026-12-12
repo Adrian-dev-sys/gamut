@@ -117,3 +117,4 @@ On consoles with both emulator and store copies (`mixed_platforms`), the card an
 
 "All stores" next to the platform picker (`store_of`: Steam, the row's `store`, or "No store"). Saved in config (`store`) and available to dynamic collections (`Rule.store`).
 - Drag and drop: programs and shortcuts (.exe, .bat, .cmd, .lnk, .url; not gamut:// links) dropped on the window open an Add game popup each (a `.lnk` is read with `IShellLinkW` for its program, arguments and working folder, so the game's folder isn't the Desktop), one after the other (`take_drops`, `next_drop`). A "Drop to add as a game" overlay shows while hovering. Ignored with a toast while a popup or big screen is open.
+- Bulk Hide hides every version a selected tile folds. The big-screen bar lists the desktop's Genre/Year/… filters too.

@@ -349,6 +349,8 @@ impl Picker {
                     }
                     ArtKind::Banner => {
                         images::store_hero(&bytes, &paths.hero(id))?;
+                        // The cover as it is now: a fetch may have stored one since the picker opened.
+                        let (has_cover, cover_state) = lib.get(id)?.map_or((has_cover, cover_state), |g| (g.has_cover, g.cover_state));
                         lib.set_cover_state(id, has_cover, Some(true), cover_state)?;
                     }
                     ArtKind::Icon => {
@@ -481,6 +483,8 @@ impl Picker {
                         self.auto = true;
                         self.tiles.clear();
                         self.matches.clear();
+                        // Art still loading for the previous match is dropped.
+                        self.art_round.fetch_add(1, Ordering::SeqCst);
                         self.search(ctx);
                     }
                     if self.busy || self.applying {

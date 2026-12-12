@@ -15,8 +15,9 @@ const COVER_W: f32 = 124.0;
 const STEPS: [f32; 4] = [0.28, 0.5, 0.75, 1.0];
 
 /// Local day number (days since 1970-01-01 in local time).
-fn day_of(t: i64, off: i64) -> i64 {
-    (t + off).div_euclid(DAY)
+/// The day of a local timestamp.
+fn day_of(local: i64) -> i64 {
+    local.div_euclid(DAY)
 }
 
 /// Day number → (year, month 1-12, day).
@@ -198,20 +199,20 @@ pub struct Stats {
 
 impl Stats {
     pub fn load(lib: &Library, games: &[Game], now: f64) -> Self {
-        let off = gamut_core::utc_offset();
-        let today = day_of(gamut_core::now(), off);
+        let off = &gamut_core::local;
+        let today = day_of(off(gamut_core::now()));
         let sessions = lib.sessions_since(0).unwrap_or_default();
         let unlocks = lib.unlock_times().unwrap_or_default();
         let since = lib.stats_since().ok().flatten();
         Stats::build(games, sessions, unlocks, since, (today, off), now)
     }
 
-    fn build(games: &[Game], sessions: Vec<(i64, i64, i64)>, unlocks: Vec<(i64, i64)>, since: Option<i64>, (today, off): (i64, i64), now: f64) -> Self {
+    fn build(games: &[Game], sessions: Vec<(i64, i64, i64)>, unlocks: Vec<(i64, i64)>, since: Option<i64>, (today, off): (i64, &dyn Fn(i64) -> i64), now: f64) -> Self {
         let visible: Vec<&Game> = games.iter().filter(|g| !g.hidden).collect();
         let names: Names = visible.iter().map(|g| (g.id, *g)).collect();
-        let sessions: Vec<_> = sessions.into_iter().filter(|s| names.contains_key(&s.0)).map(|(g, t, m)| (g, t + off, m)).collect();
-        let unlocks: Vec<Item> = unlocks.into_iter().filter(|u| names.contains_key(&u.0)).map(|(g, t)| (g, day_of(t, off), 1.0)).collect();
-        let since = since.map(|t| day_of(t, off));
+        let sessions: Vec<_> = sessions.into_iter().filter(|s| names.contains_key(&s.0)).map(|(g, t, m)| (g, off(t), m)).collect();
+        let unlocks: Vec<Item> = unlocks.into_iter().filter(|u| names.contains_key(&u.0)).map(|(g, t)| (g, day_of(off(t)), 1.0)).collect();
+        let since = since.map(|t| day_of(off(t)));
         let totals = totals(&visible, &names, &sessions, &unlocks, since, (today, off));
         let span = Span::Days;
         let activity = activity(&names, &sessions, &unlocks, span, today);
@@ -347,7 +348,7 @@ fn activity(names: &Names, sessions: &[(i64, i64, i64)], unlocks: &[Item], span:
     }
 }
 
-fn totals(games: &[&Game], names: &Names, sessions: &[(i64, i64, i64)], unlocks: &[Item], since: Option<i64>, (today, off): (i64, i64)) -> Totals {
+fn totals(games: &[&Game], names: &Names, sessions: &[(i64, i64, i64)], unlocks: &[Item], since: Option<i64>, (today, off): (i64, &dyn Fn(i64) -> i64)) -> Totals {
     let count = games.len() as i64;
     let percent = |n: i64| if count == 0 { 0 } else { (n as f64 * 100.0 / count as f64).round() as i64 };
     let mut played: Vec<&Game> = games.iter().filter(|g| g.playtime_min > 0).copied().collect();
@@ -428,7 +429,7 @@ fn totals(games: &[&Game], names: &Names, sessions: &[(i64, i64, i64)], unlocks:
         _ => Vec::new(),
     };
 
-    let added: Vec<Item> = games.iter().filter(|g| g.added > 0).map(|g| (g.id, day_of(g.added, off), 1.0)).collect();
+    let added: Vec<Item> = games.iter().filter(|g| g.added > 0).map(|g| (g.id, day_of(off(g.added)), 1.0)).collect();
     let this_year = added.iter().filter(|a| ymd(a.1).0 == ymd(today).0).count() as i64;
     const LIMITS: [(&str, i64); 6] = [("<1", 1), ("1–5", 5), ("5–20", 20), ("20–50", 50), ("50–100", 100), ("100+", i64::MAX)];
     let lengths = LIMITS.iter().enumerate().map(|(i, (label, to))| {
@@ -966,7 +967,7 @@ mod tests {
         assert_eq!(ymd(20_418), (2025, 11, 26));
         assert_eq!(WEEKDAYS[weekday(0)], "Thu");
         assert_eq!(month_of(20_418), 2025 * 12 + 10);
-        assert_eq!(day_of(DAY - 1, 3600), 1, "local time moves late evening into the next day");
+        assert_eq!(day_of(DAY - 1 + 3600), 1, "local time moves late evening into the next day");
         assert_eq!(streaks(&HashSet::from([1, 2, 3, 8, 9]), 10), (2, 3));
         assert_eq!(streaks(&HashSet::new(), 10), (0, 0));
     }
@@ -1011,7 +1012,7 @@ mod tests {
         let hidden = Game { hidden: true, ..game(3, "Hidden", 9999) };
         // Monday 5 January 1970, 23:30, for an hour.
         let start = 4 * DAY + 23 * 3600 + 1800;
-        let st = Stats::build(&[a, b, hidden], vec![(1, start, 60), (3, start, 600)], vec![(1, start), (3, start)], Some(start), (20_418, 0), 0.0);
+        let st = Stats::build(&[a, b, hidden], vec![(1, start, 60), (3, start, 600)], vec![(1, start), (3, start)], Some(start), (20_418, &|t| t), 0.0);
         let t = &st.totals;
         let rows = |r: &[Row]| r.iter().map(|r| (r.label.clone(), r.value)).collect::<Vec<_>>();
         assert_eq!(rows(&t.genres), [("RPG".to_string(), 630.0), ("Action".into(), 600.0)]);
@@ -1032,8 +1033,8 @@ mod tests {
         let mut thumbs = ThumbCache::new(&ctx, gamut_core::Paths::at(dir.clone()).unwrap(), 0);
         let games: Vec<Game> = (1..30).map(|i| game(i, "A game with quite a long name, so it has to be cut off", i * i * 40)).collect();
         let sessions = (1..30).map(|i| (i, (20_418 - i) * DAY, i * 30)).collect();
-        let full = Stats::build(&games, sessions, vec![(1, 20_000 * DAY), (2, 20_410 * DAY)], Some(20_000 * DAY), (20_418, 3600), 0.0);
-        let empty = Stats::build(&[], vec![], vec![], None, (20_418, 0), 0.0);
+        let full = Stats::build(&games, sessions, vec![(1, 20_000 * DAY), (2, 20_410 * DAY)], Some(20_000 * DAY), (20_418, &|t| t + 3600), 0.0);
+        let empty = Stats::build(&[], vec![], vec![], None, (20_418, &|t| t), 0.0);
         for (mut st, games) in [(full, &games[..]), (empty, &[])] {
             for (view, span) in [(View::Overview, Span::Days), (View::Activity, Span::Days), (View::Activity, Span::Months), (View::Activity, Span::Years), (View::Games, Span::Days)] {
                 st.view = view;

@@ -201,9 +201,12 @@ fn plan_with(lib: &Library, store: Store, games: &[StoreGame], playnite: &HashMa
 /// (None leaves them pending).
 pub fn apply(lib: &mut Library, store: Store, plan: &[Planned], decide: impl Fn(&Planned) -> Option<Decision>) -> Result<Applied> {
     let mut out = Applied::default();
+    // A sync may have linked some meanwhile (the plan can be older than the library).
+    let links = lib.store_links(store.name())?;
     for p in plan {
-        let d = match &p.m {
-            Match::Linked(id) | Match::Exact(id) => Some(Decision::Link(*id)),
+        let d = match (&p.m, links.get(&p.game.id)) {
+            (Match::Linked(id) | Match::Exact(id), _) => Some(Decision::Link(*id)),
+            (_, Some(&id)) if matches!(decide(p), Some(Decision::Import)) => Some(Decision::Link(id)),
             _ => decide(p),
         };
         match d {

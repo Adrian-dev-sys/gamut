@@ -30,9 +30,9 @@ impl GameSessions {
 }
 
 pub fn section(ui: &mut Ui, s: &mut GameSessions) {
-    let off = gamut_core::utc_offset();
+    let off = gamut_core::local;
     if s.list.is_empty() {
-        let from = s.since.map(|t| format!(" since {}", util::date(t + off))).unwrap_or_default();
+        let from = s.since.map(|t| format!(" since {}", util::date(off(t)))).unwrap_or_default();
         let text = format!("No sessions recorded{from}. Games Gamut starts are timed; Steam play is picked up from library scans.");
         theme::card(ui, "Play sessions", |ui| ui.label(theme::note(&text)));
         return;
@@ -54,7 +54,7 @@ pub fn section(ui: &mut Ui, s: &mut GameSessions) {
         let n = if s.show_all { s.list.len() } else { s.list.len().min(SHOWN) };
         ui.spacing_mut().item_spacing.y = 0.0;
         for (i, &(start, mins, kind)) in s.list[..n].iter().enumerate() {
-            row(ui, start + off, mins, kind, i % 2 == 0);
+            row(ui, off(start), mins, kind, i % 2 == 0);
         }
         if s.list.len() > SHOWN {
             ui.add_space(12.0);

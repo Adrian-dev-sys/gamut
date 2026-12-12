@@ -13,7 +13,7 @@ use egui::{
     Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui,
 };
 use gamut_core::model::state;
-use gamut_core::{images, Config, Game, Library, Paths, Source};
+use gamut_core::{Config, Game, Library, Paths, Source};
 use std::sync::atomic::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
@@ -863,7 +863,11 @@ impl GamutApp {
             }
             match ev {
                 Event::Shots(v) => self.shots.set_all(v),
-                Event::Dlc(m) => self.dlc = m,
+                Event::Dlc(m) => {
+                    self.dlc = m;
+                    // Also sent after a sign-out finishes: who's signed in is read again.
+                    self.sign_in.accounts.clear();
+                }
                 Event::ShotTaken => self.workers.index_shots(),
                 Event::SignedIn(store, name) => self.store_signed_in(store, name),
                 Event::GamesRead(store, n) => self.store_games_read(store, n),
@@ -1075,12 +1079,8 @@ impl GamutApp {
                     }
                     self.reload_one(id);
                 }
-                Action::Refresh(id) => {
-                    self.lib.requeue(id, true)?;
-                    self.hero = None;
-                    self.reload_one(id);
-                    self.workers.kick();
-                }
+                // It replaces edited details too, so it asks first, like the bulk one.
+                Action::Refresh(id) => self.confirm_refresh = Some(vec![id]),
                 Action::Remove(id) => self.confirm_remove = Some(id),
                 Action::Uninstall(id) => self.uninstall(id)?,
                 Action::RunAction(id, i) => {
@@ -1126,7 +1126,12 @@ impl GamutApp {
                     let ids: Vec<i64> = self.view.iter().map(|&i| self.games[i].id).filter(|id| self.multi.contains(id)).collect();
                     match op {
                         Bulk::Fav(on) => self.lib.atomic(|| ids.iter().try_for_each(|&id| self.lib.set_favorite(id, on)))?,
-                        Bulk::Hide(on) => self.lib.atomic(|| ids.iter().try_for_each(|&id| self.lib.set_hidden(id, on)))?,
+                        // A selected tile goes away whole: all the versions it shows are hidden.
+                        Bulk::Hide(on) => {
+                            let folds = &self.vers.folds;
+                            let all: Vec<i64> = ids.iter().flat_map(|&id| folds.get(id).map_or(vec![id], |f| f.games.clone())).collect();
+                            self.lib.atomic(|| all.iter().try_for_each(|&id| self.lib.set_hidden(id, on)))?
+                        }
                         Bulk::Refresh => {
                             self.confirm_refresh = Some(ids);
                             return Ok(());
@@ -2250,8 +2255,9 @@ impl GamutApp {
         let Some(mut g) = self.lib.get(id)? else { return Ok(()) };
         ed.apply_to(&mut g);
         self.lib.update_user_fields(&g)?;
-        if let Some((mins, count)) = ed.play_stats() {
-            self.lib.set_play_stats(id, mins, count)?;
+        // The untouched one stays as it is now (a running game or a sync may have raised it).
+        if let (mins, count) = ed.play_stats() && (mins.is_some() || count.is_some()) {
+            self.lib.set_play_stats(id, mins.unwrap_or(g.playtime_min), count.unwrap_or(g.play_count))?;
         }
         self.toasts.success(format!("Saved {}.", g.name));
         // New tags/platforms should show up in the filters right away.
@@ -2260,8 +2266,11 @@ impl GamutApp {
         self.stores = store_facets(&self.games);
         self.completions = completion_facets(&self.games);
         match &ed.icon_file {
+            // A failed icon doesn't stop the rest of Save.
             Some(Some(p)) => {
-                std::fs::copy(p, self.paths.icon(id))?;
+                if let Err(e) = std::fs::copy(p, self.paths.icon(id)) {
+                    self.toasts.error(format!("Couldn't copy the icon {}: {e}", p.display()));
+                }
             }
             Some(None) => {
                 let _ = std::fs::remove_file(self.paths.icon(id));
@@ -2269,9 +2278,7 @@ impl GamutApp {
             None => {}
         }
         if let Some(p) = ed.cover_file {
-            let bytes = std::fs::read(p)?;
-            images::store_cover(&bytes, &self.paths.cover(id), &self.paths.thumb(id))?;
-            self.lib.set_cover_state(id, true, None, state::DONE)?;
+            self.workers.store_cover_file(id, p.into());
         }
         // A hand-picked IGDB entry also supplies a missing cover (the cover worker fetches it).
         if let Some(ig) = ed.igdb_pick {
@@ -2309,7 +2316,10 @@ impl GamutApp {
         let Some(id) = self.confirm_remove else { return };
         let name = self.game(id).map(|g| g.name.clone()).unwrap_or_default();
         let text = format!("Remove \"{name}\" from the library?");
-        let saves = if gamut_core::saves::list(&self.paths, id).is_empty() { "" } else { " Its save folder backups in Gamut are deleted." };
+        // Read once per dialog, not every frame.
+        let key = egui::Id::unique(("remove_has_saves", id));
+        let has = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(key, || !gamut_core::saves::list(&self.paths, id).is_empty()));
+        let saves = if has { " Its save folder backups in Gamut are deleted." } else { "" };
         let note = format!("The game's files aren't touched.{saves}{}", self.version_note(id));
         // Health can be behind it.
         let a = dialog::ask(ctx, "Remove game", "Remove game", self.health.is_some(), &text, &note, |_| {}, &[("Remove", Look::Danger, ""), ("Cancel", Look::Plain, "")]);
@@ -2321,6 +2331,7 @@ impl GamutApp {
         }
         if a.clicked.is_some() || a.closed {
             self.confirm_remove = None;
+            ctx.data_mut(|d| d.remove::<bool>(key));
         }
     }
 
@@ -2328,7 +2339,17 @@ impl GamutApp {
     fn remove_games(&mut self, ids: &[i64]) -> anyhow::Result<()> {
         let r = ids.iter().try_for_each(|&id| {
             self.lib.delete(id)?;
-            self.dlc.remove(&id); // ids can be reused
+            // Ids can be reused: nothing cached for this one may show up on a new game.
+            self.dlc.remove(&id);
+            self.workers.dlss.lock().unwrap().games.remove(&id);
+            self.thumbs.invalidate(id);
+            self.small_thumbs.invalidate(id);
+            if self.hero.as_ref().is_some_and(|h| h.0 == id) {
+                self.hero = None;
+            }
+            if self.hltb.as_ref().is_some_and(|h| h.0 == id) {
+                self.hltb = None;
+            }
             gamut_core::saves::remove_all(&self.paths, id);
             let ico = self.paths.icons.join(format!("{id}.ico"));
             for p in [self.paths.cover(id), self.paths.thumb(id), self.paths.hero(id), self.paths.icon(id), ico] {
@@ -2346,12 +2367,16 @@ impl GamutApp {
     /// Confirms "Refresh metadata" for the selected games (it replaces their fetched fields).
     fn refresh_window(&mut self, ctx: &egui::Context) {
         let Some(ids) = self.confirm_refresh.clone() else { return };
-        let text = format!("Fetch covers and metadata again for {} games?", ids.len());
+        let text = match ids.len() {
+            1 => format!("Fetch the cover and metadata again for {}?", self.game(ids[0]).map_or("this game", |g| g.name.as_str())),
+            n => format!("Fetch covers and metadata again for {n} games?"),
+        };
         let note = "Their description, developer, publisher, release date and genres are replaced, including edits you made to those.";
         let a = dialog::ask(ctx, "Refresh metadata", "Refresh metadata", false, &text, note, |_| {}, &[("Refresh", Look::Main, ""), ("Cancel", Look::Plain, "")]);
         if a.clicked == Some(0) {
             let r = ids.iter().try_for_each(|&id| self.lib.requeue(id, true));
             match r {
+                Ok(()) if ids.len() == 1 => self.toasts.success("Refreshing it."),
                 Ok(()) => self.toasts.success(format!("Refreshing {} games.", ids.len())),
                 Err(e) => self.toasts.error(format!("{e:#}")),
             }
@@ -2378,7 +2403,8 @@ impl GamutApp {
                 // Steam adds removed games back on its next scan, so those are hidden.
                 let steam = |id: &i64| self.games.iter().any(|g| g.id == *id && g.source == Source::Steam);
                 let (hide, remove): (Vec<i64>, Vec<i64>) = remove.into_iter().partition(steam);
-                let r = (|| {
+                // The library changes all happen or none do; files are deleted only after.
+                let r = self.lib.atomic(|| {
                     for &id in &hide {
                         self.lib.move_version(keep, id)?;
                         self.lib.set_hidden(id, true)?;
@@ -2392,8 +2418,9 @@ impl GamutApp {
                         let count = all.iter().map(|g| g.play_count).sum();
                         self.lib.set_play_stats(keep, mins, count)?;
                     }
-                    self.remove_games(&remove)
-                })();
+                    Ok(())
+                })
+                .and_then(|()| self.remove_games(&remove));
                 match r {
                     Ok(()) if hide.is_empty() => self.toasts.success(format!("Removed {} duplicate copies.", remove.len())),
                     Ok(()) => self.toasts.success(format!("Removed {} duplicate copies, hid {} Steam ones.", remove.len(), hide.len())),
@@ -2618,7 +2645,15 @@ impl GamutApp {
         let buttons = [("Cancel", Look::Plain, ""), (start.as_str(), Look::Main, "")];
         let a = dialog::ask(ctx, "confirm_play", "Another game is running", self.selected.is_some(), &text, &note, |_| {}, &buttons);
         if a.clicked == Some(1) {
-            actions.push(Action::PlayAnyway(id));
+            // The Special K + ReShade question still comes first when it applies.
+            let clash = {
+                let c = self.cfg.read().unwrap();
+                gamut_core::reshade::vulkan_clash(&g, &c.reshade, &c.specialk)
+            };
+            match clash {
+                true => self.confirm_hooks = Some(id),
+                false => actions.push(Action::PlayAnyway(id)),
+            }
         }
         if a.clicked.is_some() || a.closed {
             self.confirm_play = None;

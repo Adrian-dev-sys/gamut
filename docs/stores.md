@@ -112,3 +112,4 @@ First import goes through the review dialog (Settings → Stores → Import game
 
 ## Achievements
 - GOG, Xbox, PlayStation and the EA App: see `docs/achievements.md`.
+- Sign out runs on a worker (it waits for a token refresh in progress). Epic: an expired sign-in still syncs installed games; signing in forgets the previous account's DLC. A review applied after a sync linked a game links it instead of importing it again. Battle.net's list is written via temp file + rename.

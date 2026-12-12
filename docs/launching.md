@@ -54,3 +54,5 @@
 - Exit in the tray menu, or closing the window with `quit_on_close`, asks first while Gamut is timing a game
   (`quit_window`); the time so far is kept either way (`docs/statistics.md`).
 - egui's `viewport().visible()` only tracks minimized/occluded, so `GamutApp::hidden` tracks the tray state.
+- Display mode: a saved screen that's off or renumbered is an error, never swapped for the main screen.
+- Store-link/URL custom games are marked running again once their processes are seen (`wait_exit`'s `started`), so a second Play can't time the session twice. The launcher check (`procs::all`) runs on the launch thread.

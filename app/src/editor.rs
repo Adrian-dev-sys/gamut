@@ -372,9 +372,9 @@ impl Editor {
         g.features = opt(&self.features);
     }
 
-    /// Edited (playtime minutes, play count), when they differ from the game as opened.
+    /// Edited (playtime minutes, play count), each only when it differs from the game as opened.
     /// Steam reports its own playtime, so only the count is kept for Steam games.
-    pub fn play_stats(&self) -> Option<(i64, i64)> {
+    pub fn play_stats(&self) -> (Option<i64>, Option<i64>) {
         let n = |s: &str| s.trim().parse::<i64>().ok().filter(|v| *v >= 0);
         let mins = match self.source {
             Source::Steam => self.orig.playtime_min,
@@ -384,7 +384,7 @@ impl Editor {
             },
         };
         let count = n(&self.play_count).unwrap_or(self.orig.play_count);
-        (mins != self.orig.playtime_min || count != self.orig.play_count).then_some((mins, count))
+        ((mins != self.orig.playtime_min).then_some(mins), (count != self.orig.play_count).then_some(count))
     }
 
     pub fn reload_art(&mut self) {
@@ -787,9 +787,8 @@ impl Editor {
         }
         if let Some((d, igdb_id, src, jast)) = fill {
             self.fill_details(&d, src);
-            if igdb_id.is_some() {
-                self.igdb_pick = igdb_id;
-            }
+            // A later fill from elsewhere drops an earlier IGDB pick, like JAST's.
+            self.igdb_pick = igdb_id;
             self.set_jast(jast);
             self.lookup = None;
         }
@@ -823,9 +822,7 @@ impl Editor {
     fn apply_picked(&mut self, p: lookup::Picked) {
         self.fill_meta(&p.meta);
         self.add_tags(&p.tags);
-        if p.igdb_id.is_some() {
-            self.igdb_pick = p.igdb_id;
-        }
+        self.igdb_pick = p.igdb_id;
         self.filled = Some(format!("Filled from {}. Review and Save.", p.label));
         self.set_jast(p.jast);
     }

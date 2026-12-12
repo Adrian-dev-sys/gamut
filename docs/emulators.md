@@ -54,3 +54,4 @@ top bar → Scan folders → Emulator games). Settings are `roms` in config.toml
 `GAMUT_TEST_DB=<copy of library.db> GAMUT_TEST_DIR=<emulators> cargo test -p gamut-core -- --ignored rom_scan_dry_run --nocapture`
 prints what a review would show. With `GAMUT_TEST_APPLY=1` it also applies it all **to that copy** and checks that a second scan
 finds nothing left.
+- Fixes that remove an entry are never pre-ticked; `roms::removable` also refuses entries with links, a manual, a sorting name, a DLSS choice or hidden.

@@ -37,7 +37,10 @@ struct Row {
 impl Row {
     fn new(f: Found) -> Row {
         let on = f.state != State::New || !f.ignored && !f.twin;
-        Row { f, on }
+        let mut r = Row { f, on };
+        // Removing a library entry is never pre-ticked.
+        r.on &= !r.removes();
+        r
     }
 
     fn picked(&self) -> bool {

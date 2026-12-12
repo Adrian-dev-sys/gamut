@@ -24,3 +24,4 @@
 - Use `tint::hsv` for hues: egui's `Hsva` is linear, which crowds the warm hues together.
 - On tinted boxes, use `tint::ink` (text) and `tint::legible` (marks); the tests check the contrast for all kinds of colors with the built-in theme.
 - `tint::fade` paints gradients that can have round corners (a fading texture on a normal rectangle).
+- A font file egui can't parse (checked with `skrifa`, as egui does) is refused: egui panics on a bad font.

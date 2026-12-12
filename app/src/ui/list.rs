@@ -61,8 +61,8 @@ impl Col {
             },
             Col::Completion => g.status().unwrap_or_default().to_string(),
             Col::Playtime => if t.playtime_min > 0 { util::playtime(t.playtime_min) } else { String::new() },
-            Col::LastPlayed => if t.last_played > 0 { util::date(t.last_played) } else { String::new() },
-            Col::Added => if t.added > 0 { util::date(t.added) } else { String::new() },
+            Col::LastPlayed => if t.last_played > 0 { util::date(gamut_core::local(t.last_played)) } else { String::new() },
+            Col::Added => if t.added > 0 { util::date(gamut_core::local(t.added)) } else { String::new() },
             Col::Score => g.critic_score.map(|s| s.to_string()).unwrap_or_default(),
         }
     }

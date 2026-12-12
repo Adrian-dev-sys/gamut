@@ -154,13 +154,13 @@ impl HealthDialog {
                                     ui.separator();
                                     copy_row(ui, g, best == Some(g.id), &mut out, &issue.key, &mut self.keep);
                                 }
-                                if let Some((_, keep, mv)) = self.keep.as_mut().filter(|(k, ..)| *k == issue.key) {
+                                if let Some((_, keep, mv)) = self.keep.as_mut().filter(|(k, id, _)| *k == issue.key && gs.iter().any(|g| g.id == *id)) {
                                     let others: Vec<&Game> = gs.iter().copied().filter(|g| g.id != *keep).collect();
                                     let gone = |g: &&&Game| g.source != Source::Steam;
                                     let mins: i64 = others.iter().filter(gone).map(|g| g.playtime_min).sum();
                                     ui.separator();
                                     ui.label(format!(
-                                        "Remove the other {} cop{} from the library? Their files aren't touched.",
+                                        "Remove the other {} cop{} from the library? Their game files aren't touched; save backups Gamut made of them are deleted.",
                                         others.len(),
                                         if others.len() == 1 { "y" } else { "ies" }
                                     ));
@@ -257,7 +257,7 @@ fn details(g: &Game) -> String {
         m => format!("{} played", util::playtime(m)),
     };
     let cover = if g.has_cover { "has cover" } else { "no cover" };
-    format!("{from} · added {} · {played} · {cover}", util::date(g.added))
+    format!("{from} · added {} · {played} · {cover}", util::date(gamut_core::local(g.added)))
 }
 
 /// Higher = better copy to keep: can start, played, has art and details, added earlier.

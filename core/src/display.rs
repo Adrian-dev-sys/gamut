@@ -93,9 +93,12 @@ impl Guard {
             return Ok(None);
         }
         let mons = monitors();
-        let Some(mon) = mons.iter().find(|x| x.device == m.device).or_else(|| mons.iter().find(|x| x.primary)) else {
-            bail!("no display found")
+        // A chosen screen that's off or renumbered isn't swapped for the main one.
+        let mon = match m.device.is_empty() {
+            true => mons.iter().find(|x| x.primary),
+            false => mons.iter().find(|x| x.device == m.device),
         };
+        let Some(mon) = mon else { bail!("display {} not found (off or disconnected?)", if m.device.is_empty() { "primary" } else { &m.device }) };
         let (w, h) = if m.width > 0 { (m.width, m.height) } else { (mon.current.width, mon.current.height) };
         // A resolution without a rate keeps the current rate when it's offered, else Windows picks.
         let modes = modes(&mon.device);

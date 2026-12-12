@@ -96,6 +96,9 @@ pub fn load(path: &std::path::Path) -> Result<(), String> {
         if !std::path::Path::new(f).is_file() {
             return Err(format!("theme.toml: font file not found: {f}"));
         }
+        if read_font(Some(f), None).is_none() {
+            return Err(format!("theme.toml: not a TTF/OTF font: {f}"));
+        }
     }
     for (i, c) in pal.iter().enumerate() {
         PALETTE[i].store(u32::from_be_bytes(c.to_array()), Ordering::Relaxed);
@@ -132,8 +135,10 @@ pub fn bold(size: f32) -> FontId {
     }
 }
 
+/// The font's bytes, if egui can parse them (it panics on a bad font).
 fn read_font(path: Option<&str>, fallback: Option<&str>) -> Option<Vec<u8>> {
-    path.filter(|p| !p.is_empty()).or(fallback).and_then(|p| std::fs::read(p).ok())
+    let data = path.filter(|p| !p.is_empty()).or(fallback).and_then(|p| std::fs::read(p).ok())?;
+    skrifa::FontRef::from_index(&data, 0).is_ok().then_some(data)
 }
 
 /// egui's fonts plus the theme's (first in line) and a bold family (Segoe UI Bold by default).

@@ -11,7 +11,7 @@ pub fn game_time(min: i64, last_played: i64) -> String {
     if min == 0 && last_played > 0 { "None recorded".into() } else { playtime(min) }
 }
 
-/// Unix seconds → "DD/MM/YYYY" (UTC).
+/// Unix seconds → "DD/MM/YYYY" (UTC; pass `gamut_core::local(t)` for the local date).
 pub fn date(unix: i64) -> String {
     if unix <= 0 {
         return "Never".into();

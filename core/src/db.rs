@@ -1147,10 +1147,14 @@ impl Library {
                 now
             }
             Fetched::List { items, full: true } => {
-                // A description that's missing this time (its request can fail) stays.
+                // A description or rarity that's missing this time (its request can fail) stays.
                 let old: std::collections::HashMap<(String, String), String> = tx
                     .prepare("SELECT key, name, description FROM achievements WHERE game_id = ?1 AND description != ''")?
                     .query_map([id], |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)))?
+                    .collect::<rusqlite::Result<_>>()?;
+                let old_pct: std::collections::HashMap<String, f32> = tx
+                    .prepare("SELECT key, percent FROM achievements WHERE game_id = ?1 AND percent IS NOT NULL")?
+                    .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
                     .collect::<rusqlite::Result<_>>()?;
                 tx.execute("DELETE FROM achievements WHERE game_id = ?1", [id])?;
                 for (i, a) in items.iter().enumerate() {
@@ -1158,7 +1162,7 @@ impl Library {
                     tx.execute(
                         "INSERT OR REPLACE INTO achievements (game_id, key, ord, name, description, icon, icon_locked, hidden, unlocked, percent, points, trophy)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-                        params![id, a.key, i as i64, a.name, kept.unwrap_or(&a.description), a.icon, a.icon_locked, a.hidden, a.unlocked, a.percent, a.points, a.trophy],
+                        params![id, a.key, i as i64, a.name, kept.unwrap_or(&a.description), a.icon, a.icon_locked, a.hidden, a.unlocked, a.percent.or(old_pct.get(&a.key).copied()), a.points, a.trophy],
                     )?;
                 }
                 now
@@ -2161,6 +2165,10 @@ world"));
         assert_eq!(lib.achievement_state(id).unwrap().unwrap().unlocked, 2);
         assert!(!lib.save_achievements(id, &Fetched::List { items: vec![a("z", 1)], full: false }).unwrap());
         assert_eq!(lib.achievements(id).unwrap()[0].unlocked, 70, "rejected refresh rolled back");
+        // A full fetch whose rarity request failed keeps the old rarity.
+        let no_pct = |k: &str, u| Achievement { percent: None, ..a(k, u) };
+        assert!(lib.save_achievements(id, &Fetched::List { items: vec![no_pct("x", 70), no_pct("y", 50)], full: true }).unwrap());
+        assert_eq!(lib.achievements(id).unwrap()[0].percent, Some(1.5));
         let p = lib.achievement_progress(100).unwrap().pop().unwrap();
         assert_eq!((p.game, p.total, p.unlocked, p.last, p.points, p.has_points), (id, 2, 2, 70, 0, false));
         let recent = lib.unlocked_achievements(false, 5).unwrap();

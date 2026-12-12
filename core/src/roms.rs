@@ -355,9 +355,9 @@ fn unlaunchable(g: &Game) -> bool {
 
 /// Has nothing of the user's that removing it would lose (`Library::move_launch` moves the rest).
 fn removable(g: &Game) -> bool {
-    let own = [&g.notes, &g.tags, &g.actions, &g.script_before, &g.script_after, &g.save_dir, &g.display];
+    let own = [&g.notes, &g.tags, &g.actions, &g.script_before, &g.script_after, &g.save_dir, &g.display, &g.links, &g.manual, &g.sort_name];
     let status = g.completion.as_deref().is_none_or(|c| c.trim().is_empty() || c == "Not Played");
-    let set = !status || g.user_score.is_some() || g.specialk.is_some() || g.reshade.is_some() || g.auto_hdr;
+    let set = !status || g.user_score.is_some() || g.specialk.is_some() || g.reshade.is_some() || g.dlss.is_some() || g.auto_hdr || g.hidden;
     g.source == Source::Custom && !set && health::store(g).is_empty() && own.iter().all(|v| v.as_deref().is_none_or(|s| s.trim().is_empty()))
 }
 

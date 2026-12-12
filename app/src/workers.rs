@@ -253,6 +253,23 @@ impl Workers {
 
     /// Downloads and stores a game's cover and banner from these addresses. `before` is the cover state
     /// to restore when the cover fails (the caller marked it done so the cover worker stays away).
+    /// Stores a cover file picked in Edit (decoding and resizing it can take a moment).
+    pub fn store_cover_file(&self, id: i64, file: std::path::PathBuf) {
+        use gamut_core::{images, model::state};
+        let (paths, tx, ctx) = (self.paths.clone(), self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let r = (|| {
+                images::store_cover(&std::fs::read(&file)?, &paths.cover(id), &paths.thumb(id))?;
+                Library::open(&paths.db)?.set_cover_state(id, true, None, state::DONE)
+            })();
+            let _ = tx.send(match r {
+                Ok(()) => Event::GameUpdated(id),
+                Err(e) => Event::Error(format!("Couldn't store the cover {}: {e:#}", file.display())),
+            });
+            ctx.request_repaint();
+        });
+    }
+
     pub fn store_art(&self, id: i64, cover: Option<String>, banner: Option<String>, before: i32) {
         use gamut_core::{http, images, model::state};
         let (paths, tx, ctx) = (self.paths.clone(), self.tx.clone(), self.ctx.clone());
@@ -589,6 +606,21 @@ impl Workers {
     }
 
     /// Reads which DLC is owned, from Steam's, GOG Galaxy's and Gamut's own files.
+    /// Signs out of a store on a worker: it waits for a token refresh in progress, which can take a while.
+    pub fn sign_out(&self, store: Store) {
+        use gamut_core::stores::{ea, epic, playstation, xbox_account};
+        let (paths, tx, ctx) = (self.paths.clone(), self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            match store {
+                Store::Epic => epic::logout(&paths.root),
+                Store::Ea => ea::logout(&paths.root),
+                Store::PlayStation => playstation::logout(&paths.root),
+                _ => xbox_account::logout(&paths.root),
+            }
+            send_dlc(&paths, &tx, &ctx);
+        });
+    }
+
     pub fn read_dlc(&self) {
         let (paths, tx, ctx) = (self.paths.clone(), self.tx.clone(), self.ctx.clone());
         std::thread::spawn(move || send_dlc(&paths, &tx, &ctx));
@@ -1005,10 +1037,7 @@ impl Workers {
         let (before_all, after_all) = if g.installed { (before_all, after_all) } else { Default::default() };
         // Its store's launcher, when starting the game may open it and it isn't open yet.
         let store = gamut_core::health::store(&g).to_string();
-        let close = self.cfg.read().unwrap().close_launchers
-            && gamut_core::launchers::has_launcher(&store)
-            && gamut_core::launchers::pids(&store, &gamut_core::procs::all()).is_empty();
-        let launcher = close.then_some(store);
+        let close = self.cfg.read().unwrap().close_launchers && gamut_core::launchers::has_launcher(&store);
         if g.installed {
             if let (gamut_core::Source::Steam, Some(app)) = (g.source, g.steam_appid()) {
                 self.steam_starting.lock().unwrap().insert(app, Instant::now());
@@ -1027,6 +1056,8 @@ impl Workers {
         // Counts as running while it starts, so a second click doesn't launch twice.
         t.running.lock().unwrap().insert(g.id);
         std::thread::spawn(move || {
+            // Whether its launcher is open already: reading every process is too slow for the UI thread.
+            let launcher = (close && gamut_core::launchers::pids(&store, &gamut_core::procs::all()).is_empty()).then_some(store);
             let hdr = if g.auto_hdr && g.installed {
                 gamut_core::hdr::Guard::acquire()
                     .map_err(|e| {
@@ -1709,10 +1740,16 @@ impl Tracker {
                     (g.clone(), self.ach.clone(), self.paths.clone(), self.tx.clone(), self.ctx.clone(), self.running.clone());
                 std::thread::spawn(move || {
                     let dir = custom.then(|| paths.root.join("playing"));
-                    let played = wait_exit(&g, dir);
+                    // Running again once it's seen, so a second Play can't time the same session twice.
+                    let mut mine = false;
+                    let played = wait_exit(&g, dir, &mut || mine = running.lock().unwrap().insert(g.id));
+                    if mine {
+                        running.lock().unwrap().remove(&g.id);
+                        ctx.request_repaint();
+                    }
                     drop(hdr);
                     close_launcher_later(launcher, running);
-                    if let (true, Some((start, mins, cp))) = (custom, played) {
+                    if let (true, true, Some((start, mins, cp))) = (custom, mine, played) {
                         if record_playtime(&paths, &tx, &ctx, g.id, mins, start) {
                             cp.into_iter().for_each(|c| c.done());
                         }
@@ -1866,7 +1903,8 @@ pub fn recover_playtime(paths: &Paths, lib: &Library) {
 
 /// Waits until a game Gamut can't track directly (Steam, shortcuts) has started and exited again.
 /// Returns (start unix, minutes played, checkpoint to clear), or None if it never seemed to start.
-fn wait_exit(g: &Game, dir: Option<std::path::PathBuf>) -> Option<(i64, i64, Option<gamut_core::playing::Checkpoint>)> {
+/// `started` runs once the game is seen running.
+fn wait_exit(g: &Game, dir: Option<std::path::PathBuf>, started: &mut dyn FnMut()) -> Option<(i64, i64, Option<gamut_core::playing::Checkpoint>)> {
     let running: Box<dyn Fn() -> bool> = match (g.source, g.steam_appid()) {
         (gamut_core::Source::Steam, Some(app)) => Box::new(move || steam::running_appid() == Some(app)),
         _ => {
@@ -1882,6 +1920,7 @@ fn wait_exit(g: &Game, dir: Option<std::path::PathBuf>) -> Option<(i64, i64, Opt
         }
         std::thread::sleep(Duration::from_secs(2));
     }
+    started();
     let (t0, start_unix) = (gamut_core::playing::Awake::now(), gamut_core::now());
     let ticker = dir.map(|d| Ticker::start(&d, g.id, TICK));
     while running() {

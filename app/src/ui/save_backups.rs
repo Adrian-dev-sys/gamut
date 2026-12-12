@@ -15,7 +15,7 @@ pub struct SaveBackups {
 
 /// Local date and time.
 fn when(at: u64) -> String {
-    let t = (at / 1000) as i64 + gamut_core::utc_offset();
+    let t = gamut_core::local((at / 1000) as i64);
     let s = t.rem_euclid(86_400);
     format!("{} {:02}:{:02}", util::date(t), s / 3600, s / 60 % 60)
 }

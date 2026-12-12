@@ -2,7 +2,7 @@
 use super::*;
 use crate::editor::{self, gap};
 use gamut_core::stores::sync::{self, Decision, Match, Planned};
-use gamut_core::stores::{battlenet, ea, epic, playstation, xbox_account, Account, Store};
+use gamut_core::stores::{battlenet, epic, playstation, Account, Store};
 use gamut_core::health;
 use std::collections::HashMap;
 
@@ -151,13 +151,7 @@ pub(super) fn tab(ui: &mut Ui, s: &mut gamut_core::Config, lib: &gamut_core::Lib
                     st.waiting.push(store);
                 }
                 Do::SignOut => {
-                    match store {
-                        Store::Epic => epic::logout(root),
-                        Store::Ea => ea::logout(root),
-                        Store::PlayStation => playstation::logout(root),
-                        _ => xbox_account::logout(root),
-                    }
-                    workers.read_dlc();
+                    workers.sign_out(store);
                     st.accounts.clear();
                 }
                 Do::Paste => workers.paste_login(store, std::mem::take(if store == Store::Epic { &mut st.code } else { &mut st.npsso })),
@@ -245,7 +239,7 @@ pub(super) struct SignInUi {
     /// PlayStation's token being pasted.
     npsso: String,
     /// Each store's account and when it was read (a sync can find it expired).
-    accounts: HashMap<&'static str, (std::time::Instant, Option<Account>)>,
+    pub(super) accounts: HashMap<&'static str, (std::time::Instant, Option<Account>)>,
     /// Stores whose sign-in window is open.
     waiting: Vec<Store>,
     /// When Battle.net's games were last read, once looked up.
@@ -308,7 +302,7 @@ fn window_sign_in(ui: &mut Ui, store: Store, i: &Info, out: &mut Vec<Do>) {
 fn battlenet_games(ui: &mut Ui, i: &Info, out: &mut Vec<Do>) {
     ui.horizontal_wrapped(|ui| {
         if let Some(t) = i.read {
-            ui.label(format!("Games read on {}", crate::util::date(t)));
+            ui.label(format!("Games read on {}", crate::util::date(gamut_core::local(t))));
         }
         let label = if i.read.is_some() { "Read again…" } else { "Sign in and read my games…" };
         let button = ui.add_enabled(!i.busy, egui::Button::new(label));
@@ -451,8 +445,12 @@ impl GamutApp {
                         cfg.stores.push(r.store.key().into());
                     }
                     if cfg.set_subscription_games(r.store, r.plus) | added {
+                        // Only this store's entries: other unsaved changes in an open Settings stay.
                         if let Some(s) = self.settings.as_mut() {
-                            (s.stores, s.psn_plus, s.ea_play) = (cfg.stores.clone(), cfg.psn_plus, cfg.ea_play);
+                            if !s.stores.iter().any(|k| k == r.store.key()) {
+                                s.stores.push(r.store.key().into());
+                            }
+                            s.set_subscription_games(r.store, r.plus);
                         }
                         if let Err(e) = cfg.save(&self.paths.config) {
                             self.toasts.error(format!("Saving settings failed: {e:#}"));

@@ -22,6 +22,8 @@ const N: usize = 4;
 #[derive(Default)]
 pub struct KeyChecks {
     state: Arc<Mutex<[Check; N]>>,
+    /// Bumped per check; a thread writes its result only while its round is still the latest.
+    round: Arc<Mutex<[u64; N]>>,
     /// Values last checked, and the values seen last frame with when they changed.
     checked: [String; N],
     seen: [(String, f64); N],
@@ -66,10 +68,16 @@ impl KeyChecks {
             };
             if empty {
                 self.state.lock().unwrap()[i] = Check::NotSet;
+                self.round.lock().unwrap()[i] += 1;
                 continue;
             }
             self.state.lock().unwrap()[i] = Check::Checking;
-            let (state, c, ctx) = (self.state.clone(), c.clone(), ctx.clone());
+            let mine = {
+                let mut r = self.round.lock().unwrap();
+                r[i] += 1;
+                r[i]
+            };
+            let (state, round, c, ctx) = (self.state.clone(), self.round.clone(), c.clone(), ctx.clone());
             std::thread::spawn(move || {
                 let r = match i {
                     STEAM => gamut_core::status::steam(&c),
@@ -79,7 +87,7 @@ impl KeyChecks {
                 };
                 // A newer check may have started meanwhile; only the latest values' result counts.
                 let mut s = state.lock().unwrap();
-                if matches!(s[i], Check::Checking) {
+                if round.lock().unwrap()[i] == mine {
                     s[i] = match r {
                         Ok(m) => Check::Ok(m),
                         Err(e) => Check::Err(format!("{e:#}")),

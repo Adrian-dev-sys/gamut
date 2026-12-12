@@ -3,7 +3,7 @@ use crossbeam_channel::{unbounded, Receiver};
 use egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};
 use gamut_core::{images, Paths};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 /// Max textures kept on the GPU (~540 KB each).
@@ -17,7 +17,11 @@ struct Queue {
 
 pub struct ThumbCache {
     queue: Arc<(Mutex<Queue>, Condvar)>,
-    rx: Receiver<(i64, Option<([Color32; 2], ColorImage, u32)>)>,
+    rx: Receiver<(i64, Option<([Color32; 2], ColorImage, u32)>, u64)>,
+    /// Bumped when covers change: decodes started before that (for that game, or all after `clear`) are dropped.
+    epoch: Arc<AtomicU64>,
+    changed: HashMap<i64, u64>,
+    floor: u64,
     tex: HashMap<i64, (TextureHandle, u64)>,
     /// Each cover's glow and page colors; kept after the texture is evicted.
     colors: HashMap<i64, [Color32; 2]>,
@@ -33,8 +37,9 @@ impl ThumbCache {
         let width = Arc::new(AtomicU32::new(images::THUMB_W));
         let queue: Arc<(Mutex<Queue>, Condvar)> = Default::default();
         let (tx, rx) = unbounded();
+        let epoch = Arc::new(AtomicU64::new(0));
         for _ in 0..threads {
-            let (queue, tx, ctx, paths, width) = (queue.clone(), tx.clone(), ctx.clone(), paths.clone(), width.clone());
+            let (queue, tx, ctx, paths, width, epoch) = (queue.clone(), tx.clone(), ctx.clone(), paths.clone(), width.clone(), epoch.clone());
             std::thread::spawn(move || loop {
                 let id = {
                     let (m, cv) = &*queue;
@@ -46,22 +51,25 @@ impl ThumbCache {
                     q.in_flight.insert(id);
                     id
                 };
-                let w = width.load(Ordering::Relaxed);
+                let (w, e) = (width.load(Ordering::Relaxed), epoch.load(Ordering::SeqCst));
                 let img = load(&paths, id, w).map(|(colors, i)| (colors, i, w));
                 queue.0.lock().unwrap().in_flight.remove(&id);
-                if tx.send((id, img)).is_err() {
+                if tx.send((id, img, e)).is_err() {
                     break;
                 }
                 ctx.request_repaint();
             });
         }
-        ThumbCache { queue, rx, colors: HashMap::new(), tex: HashMap::new(), missing: HashSet::new(), wanted: Vec::new(), frame: 0, width }
+        ThumbCache { queue, rx, colors: HashMap::new(), tex: HashMap::new(), missing: HashSet::new(), wanted: Vec::new(), frame: 0, width, epoch, changed: HashMap::new(), floor: 0 }
     }
 
     pub fn begin_frame(&mut self, ctx: &Context) {
         self.frame += 1;
         self.wanted.clear();
-        for (id, img) in self.rx.try_iter() {
+        for (id, img, e) in self.rx.try_iter() {
+            if e < self.floor || self.changed.get(&id).is_some_and(|&c| e < c) {
+                continue; // started before a cover change; asked for again if still on screen
+            }
             match img {
                 Some((.., w)) if w != self.width.load(Ordering::Relaxed) => {} // decoded before a size change
                 Some((color, img, _)) => {
@@ -118,6 +126,8 @@ impl ThumbCache {
 
     /// Drops every cached texture (after bulk cover changes).
     pub fn clear(&mut self) {
+        self.floor = self.epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        self.changed.clear();
         self.tex.clear();
         self.missing.clear();
     }
@@ -145,6 +155,7 @@ impl ThumbCache {
     }
 
     pub fn invalidate(&mut self, id: i64) {
+        self.changed.insert(id, self.epoch.fetch_add(1, Ordering::SeqCst) + 1);
         self.colors.remove(&id);
         self.tex.remove(&id);
         self.missing.remove(&id);
@@ -199,7 +210,7 @@ fn load(paths: &Paths, id: i64, w: u32) -> Option<([Color32; 2], ColorImage)> {
     if !thumb.exists() {
         // Rebuild a deleted thumbnail from the stored cover.
         let bytes = std::fs::read(paths.cover(id)).ok()?;
-        images::store_cover(&bytes, &paths.cover(id), &thumb).ok()?;
+        images::store_thumb(&bytes, &thumb).ok()?;
     }
     let img = images::decode(&thumb, images::THUMB_W).ok()?;
     let size = [img.width as usize, img.height as usize];

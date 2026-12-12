@@ -128,7 +128,31 @@ impl Paths {
 /// Released when dropped (or when the process exits).
 pub struct InstanceLock(#[allow(dead_code)] std::fs::File);
 
-/// Seconds to add to UTC for local time right now (DST included; past dates use today's offset).
+/// Unix seconds as local wall-clock seconds, with the offset in force at that moment (summer dates keep summer time).
+pub fn local(unix: i64) -> i64 {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+        use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime};
+        const EPOCH: i64 = 116_444_736_000_000_000;
+        let ticks = unix.saturating_mul(10_000_000).saturating_add(EPOCH);
+        if ticks > 0 {
+            let ft = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+            let (mut utc, mut loc): (SYSTEMTIME, SYSTEMTIME) = (std::mem::zeroed(), std::mem::zeroed());
+            let mut out: FILETIME = std::mem::zeroed();
+            if FileTimeToSystemTime(&ft, &mut utc) != 0
+                && SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut loc) != 0
+                && SystemTimeToFileTime(&loc, &mut out) != 0
+            {
+                let t = ((out.dwHighDateTime as i64) << 32 | out.dwLowDateTime as i64) - EPOCH;
+                return t.div_euclid(10_000_000);
+            }
+        }
+    }
+    unix + utc_offset()
+}
+
+/// Seconds to add to UTC for local time right now (DST included; for past dates use [`local`]).
 pub fn utc_offset() -> i64 {
     #[cfg(windows)]
     unsafe {

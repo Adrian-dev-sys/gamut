@@ -22,3 +22,4 @@
 - `ignored`: dismissed issue keys, `file:<game id>` or `dup:<platform>|<name>`. "Show N ignored again" clears them.
 
 `gamut-cli health` prints the same report.
+- "Keep only this": the confirmation shows only while the kept copy is still in that group; the library changes run in one transaction, then files are deleted. It says save backups of the removed copies are deleted.

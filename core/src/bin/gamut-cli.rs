@@ -5,6 +5,7 @@ fn main() -> anyhow::Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let paths = match args.iter().position(|a| a == "--data") {
         Some(i) => {
+            anyhow::ensure!(i + 1 < args.len(), "--data needs a folder");
             let dir = args.remove(i + 1);
             args.remove(i);
             Paths::at(dir.into())?

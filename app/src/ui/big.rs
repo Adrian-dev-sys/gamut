@@ -456,7 +456,8 @@ impl GamutApp {
             collection: self.collection.and_then(|id| self.collections.iter().find(|c| c.id == id)).map(|c| c.name.clone()),
             library,
             search: self.search.clone(),
-            active: picked.iter().filter(|(_, v)| !v.is_empty()).map(|(l, v)| format!("{l}: {v}")).collect(),
+            // Genre, year etc. set on the desktop count too, so the ✕ shows.
+            active: picked.iter().filter(|(_, v)| !v.is_empty()).map(|(l, v)| format!("{l}: {v}")).chain(self.extra.more.active()).collect(),
             sort: SORT_LABELS.iter().find(|(s, _)| *s == self.sort).map_or("", |(_, l)| *l),
             count: self.shown_count(),
             any_shown: !self.view.is_empty(),

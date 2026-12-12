@@ -230,7 +230,8 @@ impl ScanDialog {
                 self.scanners.push(Scanner { name: format!("Scanner {}", self.scanners.len() + 1), ..Default::default() });
                 (self.sel, self.on_roms) = (self.scanners.len() - 1, false);
             }
-            if !self.on_roms && self.scanners.len() > 1 && ui.button("Delete").clicked() {
+            // Not while a scan runs: its results are saved to the scanner by position.
+            if !self.on_roms && self.scanners.len() > 1 && self.busy.is_none() && ui.button("Delete").clicked() {
                 self.scanners.remove(self.sel);
                 self.sel = self.sel.min(self.scanners.len() - 1);
             }
@@ -497,8 +498,9 @@ mod tests {
     fn emulator_review_returns_only_what_was_ticked() {
         use gamut_core::roms::State;
         let review = || sample_roms(crate::rom_ui::sample(true));
-        // 3 fixes, 1 link, 20 new games less one skipped before and one with a namesake.
-        let (out, d) = after(review(), Some("Apply 22 changes"));
+        // 3 fixes less the one that removes an entry (never pre-ticked), 1 link, 20 new games less one skipped
+        // before and one with a namesake.
+        let (out, d) = after(review(), Some("Apply 21 changes"));
         let [ScanOut::Roms(picked)] = &out[..] else { panic!() };
         assert_eq!(picked.iter().filter(|f| f.state == State::New).count(), 18);
         assert!(d.roms.settings.reviewed && !d.roms.reviewing());

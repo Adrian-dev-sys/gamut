@@ -281,7 +281,7 @@ fn tile_size(width: f32) -> (usize, egui::Vec2) {
 }
 
 fn day(taken: i64) -> i64 {
-    (taken + gamut_core::utc_offset()).div_euclid(86_400)
+    gamut_core::local(taken).div_euclid(86_400)
 }
 
 /// The About tab's row of the newest screenshots (the viewer browses all of them).
@@ -524,7 +524,7 @@ pub fn overview(ui: &mut Ui, v: &mut ShotsView, games: &[Game], thumbs: &mut Thu
             }
             let rect = Rect::from_min_size(origin + vec2(0.0, y), vec2(width, h));
             let list = &by_game[&id];
-            let latest = crate::util::date(v.all[list[0]].taken + gamut_core::utc_offset());
+            let latest = crate::util::date(gamut_core::local(v.all[list[0]].taken));
             if card(ui, rect, head_h, lines, shown[&id], &format!("{} · latest {latest}", many(list.len(), "screenshot")), thumbs) {
                 ask = Some(Ask::OpenGame(id));
             }
@@ -678,8 +678,8 @@ pub fn viewer(ctx: &egui::Context, v: &mut ShotsView, games: &[Game]) {
         }
         if let Some(shot) = &shot {
             let name = games.iter().find(|g| g.id == shot.game_id).map_or("", |g| g.name.as_str());
-            let when = crate::util::date(shot.taken + gamut_core::utc_offset());
-            let secs = (shot.taken + gamut_core::utc_offset()).rem_euclid(86_400);
+            let when = crate::util::date(gamut_core::local(shot.taken));
+            let secs = gamut_core::local(shot.taken).rem_euclid(86_400);
             text = format!("{name}  ·  {when} {:02}:{:02}  ·  {} / {n}{}", secs / 3600, secs / 60 % 60, pos + 1, if shot.steam { "  ·  Steam" } else { "" });
         }
         over.painter().text(rect.min + vec2(24.0, 30.0), Align2::LEFT_CENTER, text, FontId::proportional(15.0), TEXT());

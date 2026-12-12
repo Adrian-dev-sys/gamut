@@ -49,7 +49,14 @@ pub fn folder_name(g: &Game, games: &[Game]) -> String {
         let s: String = s.chars().map(|c| if "<>:\"/\\|?*".contains(c) || c.is_control() { ' ' } else { c }).collect();
         s.split_whitespace().collect::<Vec<_>>().join(" ").trim_end_matches('.').to_string()
     };
-    let name = clean(&g.name);
+    let mut name = clean(&g.name);
+    // Nothing left ("???") or a device name Windows reserves ("Con", "Nul", "COM1").
+    let stem = name.split('.').next().unwrap_or("").trim().to_ascii_uppercase();
+    let reserved = ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
+        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit());
+    if name.is_empty() || reserved {
+        name = format!("{name} (game {})", g.id).trim().to_string();
+    }
     let twin = games.iter().any(|o| o.id != g.id && o.name.eq_ignore_ascii_case(&g.name));
     match (twin, g.platform.as_deref()) {
         (true, Some(p)) => format!("{name} ({})", clean(p)),
@@ -252,6 +259,11 @@ mod tests {
         assert_eq!(folder_name(&a, &all), "Slay the Spire (Sony PlayStation 4)");
         assert_eq!(folder_name(&b, &all), "Slay the Spire (Steam)");
         assert_eq!(folder_name(&c, &all), "Re Zero Test");
+        let mut d = Game::new_custom("???".into(), None);
+        d.id = 4;
+        assert_eq!(folder_name(&d, &all), "(game 4)");
+        d.name = "Con".into();
+        assert_eq!(folder_name(&d, &all), "Con (game 4)");
         assert_eq!(civil(20_419), (2025, 11, 27));
     }
 }

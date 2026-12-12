@@ -14,6 +14,17 @@ fn good_copy(path: &Path) -> PathBuf {
     path.with_extension("toml.good")
 }
 
+/// A key another Windows user or PC encrypted loads empty here; saving keeps it as it was instead of erasing it.
+fn keep_sealed_keys(t: &mut toml::Table, path: &Path) {
+    let Some(old) = std::fs::read_to_string(path).ok().and_then(|s| s.parse::<toml::Table>().ok()) else { return };
+    for k in ["steam_api_key", "steamgriddb_key", "ra_api_key", "igdb_client_secret"] {
+        let empty = t.get(k).and_then(|v| v.as_str()).is_none_or(str::is_empty);
+        if let Some(v) = old.get(k).and_then(|v| v.as_str()).filter(|v| empty && v.starts_with("dpapi:") && crate::secret::open(v).is_none()) {
+            t.insert(k.into(), toml::Value::String(v.into()));
+        }
+    }
+}
+
 fn parse(path: &Path) -> Result<Option<Config>, String> {
     match std::fs::read_to_string(path) {
         Ok(s) => toml::from_str(&s).map(Some).map_err(|e| e.to_string()),
@@ -217,9 +228,11 @@ impl Config {
         if path.exists() && parse(path).is_err() {
             anyhow::bail!("config.toml can't be read; not overwriting it");
         }
+        let mut t = toml::Table::try_from(self)?;
+        keep_sealed_keys(&mut t, path);
         let tmp = path.with_extension("toml.tmp");
         let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(toml::to_string_pretty(self)?.as_bytes())?;
+        f.write_all(toml::to_string_pretty(&t)?.as_bytes())?;
         f.sync_all()?;
         drop(f);
         std::fs::rename(&tmp, path)?;
@@ -281,6 +294,22 @@ mod tests {
         assert!(Config::with_changes(&base, &base, &edited).steam_collections_ignored.is_empty());
         // Keys are encrypted again when saved.
         assert!(toml::to_string(&out).unwrap().contains("dpapi:"));
+    }
+
+    #[test]
+    fn keys_from_another_pc_survive_a_save() {
+        let dir = std::env::temp_dir().join(format!("gamut-cfg-sealed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "steam_api_key = \"dpapi:00ff\"\nsteamgriddb_key = \"dpapi:00ff\"\n").unwrap();
+        let mut c = Config::load(&path);
+        assert!(c.steam_api_key.is_empty());
+        c.steamgriddb_key = "NEW".into();
+        c.save(&path).unwrap();
+        let t: toml::Table = std::fs::read_to_string(&path).unwrap().parse().unwrap();
+        assert_eq!(t["steam_api_key"].as_str(), Some("dpapi:00ff"));
+        assert_ne!(t["steamgriddb_key"].as_str(), Some("dpapi:00ff"), "a key entered here replaces it");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

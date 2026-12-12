@@ -271,6 +271,10 @@ impl Shared {
         self.snap.shots = shots;
         self.snap.shot_count = count;
         self.tex.retain(|s, _| *s == Slot::Icon);
+        // Pictures still loading for the old list would land in the new list's slots.
+        self.generation += 1;
+        let g = self.generation;
+        self.loaded.retain_mut(|(n, s, _)| (*s == Slot::Icon).then(|| *n = g).is_some());
         if self.view.take().is_some() {
             sys::expand(false);
         }
