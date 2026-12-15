@@ -4,7 +4,7 @@ A panel over the running game (`app/src/overlay.rs` draws it, `app/src/ui/in_gam
 
 ## Opening
 - **Alt+G** (the keyboard hook in `shots.rs`; only while a game runs and the overlay is on, `overlay::armed`; AltGr = Ctrl+Alt doesn't count; the G is swallowed) or **PS/Create + L1** / **Guide/View + LB** (`Pad::Overlay` on the gamepad thread). The same keys close it; so do Esc (swallowed by the hook while open, so the game's menu doesn't open), B/Circle, "Back to game", and another window coming to front. Alt+F4 is swallowed while it's open. Swallowing the G leaves a lone Alt press, which would put the game's window in menu mode, so the hook injects the unassigned key 0xE8 (as AutoHotkey does).
-- Off with `no_overlay` (Settings → In-game overlay).
+- Off with `no_overlay` (Settings → In-game overlay); then its hidden window isn't registered either (one OpenGL window fewer).
 - Game: the running game whose exe/folder holds the foreground process (`shots::game_for`), else the one started last. Nothing running: nothing happens.
 - Exclusive fullscreen (`SHQueryUserNotificationState` = `QUNS_RUNNING_D3D_FULL_SCREEN`): a popup says to switch the game to borderless instead.
 

@@ -3573,7 +3573,10 @@ impl eframe::App for GamutApp {
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        crate::overlay::register(&ctx, &self.overlay);
+        // With the overlay off, its hidden window isn't created at all.
+        if !self.cfg.read().unwrap().no_overlay {
+            crate::overlay::register(&ctx, &self.overlay);
+        }
         dialog::esc_once(&ctx);
         self.handle_events();
         crate::page_images::open(&ctx, "game", self.selected);
