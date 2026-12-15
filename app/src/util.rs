@@ -11,7 +11,15 @@ pub fn game_time(min: i64, last_played: i64) -> String {
     if min == 0 && last_played > 0 { "None recorded".into() } else { playtime(min) }
 }
 
-/// Unix seconds → "DD/MM/YYYY" (UTC; pass `gamut_core::local(t)` for the local date).
+/// Unix seconds → the local "DD/MM/YYYY"; 0 (never) stays "Never".
+pub fn local_date(unix: i64) -> String {
+    if unix <= 0 {
+        return date(unix);
+    }
+    date(gamut_core::local(unix))
+}
+
+/// Unix seconds → "DD/MM/YYYY" (UTC; use [`local_date`] for what's shown).
 pub fn date(unix: i64) -> String {
     if unix <= 0 {
         return "Never".into();
@@ -121,6 +129,8 @@ mod tests {
     #[test]
     fn dates() {
         assert_eq!(super::date(0), "Never");
+        // Local time adds the UTC offset: "never" must not become a 1970 date first.
+        assert_eq!(super::local_date(0), "Never");
         assert_eq!(super::date(1_700_000_000), "14/11/2023");
         assert_eq!(super::release("2009-6-9"), "09/06/2009");
         assert_eq!(super::release("9 Jun, 2009"), "09/06/2009");

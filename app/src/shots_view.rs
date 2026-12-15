@@ -524,7 +524,7 @@ pub fn overview(ui: &mut Ui, v: &mut ShotsView, games: &[Game], thumbs: &mut Thu
             }
             let rect = Rect::from_min_size(origin + vec2(0.0, y), vec2(width, h));
             let list = &by_game[&id];
-            let latest = crate::util::date(gamut_core::local(v.all[list[0]].taken));
+            let latest = crate::util::local_date(v.all[list[0]].taken);
             if card(ui, rect, head_h, lines, shown[&id], &format!("{} · latest {latest}", many(list.len(), "screenshot")), thumbs) {
                 ask = Some(Ask::OpenGame(id));
             }
@@ -678,7 +678,7 @@ pub fn viewer(ctx: &egui::Context, v: &mut ShotsView, games: &[Game]) {
         }
         if let Some(shot) = &shot {
             let name = games.iter().find(|g| g.id == shot.game_id).map_or("", |g| g.name.as_str());
-            let when = crate::util::date(gamut_core::local(shot.taken));
+            let when = crate::util::local_date(shot.taken);
             let secs = gamut_core::local(shot.taken).rem_euclid(86_400);
             text = format!("{name}  ·  {when} {:02}:{:02}  ·  {} / {n}{}", secs / 3600, secs / 60 % 60, pos + 1, if shot.steam { "  ·  Steam" } else { "" });
         }

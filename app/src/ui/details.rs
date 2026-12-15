@@ -27,7 +27,7 @@ pub(super) fn tiles(ui: &mut Ui, g: &Game, running: bool, ach: Option<String>, t
             (Source::Steam, true) => "Installed",
             (Source::Custom, true) => "Ready",
         };
-        theme::tile(ui, "Last played", &util::date(gamut_core::local(g.last_played)), None);
+        theme::tile(ui, "Last played", &util::local_date(g.last_played), None);
         match total {
             Some(t) => {
                 theme::tile(ui, "This version", &util::game_time(g.playtime_min, g.last_played), None);
@@ -35,7 +35,7 @@ pub(super) fn tiles(ui: &mut Ui, g: &Game, running: bool, ach: Option<String>, t
             }
             None => _ = theme::tile(ui, "Time played", &util::game_time(g.playtime_min, g.last_played), None),
         }
-        theme::tile(ui, "Added", &if g.added > 0 { util::date(gamut_core::local(g.added)) } else { "Unknown".into() }, None);
+        theme::tile(ui, "Added", &if g.added > 0 { util::local_date(g.added) } else { "Unknown".into() }, None);
         theme::tile(ui, "Status", status, Some(if running || g.installed { GOOD() } else { TEXT_DIM() }));
         let completion = g.status().unwrap_or("Not set");
         match theme::completion_color(completion) {

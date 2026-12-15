@@ -302,7 +302,7 @@ fn window_sign_in(ui: &mut Ui, store: Store, i: &Info, out: &mut Vec<Do>) {
 fn battlenet_games(ui: &mut Ui, i: &Info, out: &mut Vec<Do>) {
     ui.horizontal_wrapped(|ui| {
         if let Some(t) = i.read {
-            ui.label(format!("Games read on {}", crate::util::date(gamut_core::local(t))));
+            ui.label(format!("Games read on {}", crate::util::local_date(t)));
         }
         let label = if i.read.is_some() { "Read again…" } else { "Sign in and read my games…" };
         let button = ui.add_enabled(!i.busy, egui::Button::new(label));

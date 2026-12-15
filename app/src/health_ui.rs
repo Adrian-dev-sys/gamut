@@ -257,7 +257,7 @@ fn details(g: &Game) -> String {
         m => format!("{} played", util::playtime(m)),
     };
     let cover = if g.has_cover { "has cover" } else { "no cover" };
-    format!("{from} · added {} · {played} · {cover}", util::date(gamut_core::local(g.added)))
+    format!("{from} · added {} · {played} · {cover}", util::local_date(g.added))
 }
 
 /// Higher = better copy to keep: can start, played, has art and details, added earlier.

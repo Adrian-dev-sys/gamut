@@ -153,7 +153,7 @@ impl Entry {
             Sort::Rarest => p.rarest.map_or("No rarity".into(), |r| format!("Rarest {}", share_text(r))),
             Sort::Points if p.points > 0 => format!("{} points", stats::num(p.points)),
             Sort::Playtime => stats::hours(self.playtime as f32),
-            Sort::Played => util::date(gamut_core::local(self.played)),
+            Sort::Played => util::local_date(self.played),
             _ => left(),
         }
     }

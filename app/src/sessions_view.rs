@@ -32,7 +32,7 @@ impl GameSessions {
 pub fn section(ui: &mut Ui, s: &mut GameSessions) {
     let off = gamut_core::local;
     if s.list.is_empty() {
-        let from = s.since.map(|t| format!(" since {}", util::date(off(t)))).unwrap_or_default();
+        let from = s.since.map(|t| format!(" since {}", util::local_date(t))).unwrap_or_default();
         let text = format!("No sessions recorded{from}. Games Gamut starts are timed; Steam play is picked up from library scans.");
         theme::card(ui, "Play sessions", |ui| ui.label(theme::note(&text)));
         return;
