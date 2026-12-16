@@ -77,6 +77,20 @@ pub struct SteamEntry {
     pub last_played: i64,
 }
 
+/// The newest status_log row now, so `quiet_bulk` can find the ones added after it.
+fn last_status(c: &Connection) -> Result<i64> {
+    Ok(c.query_row("SELECT COALESCE(MAX(rowid), 0) FROM status_log", [], |r| r.get(0))?)
+}
+
+/// Status changes an import made in bulk (more than 3 at once) aren't dated by it: marks them quiet.
+fn quiet_bulk(c: &Connection, after: i64) -> Result<()> {
+    let n: i64 = c.query_row("SELECT COUNT(*) FROM status_log WHERE rowid > ?1", [after], |r| r.get(0))?;
+    if n > 3 {
+        c.execute("UPDATE status_log SET quiet = 1 WHERE rowid > ?1", [after])?;
+    }
+    Ok(())
+}
+
 /// Renames Origin to EA App where it's a whole store name, tag or collection filter.
 fn rename_origin(c: &Connection) -> Result<()> {
     c.execute("UPDATE games SET store = 'EA App' WHERE LOWER(TRIM(store)) IN ('origin', 'ea app', 'ea desktop')", [])?;
@@ -182,7 +196,15 @@ impl Library {
              CREATE TABLE IF NOT EXISTS versions_skip (game_id INTEGER NOT NULL, key TEXT NOT NULL, PRIMARY KEY (game_id, key));
              CREATE TABLE IF NOT EXISTS collection_games (
                 collection_id INTEGER NOT NULL, game_id INTEGER NOT NULL, PRIMARY KEY (collection_id, game_id)
-             );",
+             );
+             -- Completion status changes (Replay); quiet = set in bulk by an import, so not dated by it.
+             CREATE TABLE IF NOT EXISTS status_log (game_id INTEGER NOT NULL, status TEXT NOT NULL, at INTEGER NOT NULL,
+                 quiet INTEGER NOT NULL DEFAULT 0);
+             CREATE INDEX IF NOT EXISTS status_log_at ON status_log(at);
+             CREATE TRIGGER IF NOT EXISTS status_logged AFTER UPDATE OF completion ON games
+                 WHEN COALESCE(TRIM(NEW.completion), '') <> COALESCE(TRIM(OLD.completion), '')
+                 BEGIN INSERT INTO status_log (game_id, status, at)
+                     VALUES (NEW.id, COALESCE(TRIM(NEW.completion), ''), CAST(strftime('%s', 'now') AS INTEGER)); END;",
         )?;
         for (table, col, ty) in [
             ("collections", "steam", "TEXT"),
@@ -199,6 +221,8 @@ impl Library {
                 let _ = conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {col} {ty}"), []);
             }
         }
+        // When status logging began (Replay dates older finishes by last play).
+        conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('status_log_since', ?1)", [crate::now()])?;
         let mut lib = Library { conn };
         lib.migrate()?;
         lib.merge_split_steam_sessions()?;
@@ -869,6 +893,7 @@ impl Library {
             self.conn.execute("DELETE FROM achievements WHERE game_id = ?1", [id])?;
             self.conn.execute("DELETE FROM achievement_state WHERE game_id = ?1", [id])?;
             self.conn.execute("DELETE FROM sessions WHERE game_id = ?1", [id])?;
+            self.conn.execute("DELETE FROM status_log WHERE game_id = ?1", [id])?;
             self.conn.execute("DELETE FROM steam_seen WHERE game_id = ?1", [id])?;
             self.conn.execute("DELETE FROM igdb_match WHERE game_id = ?1", [id])?;
             self.conn.execute("DELETE FROM jast_match WHERE game_id = ?1", [id])?;
@@ -991,6 +1016,7 @@ impl Library {
     /// Each game only once, so a later status set in Gamut sticks. Returns how many changed.
     pub fn mark_beaten(&mut self, games: &[i64]) -> Result<usize> {
         let tx = self.conn.transaction()?;
+        let mark = last_status(&tx)?;
         let mut n = 0;
         for g in games {
             if tx.execute("INSERT OR IGNORE INTO steam_beaten (game_id) VALUES (?1)", [g])? == 0 {
@@ -1002,6 +1028,7 @@ impl Library {
                 [g],
             )?;
         }
+        quiet_bulk(&tx, mark)?;
         tx.commit()?;
         Ok(n)
     }
@@ -1492,6 +1519,11 @@ impl Library {
         Ok(self.conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0)).optional()?)
     }
 
+    pub fn set_meta_value(&self, key: &str, v: i64) -> Result<()> {
+        self.conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)", params![key, v])?;
+        Ok(())
+    }
+
     pub fn steam_art(&self, id: i64, kind: i32) -> Result<Option<crate::steam_art::Taken>> {
         Ok(self
             .conn
@@ -1575,6 +1607,41 @@ impl Library {
     pub fn unlock_times(&self) -> Result<Vec<(i64, i64)>> {
         let mut st = self.conn.prepare("SELECT game_id, unlocked FROM achievements WHERE unlocked > 1")?;
         let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Status changes from `since` on that weren't bulk imports: (game id, status, unix time), oldest first.
+    pub fn status_changes(&self, since: i64) -> Result<Vec<(i64, String, i64)>> {
+        let mut st = self.conn.prepare("SELECT game_id, status, at FROM status_log WHERE at >= ?1 AND quiet = 0 ORDER BY at, rowid")?;
+        let rows = st.query_map([since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// When a kind of logging began, e.g. `status_log_since`.
+    pub fn logging_since(&self, key: &str) -> Result<Option<i64>> {
+        Ok(self.conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0)).optional()?)
+    }
+
+    /// Play sessions with their kind: (game id, start, minutes, kind).
+    pub fn sessions_with_kind(&self) -> Result<Vec<(i64, i64, i64, i64)>> {
+        let mut st = self.conn.prepare("SELECT game_id, start, minutes, kind FROM sessions ORDER BY start")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Unlocked achievements with a known time: (game id, name, unix time, percent of players, icon URL).
+    pub fn unlocks_detailed(&self) -> Result<Vec<(i64, String, i64, Option<f64>, String)>> {
+        let mut st = self.conn.prepare("SELECT game_id, name, unlocked, percent, icon FROM achievements WHERE unlocked > 1")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Games with every achievement unlocked: (game id, count, last unlock time; 1 when undated).
+    pub fn completed_sets(&self) -> Result<Vec<(i64, i64, i64)>> {
+        let mut st = self.conn.prepare(
+            "SELECT game_id, COUNT(*), MAX(unlocked) FROM achievements GROUP BY game_id HAVING COUNT(*) > 0 AND MIN(unlocked) > 0",
+        )?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -1705,6 +1772,7 @@ impl Library {
              RETURNING id"
         );
         let tx = self.conn.transaction()?;
+        let mark = last_status(&tx)?;
         let mut ids = Vec::with_capacity(games.len());
         {
             let mut steam = tx.prepare(&steam_sql)?;
@@ -1726,6 +1794,7 @@ impl Library {
                 ids.push(id);
             }
         }
+        quiet_bulk(&tx, mark)?;
         tx.commit()?;
         Ok(ids)
     }
@@ -1773,6 +1842,34 @@ fn client_hash(id: &str) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn logs_status_changes() {
+        let dir = std::env::temp_dir().join(format!("gamut-status-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut lib = Library::open(&dir.join("t.db")).unwrap();
+        let names: Vec<_> = (0..6).map(|i| (format!("G{i}"), format!("g{i}.exe"), None, String::new())).collect();
+        lib.add_scanned(&names, "").unwrap();
+        let ids: Vec<i64> = lib.all().unwrap().iter().map(|g| g.id).collect();
+        let set = |lib: &Library, id: i64, s: &str| lib.conn.execute("UPDATE games SET completion = ?2 WHERE id = ?1", params![id, s]).unwrap();
+        set(&lib, ids[0], "Beaten");
+        set(&lib, ids[0], " Beaten ");
+        set(&lib, ids[0], "Completed");
+        let log = lib.status_changes(0).unwrap();
+        assert_eq!(log.iter().map(|l| l.1.as_str()).collect::<Vec<_>>(), ["Beaten", "Completed"]);
+        // A bulk Steam "Finished" sync isn't dated; a single newly finished game is.
+        assert_eq!(lib.mark_beaten(&ids[1..6]).unwrap(), 5);
+        assert_eq!(lib.status_changes(0).unwrap().len(), 2);
+        lib.conn.execute("DELETE FROM steam_beaten", []).unwrap();
+        set(&lib, ids[1], "Playing");
+        assert_eq!(lib.mark_beaten(&ids[1..2]).unwrap(), 1);
+        assert_eq!(lib.status_changes(0).unwrap().len(), 4);
+        assert!(lib.logging_since("status_log_since").unwrap().is_some());
+        lib.delete(ids[0]).unwrap();
+        assert!(lib.status_changes(0).unwrap().iter().all(|l| l.0 != ids[0]));
+        drop(lib);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn atomic_rolls_back_and_playtime_skips_deleted_games() {

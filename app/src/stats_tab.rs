@@ -5,8 +5,8 @@ use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontId, Rect, RichText, Se
 use gamut_core::{health, Game, Library, Source};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-const DAY: i64 = 86_400;
-const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+pub(crate) const DAY: i64 = 86_400;
+pub(crate) const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 pub(crate) const GAP: f32 = 16.0;
 /// Covers are decoded at exactly this width.
@@ -16,12 +16,12 @@ const STEPS: [f32; 4] = [0.28, 0.5, 0.75, 1.0];
 
 /// Local day number (days since 1970-01-01 in local time).
 /// The day of a local timestamp.
-fn day_of(local: i64) -> i64 {
+pub(crate) fn day_of(local: i64) -> i64 {
     local.div_euclid(DAY)
 }
 
 /// Day number → (year, month 1-12, day).
-fn ymd(days: i64) -> (i64, usize, i64) {
+pub(crate) fn ymd(days: i64) -> (i64, usize, i64) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
@@ -39,11 +39,11 @@ fn month_of(day: i64) -> i64 {
 }
 
 /// Monday = 0.
-fn weekday(day: i64) -> usize {
+pub(crate) fn weekday(day: i64) -> usize {
     (day + 3).rem_euclid(7) as usize
 }
 
-fn date(day: i64) -> String {
+pub(crate) fn date(day: i64) -> String {
     let (y, m, d) = ymd(day);
     format!("{d:02}/{m:02}/{y}")
 }
@@ -88,7 +88,7 @@ fn size(bytes: i64) -> String {
 }
 
 /// The same genre under two names (Steam's and IGDB's).
-fn genre(g: &str) -> &str {
+pub(crate) fn genre(g: &str) -> &str {
     match g {
         "Role-playing (RPG)" => "RPG",
         "Simulator" => "Simulation",
@@ -101,6 +101,7 @@ enum View {
     Overview,
     Activity,
     Games,
+    Replay,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -123,6 +124,7 @@ pub(crate) struct Bar {
 }
 
 /// A ranked row; with a game, a click opens it.
+#[derive(Clone)]
 pub(crate) struct Row {
     pub(crate) label: String,
     pub(crate) value: f32,
@@ -130,11 +132,11 @@ pub(crate) struct Row {
     pub(crate) game: Option<i64>,
 }
 
-struct Cover {
-    id: i64,
-    name: String,
-    has_cover: bool,
-    text: String,
+pub(crate) struct Cover {
+    pub(crate) id: i64,
+    pub(crate) name: String,
+    pub(crate) has_cover: bool,
+    pub(crate) text: String,
 }
 
 #[derive(Default)]
@@ -195,6 +197,8 @@ pub struct Stats {
     calendar: usize,
     pub loaded: f64,
     pub dirty: bool,
+    /// Built when its view is first opened.
+    replay: Option<crate::replay_view::ReplayView>,
 }
 
 impl Stats {
@@ -216,12 +220,16 @@ impl Stats {
         let totals = totals(&visible, &names, &sessions, &unlocks, since, (today, off));
         let span = Span::Days;
         let activity = activity(&names, &sessions, &unlocks, span, today);
-        Stats { today, since, sessions, unlocks, totals, activity, view: View::Overview, span, calendar: 0, loaded: now, dirty: false }
+        Stats { today, since, sessions, unlocks, totals, activity, view: View::Overview, span, calendar: 0, loaded: now, dirty: false, replay: None }
     }
 
     pub fn refresh(&mut self, lib: &Library, games: &[Game], now: f64) {
         let (view, span, calendar) = (self.view, self.span, self.calendar);
-        *self = Stats { view, calendar, ..Stats::load(lib, games, now) };
+        let replay = self.replay.take().map(|mut r| {
+            r.stale = true;
+            r
+        });
+        *self = Stats { view, calendar, replay, ..Stats::load(lib, games, now) };
         self.set_span(span, games);
     }
 
@@ -497,8 +505,20 @@ fn ranked(m: HashMap<String, f32>, n: usize, fmt: &dyn Fn(f32) -> String) -> Vec
     rows
 }
 
+/// What Replay reads besides the games.
+pub struct Sources<'a> {
+    pub lib: &'a Library,
+    pub shots: &'a [gamut_core::screenshots::Shot],
+    pub paths: &'a gamut_core::Paths,
+}
+
+/// Screenshots Replay asked to open in the viewer.
+pub fn take_shot(st: &mut Stats) -> Option<(Vec<std::path::PathBuf>, usize)> {
+    st.replay.as_mut().and_then(|r| r.view_shot.take())
+}
+
 /// Draws the tab; returns a game the user clicked.
-pub fn show(ui: &mut Ui, st: &mut Stats, games: &[Game], thumbs: &mut ThumbCache) -> Option<i64> {
+pub fn show(ui: &mut Ui, st: &mut Stats, games: &[Game], thumbs: &mut ThumbCache, src: &Sources) -> Option<i64> {
     thumbs.set_width((COVER_W * ui.ctx().pixels_per_point()).round() as u32);
     let mut open = None;
     // Each view keeps its own scroll position.
@@ -508,7 +528,7 @@ pub fn show(ui: &mut Ui, st: &mut Stats, games: &[Game], thumbs: &mut ThumbCache
             ui.add_space(10.0);
             let mut span = st.span;
             theme::toolbar(ui, |ui| {
-                for (v, label) in [(View::Overview, "Overview"), (View::Activity, "Activity"), (View::Games, "Your games")] {
+                for (v, label) in [(View::Overview, "Overview"), (View::Activity, "Activity"), (View::Games, "Your games"), (View::Replay, "Replay")] {
                     ui.selectable_value(&mut st.view, v, RichText::new(label).size(theme::body() + 1.0));
                 }
                 if st.view == View::Activity {
@@ -520,7 +540,18 @@ pub fn show(ui: &mut Ui, st: &mut Stats, games: &[Game], thumbs: &mut ThumbCache
             });
             ui.add_space(GAP - 8.0);
             match st.view {
-                View::Overview => overview(ui, &st.totals, thumbs, &mut open),
+                View::Overview => {
+                    replay_prompt(ui, st);
+                    overview(ui, &st.totals, thumbs, &mut open)
+                }
+                View::Replay => {
+                    let rv = st.replay.get_or_insert_with(|| crate::replay_view::ReplayView::load(ui.ctx(), src.lib, games, src.shots));
+                    if rv.stale {
+                        let year = Some(rv.r.year);
+                        rv.reload(src.lib, games, src.shots, year);
+                    }
+                    crate::replay_view::show(ui, rv, games, thumbs, src.paths, &mut open);
+                }
                 View::Activity => recorded(ui, st, &mut open),
                 View::Games => your_games(ui, &st.totals, thumbs, &mut open),
             }
@@ -529,6 +560,31 @@ pub fn show(ui: &mut Ui, st: &mut Stats, games: &[Game], thumbs: &mut ThumbCache
         });
     });
     open
+}
+
+/// In December and January: a banner that opens the year's Replay.
+fn replay_prompt(ui: &mut Ui, st: &mut Stats) {
+    let (y, m, _) = ymd(st.today);
+    let year = match m {
+        12 => y,
+        1 => y - 1,
+        _ => return,
+    };
+    if st.sessions.is_empty() && st.unlocks.is_empty() {
+        return;
+    }
+    let clicked = egui::Frame::new().fill(ACCENT().gamma_multiply(0.25)).stroke(Stroke::new(1.0, ACCENT())).corner_radius(10).inner_margin(14).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("Your Gamut Replay {year} is ready")).font(theme::bold(theme::body() + 4.0)).color(TEXT()));
+            ui.label(RichText::new("Your year in games: top games, habits, streaks and more").color(TEXT_DIM()));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.button("Open Replay").clicked()).inner
+        })
+        .inner
+    });
+    if clicked.inner {
+        st.view = View::Replay;
+    }
+    ui.add_space(GAP - 8.0);
 }
 
 fn overview(ui: &mut Ui, t: &Totals, thumbs: &mut ThumbCache, open: &mut Option<i64>) {
@@ -684,7 +740,7 @@ pub(crate) fn card(ui: &mut Ui, title: &str, about: &str, min_h: f32, add: impl 
 }
 
 /// Two equally wide columns, or one above the other when there's little room.
-fn columns(ui: &mut Ui, gap: f32, mut add: impl FnMut(&mut Ui, usize)) {
+pub(crate) fn columns(ui: &mut Ui, gap: f32, mut add: impl FnMut(&mut Ui, usize)) {
     let avail = ui.available_width();
     if avail < 720.0 {
         return (0..2).for_each(|i| add(ui, i));
@@ -721,7 +777,7 @@ pub(crate) fn pair(ui: &mut Ui, id: &str, titles: [&str; 2], about: [&str; 2], m
 }
 
 /// A row of covers with a name and a number; returns how many fit.
-fn covers(ui: &mut Ui, list: &[Cover], thumbs: &mut ThumbCache, open: &mut Option<i64>) -> usize {
+pub(crate) fn covers(ui: &mut Ui, list: &[Cover], thumbs: &mut ThumbCache, open: &mut Option<i64>) -> usize {
     let (b, avail) = (theme::body(), ui.available_width());
     let fits = (((avail + 12.0) / (COVER_W + 12.0)).floor().max(1.0) as usize).min(list.len());
     let gap = if fits > 1 { ((avail - COVER_W * fits as f32) / (fits - 1) as f32).min(28.0) } else { 0.0 };
@@ -827,7 +883,7 @@ pub(crate) fn ranking(ui: &mut Ui, rows: &[Row], none: &str, open: &mut Option<i
 }
 
 /// Ranked horizontal bars: label, bar, value. The values share a column as wide as the widest one.
-fn hbars(ui: &mut Ui, rows: &[Row], max: f32, open: &mut Option<i64>) {
+pub(crate) fn hbars(ui: &mut Ui, rows: &[Row], max: f32, open: &mut Option<i64>) {
     let b = theme::body();
     let values: Vec<_> = rows.iter().map(|r| ui.painter().layout_no_wrap(r.text.clone(), FontId::proportional(b), TEXT())).collect();
     let value_w = values.iter().map(|g| g.size().x).fold(0.0, f32::max);
@@ -889,7 +945,7 @@ fn legend(ui: &mut Ui) {
 }
 
 /// Playtime by weekday (rows) and hour (columns).
-fn week(ui: &mut Ui, data: &[[f32; 24]; 7]) {
+pub(crate) fn week(ui: &mut Ui, data: &[[f32; 24]; 7]) {
     let small = FontId::proportional(theme::body() - 1.5);
     let (left, top, row_h) = (40.0, small.size + 8.0, 28.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), top + row_h * 7.0), Sense::hover());
@@ -1035,16 +1091,21 @@ mod tests {
         let sessions = (1..30).map(|i| (i, (20_418 - i) * DAY, i * 30)).collect();
         let full = Stats::build(&games, sessions, vec![(1, 20_000 * DAY), (2, 20_410 * DAY)], Some(20_000 * DAY), (20_418, &|t| t + 3600), 0.0);
         let empty = Stats::build(&[], vec![], vec![], None, (20_418, &|t| t), 0.0);
+        std::fs::create_dir_all(&dir).unwrap();
+        let lib = Library::open(&dir.join("t.db")).unwrap();
+        let paths = gamut_core::Paths::at(dir.clone()).unwrap();
+        let src = Sources { lib: &lib, shots: &[], paths: &paths };
         for (mut st, games) in [(full, &games[..]), (empty, &[])] {
-            for (view, span) in [(View::Overview, Span::Days), (View::Activity, Span::Days), (View::Activity, Span::Months), (View::Activity, Span::Years), (View::Games, Span::Days)] {
+            for (view, span) in [(View::Overview, Span::Days), (View::Activity, Span::Days), (View::Activity, Span::Months), (View::Activity, Span::Years), (View::Games, Span::Days), (View::Replay, Span::Days)] {
                 st.view = view;
                 st.set_span(span, games);
                 for w in [300.0, 800.0, 1200.0, 1900.0] {
                     let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(w, 4000.0))), ..Default::default() };
-                    ctx.run_ui(input, |ui| _ = show(ui, &mut st, games, &mut thumbs)).textures_delta.clear();
+                    ctx.run_ui(input, |ui| _ = show(ui, &mut st, games, &mut thumbs, &src)).textures_delta.clear();
                 }
             }
         }
+        drop(lib);
         let _ = std::fs::remove_dir_all(dir);
     }
 

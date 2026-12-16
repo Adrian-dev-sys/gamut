@@ -498,6 +498,8 @@ pub struct GamutApp {
     picker: Option<Picker>,
     ctx_handle: egui::Context,
     toasts: Toasts,
+    /// The yearly Replay notice was considered (once the window is first shown).
+    replay_checked: bool,
     /// Playnite folder + preview report awaiting confirmation.
     playnite: Option<(std::path::PathBuf, gamut_core::playnite::Summary)>,
     /// Import was clicked once; the dialog now asks to confirm the overwrite.
@@ -694,6 +696,7 @@ impl GamutApp {
             picker: None,
             ctx_handle: cc.egui_ctx.clone(),
             toasts: Toasts::with_all([gamut_core::config::take_load_warning(), repair_notice, theme_err]),
+            replay_checked: false,
             playnite: None,
             playnite_sure: false,
             focus_search: false,
@@ -3621,6 +3624,12 @@ impl eframe::App for GamutApp {
         }
         self.thumbs.begin_frame(&ctx);
         self.small_thumbs.begin_frame(&ctx);
+        if !self.replay_checked && !self.hidden {
+            self.replay_checked = true;
+            if let Some(m) = crate::replay::year_end_notice(&self.lib) {
+                self.toasts.info(m);
+            }
+        }
 
         let typing = ctx.memory(|m| m.focused().is_some());
         if !self.any_dialog() && ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Extra1)) {
@@ -3711,7 +3720,14 @@ impl eframe::App for GamutApp {
                         }
                         open
                     }
-                    (_, Some(st)) => crate::stats_tab::show(ui, st, &self.games, &mut self.small_thumbs),
+                    (_, Some(st)) => {
+                        let src = crate::stats_tab::Sources { lib: &self.lib, shots: &self.shots.all, paths: &self.paths };
+                        let open = crate::stats_tab::show(ui, st, &self.games, &mut self.small_thumbs, &src);
+                        if let Some((list, pos)) = crate::stats_tab::take_shot(st) {
+                            self.shots.open_paths(&list, pos);
+                        }
+                        open
+                    }
                     _ if self.coll_tab => {
                         self.collections_home(ui);
                         None

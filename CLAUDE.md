@@ -28,6 +28,7 @@ Build only in the repo's `target`: never set `CARGO_TARGET_DIR` or make other bu
 - `docs/descriptions.md` – description images (AVIF via WIC, alpha) and Steam clips (Media Foundation playback).
 - `docs/achievements.md` – achievement cache, Steam, RetroAchievements and store (GOG, Xbox, PlayStation, EA App) fetching, refresh rules, Achievements tab.
 - `docs/statistics.md` – Statistics tab, play session logging (Gamut-timed + Steam scan deltas), Steam as playtime master.
+- `docs/replay.md` – Gamut Replay (Statistics → Replay): yearly recap, share PNG, status change log.
 - `docs/grid.md` – top bar and Filters panel, grid sort order, list mode, keyboard cursor, multi-select, bulk actions, controller, big screen.
 - `docs/backups.md` – backups: DB snapshot zip + settings, art mirror, rotation, schedule, staged restore on restart; save folder backups around play; data folder storage and clearing.
 - `docs/themes.md` – theme.toml: palette, corner radius, spacing, text size, fonts, hot reload.

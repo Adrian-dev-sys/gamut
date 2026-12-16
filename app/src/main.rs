@@ -20,6 +20,8 @@ mod logging;
 mod osk;
 mod overlay;
 mod popup;
+mod replay;
+mod replay_view;
 mod rom_ui;
 mod scan_ui;
 mod search_pop;

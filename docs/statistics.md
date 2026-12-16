@@ -37,6 +37,7 @@ Hidden games don't count.
   Last month is shown only if it was recorded from its first day. The current streak keeps counting until today ends.
 - **Activity**: one period (30 days / 12 months / all years, 20 at most) for its tiles, playtime, achievements, most played and
   weekday × hour (sessions are split over the hours they cover). The day-by-day calendar always shows the last year.
+- **Replay**: one year's recap; see `docs/replay.md`.
 - **Your games**: installed count and size (known sizes only), best rated not played yet, stores, biggest games, release years
   (40 at most, older ones share the first bar), playtime by series, games added per month.
 

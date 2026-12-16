@@ -48,6 +48,7 @@
 - [x] Per-game play sessions tab; play count; editable playtime/play count
 - [x] Track the real game process when a custom entry starts a launcher that exits immediately (follow child processes / watch the install folder)
 - [x] **Statistics** – total/recent playtime, most played, per-platform and per-genre breakdowns, completion status, activity heatmaps, release years, stores, best rated unplayed
+- [x] **Gamut Replay** – yearly recap in Statistics: top games, months, habits, streaks, achievements, backlog, moments, screenshots, share PNG
 
 ## Integrations (later, once the core UI and basics are solid)
 - [x] **Special K** – optionally inject Special K automatically when launching a game (like Playnite's Special K Helper), with per-game on/off

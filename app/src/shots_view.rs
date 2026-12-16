@@ -125,6 +125,16 @@ impl ShotsView {
         self.all = all;
     }
 
+    /// Opens the viewer on these screenshots (found by path) at `pos`.
+    pub fn open_paths(&mut self, paths: &[PathBuf], pos: usize) {
+        let at: HashMap<&PathBuf, usize> = self.all.iter().enumerate().map(|(i, s)| (&s.path, i)).collect();
+        let list: Vec<usize> = paths.iter().filter_map(|p| at.get(p).copied()).collect();
+        let pos = paths.get(pos).and_then(|p| at.get(p)).and_then(|i| list.iter().position(|x| x == i)).unwrap_or(0);
+        if !list.is_empty() {
+            self.viewer = Some(Viewer { list, pos, gallery: None });
+        }
+    }
+
     pub fn count(&self, game: i64) -> usize {
         self.all.iter().filter(|s| s.game_id == game).count()
     }
@@ -651,9 +661,7 @@ pub fn viewer(ctx: &egui::Context, v: &mut ShotsView, games: &[Game]) {
             let size = sharp::fit(t.size().map(|v| v as u32), sharp::pixels(area, ppp));
             let r = sharp::place(area, size, ppp);
             ui.painter().add(sharp::shape(t, r));
-            if full {
-                image = r;
-            }
+            image = r;
         } else if lost {
             ui.painter().text(area.center(), Align2::CENTER_CENTER, "Couldn't load this image", FontId::proportional(15.0), TEXT_DIM());
         } else {
