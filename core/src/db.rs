@@ -760,6 +760,8 @@ impl Library {
 
     /// Before removing a duplicate: `keep` gets its launch, playtime, favorite, sessions, collections and (if it has none) links.
     pub fn move_launch(&mut self, keep: i64, gone: i64) -> Result<()> {
+        // Deck apps are taken off the copy and linked to the kept game, so Steam/custom playtime rules apply to it.
+        let deck_keys = crate::deck::unlink_game(self, gone)?;
         let tx = self.conn.transaction()?;
         tx.execute(
             "UPDATE games SET installed = o.installed, install_dir = NULL, install_size = o.install_size, exe = o.exe, args = o.args,
@@ -770,13 +772,14 @@ impl Library {
             [keep, gone],
         )?;
         tx.execute("UPDATE sessions SET game_id = ?1 WHERE game_id = ?2", [keep, gone])?;
-        tx.execute("UPDATE deck_sessions SET game_id = ?1 WHERE game_id = ?2", [keep, gone])?;
-        tx.execute("UPDATE store_links SET game_id = ?1 WHERE game_id = ?2 AND store = ?3", params![keep, gone, crate::deck::STORE])?;
         tx.execute("UPDATE OR IGNORE collection_games SET game_id = ?1 WHERE game_id = ?2", [keep, gone])?;
         // So the copy can't add its playtime again.
         tx.execute("UPDATE games SET playtime_min = 0, play_count = 0 WHERE id = ?1", [gone])?;
         tx.execute("DELETE FROM collection_games WHERE game_id = ?1", [gone])?;
         tx.commit()?;
+        for k in deck_keys {
+            crate::deck::link(self, &k, keep)?;
+        }
         self.move_version(keep, gone)
     }
 

@@ -565,33 +565,6 @@ impl Workers {
         });
     }
 
-    /// A Deck-only game's art from its shortcut (custom grid images), when it has any.
-    pub fn deck_art(&self, id: i64, app_id: u64) {
-        use gamut_core::{images, model::state};
-        let (paths, tx, ctx, s) = (self.paths.clone(), self.tx.clone(), self.ctx.clone(), self.cfg.read().unwrap().deck.clone());
-        std::thread::spawn(move || {
-            let r = (|| {
-                let c = gamut_core::deck::Client::new(&s.address, &s.code, Duration::from_secs(20))?;
-                let lib = Library::open(&paths.db)?;
-                if let Some(b) = c.art(app_id, "cover")? {
-                    images::store_cover(&b, &paths.cover(id), &paths.thumb(id))?;
-                    lib.set_cover_state(id, true, None, state::DONE)?;
-                }
-                if let Some(b) = c.art(app_id, "hero")? {
-                    images::store_hero(&b, &paths.hero(id))?;
-                    let g = lib.get(id)?.ok_or_else(|| anyhow::anyhow!("the game is gone"))?;
-                    lib.set_cover_state(id, g.has_cover, Some(true), g.cover_state)?;
-                }
-                anyhow::Ok(())
-            })();
-            match r {
-                Ok(()) => _ = tx.send(Event::GameUpdated(id)),
-                Err(e) => log::warn!("Steam Deck art for {id}: {e:#}"),
-            }
-            ctx.request_repaint();
-        });
-    }
-
     /// Background pulls: a minute after start, then every 10 minutes (the Deck is often asleep).
     fn spawn_deck_schedule(&self) {
         let (cfg, tx, ctx, busy, paths) = (self.cfg.clone(), self.tx.clone(), self.ctx.clone(), self.deck_busy.clone(), self.paths.clone());
@@ -2058,27 +2031,40 @@ fn run_backup(paths: &Paths, s: &gamut_core::backup::Settings, tx: &Sender<Event
 }
 
 /// Syncs a store: links follow it; while its sync is on, new games are imported. Doubts wait for the user.
+/// A Deck-only game's art from its shortcut (custom grid images), when it has any.
+fn deck_art(lib: &Library, c: &gamut_core::deck::Client, paths: &Paths, id: i64, app_id: u64) -> anyhow::Result<()> {
+    use gamut_core::{images, model::state};
+    if let Some(b) = c.art(app_id, "cover")? {
+        images::store_cover(&b, &paths.cover(id), &paths.thumb(id))?;
+        lib.set_cover_state(id, true, None, state::DONE)?;
+    }
+    if let Some(b) = c.art(app_id, "hero")? {
+        images::store_hero(&b, &paths.hero(id))?;
+        let g = lib.get(id)?.ok_or_else(|| anyhow::anyhow!("the game is gone"))?;
+        lib.set_cover_state(id, g.has_cover, Some(true), g.cover_state)?;
+    }
+    gamut_core::deck::art_done(lib, id)
+}
+
 /// One Steam Deck pull and match; background ones (`quiet`) only log failures, as the Deck is often asleep.
 fn deck_pull(cfg: &RwLock<Config>, tx: &Sender<Event>, ctx: &Context, busy: &AtomicBool, paths: &Paths, quiet: bool) {
     let s = cfg.read().unwrap().deck.clone();
     if !s.is_set() || busy.swap(true, Ordering::SeqCst) {
         return;
     }
-    // Searching the network for a moved Deck: on manual pulls, else at most hourly.
+    // Searching the network for a moved Deck: on manual pulls, else at most hourly (counted when it ran).
     static SEARCHED: Mutex<Option<Instant>> = Mutex::new(None);
-    let search = {
-        let mut last = SEARCHED.lock().unwrap();
-        let due = !quiet || last.is_none_or(|t| t.elapsed() > Duration::from_secs(3600));
-        if due {
-            *last = Some(Instant::now());
-        }
-        due
-    };
+    let search = !quiet || SEARCHED.lock().unwrap().is_none_or(|t| t.elapsed() > Duration::from_secs(3600));
     let r = (|| {
         let lib = Library::open(&paths.db)?;
         let pulled = gamut_core::deck::pull(&lib, &s, search).map_err(|e| format!("{e:#}"));
         if let Err(e) = &pulled {
             log::debug!("Steam Deck pull: {e}");
+        }
+        // The search runs only when the saved address and host name failed.
+        let moved = pulled.as_ref().is_ok_and(|p| p.address != gamut_core::deck::with_port(&s.address));
+        if search && (pulled.is_err() || moved) {
+            *SEARCHED.lock().unwrap() = Some(Instant::now());
         }
         let games = lib.all()?;
         let approved = gamut_core::deck::approved(&lib)?;
@@ -2087,8 +2073,8 @@ fn deck_pull(cfg: &RwLock<Config>, tx: &Sender<Event>, ctx: &Context, busy: &Ato
             (false, false) => (Vec::new(), Some(gamut_core::deck::preview(&lib, &games)?)),
             (false, true) => (Vec::new(), None),
         };
-        // A Deck with no history yet has nothing to preview.
-        if preview.as_ref().is_some_and(|p| p.sessions == 0) {
+        // A Deck with no history yet has nothing to preview (known only when the pull worked).
+        if pulled.is_ok() && preview.as_ref().is_some_and(|p| p.sessions == 0) {
             let plan = gamut_core::deck::approve(&lib, &games)?;
             return anyhow::Ok(DeckSynced { pulled, pending: plan.pending, approved: true, preview: None, shots: Default::default() });
         }
@@ -2099,6 +2085,14 @@ fn deck_pull(cfg: &RwLock<Config>, tx: &Sender<Event>, ctx: &Context, busy: &Ato
             match got {
                 Ok(n) => shots = n,
                 Err(e) => log::warn!("Steam Deck screenshots: {e:#}"),
+            }
+            // Art of games added from review, tried while the Deck is reachable.
+            let c = gamut_core::deck::Client::new(&p.address, &s.code, Duration::from_secs(20));
+            for (id, app) in gamut_core::deck::art_wanted(&lib).unwrap_or_default() {
+                match c.as_ref().map_err(|e| anyhow::anyhow!("{e:#}")).and_then(|c| deck_art(&lib, c, paths, id, app)) {
+                    Ok(()) => _ = tx.send(Event::GameUpdated(id)),
+                    Err(e) => log::warn!("Steam Deck art for {id}: {e:#}"),
+                }
             }
         }
         anyhow::Ok(DeckSynced { pulled, pending, approved, preview, shots })

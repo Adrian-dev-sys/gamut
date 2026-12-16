@@ -1206,7 +1206,8 @@ impl GamutApp {
                 self.big = Some(ctx.zoom_factor());
                 ctx.set_zoom_factor(ctx.zoom_factor() * 1.35);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
-                if self.filter == Filter::Hidden {
+                // Not among big screen's tabs.
+                if matches!(self.filter, Filter::Hidden | Filter::Deck) {
                     self.filter = Filter::All;
                 }
                 self.kb_focus = true;

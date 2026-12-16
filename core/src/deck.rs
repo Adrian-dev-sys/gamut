@@ -73,17 +73,27 @@ struct List {
     sessions: Vec<Session>,
 }
 
-/// Only addresses on the home network: the code must never go to the internet.
-fn local(host: &str) -> bool {
+fn local_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => ip.is_private() || ip.is_loopback() || ip.is_link_local(),
+        IpAddr::V6(ip) => ip.is_loopback() || (ip.segments()[0] & 0xfe00) == 0xfc00 || (ip.segments()[0] & 0xffc0) == 0xfe80,
+    }
+}
+
+/// Only addresses on the home network: the code must never go to the internet. Names count by what they
+/// resolve to (a search domain can turn a bare name into a public host).
+fn local(host: &str, port: u16) -> bool {
     let h = host.trim_end_matches('.').to_ascii_lowercase();
-    if h.ends_with(".local") || !h.contains('.') && !h.contains(':') {
-        return true;
+    if let Ok(ip) = h.parse::<IpAddr>() {
+        return local_ip(ip);
     }
-    match h.parse::<IpAddr>() {
-        Ok(IpAddr::V4(ip)) => ip.is_private() || ip.is_loopback() || ip.is_link_local(),
-        Ok(IpAddr::V6(ip)) => ip.is_loopback() || (ip.segments()[0] & 0xfe00) == 0xfc00 || (ip.segments()[0] & 0xffc0) == 0xfe80,
-        Err(_) => false,
+    if h.contains('.') && !h.ends_with(".local") {
+        return false;
     }
+    (h.as_str(), port).to_socket_addrs().is_ok_and(|a| {
+        let all: Vec<SocketAddr> = a.collect();
+        !all.is_empty() && all.iter().all(|a| local_ip(a.ip()))
+    })
 }
 
 /// "host" or "host:port" → "host:port".
@@ -104,8 +114,8 @@ pub struct Client {
 impl Client {
     pub fn new(address: &str, code: &str, timeout: Duration) -> Result<Client> {
         let addr = with_port(address);
-        let host = addr.rsplit_once(':').map_or(addr.as_str(), |(h, _)| h);
-        if !local(host) {
+        let (host, port) = addr.rsplit_once(':').map_or((addr.as_str(), PORT), |(h, p)| (h, p.parse().unwrap_or(PORT)));
+        if !local(host, port) {
             bail!("{host} isn't on your home network");
         }
         let agent = ureq::Agent::config_builder().timeout_global(Some(timeout)).http_status_as_error(false).max_redirects(0).build().into();
@@ -157,6 +167,7 @@ impl Client {
     }
 
     pub fn shot(&self, app_id: u64, file: &str) -> Result<Vec<u8>> {
+        let file: String = file.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
         Ok(self.get(&format!("/v1/shot/{app_id}/{file}"))?.into_body().with_config().limit(64 << 20).read_to_vec()?)
     }
 
@@ -212,7 +223,10 @@ pub fn pull_shots(lib: &Library, client: &Client, device: &str) -> Result<ShotsP
 fn copy_shots(lib: &Library, device: &str, list: &[RemoteShot], root: &std::path::Path, fetch: impl Fn(&RemoteShot) -> Result<Vec<u8>>) -> Result<ShotsPulled> {
     let games = lib.all()?;
     let by_app: HashMap<u64, i64> = {
-        let mut st = lib.conn.prepare("SELECT DISTINCT app_id, game_id FROM deck_sessions WHERE game_id IS NOT NULL AND key NOT LIKE 'steam:%'")?;
+        // Steam games' shots reach the PC through Steam; Deck-only games made from a Steam app don't.
+        let mut st = lib.conn.prepare(
+            "SELECT DISTINCT d.app_id, d.game_id FROM deck_sessions d JOIN games g ON g.id = d.game_id WHERE g.source != 'steam'",
+        )?;
         let r = st.query_map([], |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
         r
     };
@@ -373,12 +387,14 @@ const NOT_GAMES: &[&str] = &["roms", "xbla", "games", "ps3_game", "usrdir"];
 
 /// The quoted (or space-delimited) path around `at` in a command line. Double quotes first: names have apostrophes.
 fn around(cmd: &str, at: usize) -> &str {
-    let (before, rest) = (&cmd[..at], &cmd[at..]);
     for q in ['"', '\''] {
-        if let (Some(s), Some(e)) = (before.rfind(q), rest.find(q)) {
-            return cmd[s + 1..at + e].trim_matches('\'');
+        // Quotes pair up in order: the region holding `at`, if any.
+        let pos: Vec<usize> = cmd.match_indices(q).map(|(i, _)| i).collect();
+        if let Some(p) = pos.chunks_exact(2).find(|p| p[0] < at && at < p[1]) {
+            return cmd[p[0] + 1..p[1]].trim_matches('\'');
         }
     }
+    let (before, rest) = (&cmd[..at], &cmd[at..]);
     let s = before.rfind(' ').map_or(0, |i| i + 1);
     &cmd[s..rest.find(' ').map_or(cmd.len(), |i| at + i)]
 }
@@ -429,9 +445,10 @@ pub fn ident(app_id: u64, shortcut: bool, name: &str, exe: &str, launch: &str) -
             return Ident { key: format!("vita:{id}"), vita: Some(id.to_string()), platform: Some("Sony PlayStation Vita"), ..Default::default() };
         }
     }
-    if let Some(at) = cmd.to_lowercase().find(".exe") {
+    // ASCII lowercasing keeps byte offsets (full lowercasing can change lengths).
+    if let Some(at) = cmd.to_ascii_lowercase().find(".exe") {
         let path = around(&cmd, at);
-        let path = &path[..(path.to_lowercase().find(".exe").unwrap_or(0) + 4).min(path.len())];
+        let path = &path[..(path.to_ascii_lowercase().find(".exe").unwrap_or(0) + 4).min(path.len())];
         let mut segs = path.rsplit(['/', '\\']);
         let file = segs.next().unwrap_or("").to_lowercase();
         let dir = segs.next().unwrap_or("").to_lowercase();
@@ -704,7 +721,9 @@ fn plan(lib: &Library, games: &[Game], write: bool) -> Result<Plan> {
     let mut merged: Vec<Pending> = Vec::new();
     for p in out {
         let k = crate::health::numeral_key(&p.name);
-        match merged.iter_mut().find(|m| !k.is_empty() && crate::health::numeral_key(&m.name) == k) {
+        // Same name, and not two known, different systems (a GB and an NES "Tetris").
+        let fits = |m: &Pending| m.platform.is_none() || p.platform.is_none() || m.platform == p.platform;
+        match merged.iter_mut().find(|m| !k.is_empty() && crate::health::numeral_key(&m.name) == k && fits(m)) {
             Some(m) => {
                 m.also.push(p.key);
                 (m.minutes, m.sessions, m.last) = (m.minutes + p.minutes, m.sessions + p.sessions, m.last.max(p.last));
@@ -827,6 +846,23 @@ fn unapply(lib: &Library, key: &str) -> Result<()> {
     Ok(())
 }
 
+/// Takes a game's Deck apps off it (before it's merged into another); returns their keys.
+pub(crate) fn unlink_game(lib: &Library, game: i64) -> Result<Vec<String>> {
+    let keys: Vec<String> = {
+        let mut st = lib.conn.prepare("SELECT store_id FROM store_links WHERE store = ?1 AND game_id = ?2")?;
+        let r = st.query_map(params![STORE, game], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        r
+    };
+    lib.atomic(|| {
+        for k in &keys {
+            unapply(lib, k)?;
+            lib.conn.execute("DELETE FROM store_links WHERE store = ?1 AND store_id = ?2", params![STORE, k])?;
+        }
+        Ok(())
+    })?;
+    Ok(keys)
+}
+
 /// The user's choice for a Deck app.
 pub fn link(lib: &Library, key: &str, game: i64) -> Result<()> {
     lib.atomic(|| {
@@ -870,6 +906,22 @@ pub fn linked_to(lib: &Library, game: i64) -> Result<Vec<(String, String)>> {
     )?;
     let v = st.query_map(params![STORE, game], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
     Ok(v)
+}
+
+/// Deck-only games still waiting for their shortcut's art: (game, app id).
+pub fn art_wanted(lib: &Library) -> Result<Vec<(i64, u64)>> {
+    let mut st = lib.conn.prepare(
+        "SELECT g.id, (SELECT d.app_id FROM deck_sessions d WHERE d.game_id = g.id AND d.key NOT LIKE 'steam:%' ORDER BY d.end DESC LIMIT 1) AS app
+         FROM games g WHERE g.store = ?1 AND g.source = 'custom' AND app IS NOT NULL
+         AND NOT EXISTS (SELECT 1 FROM meta WHERE key = 'deck_art:' || g.id)",
+    )?;
+    let v = st.query_map([STORE], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? as u64)))?.collect::<rusqlite::Result<_>>()?;
+    Ok(v)
+}
+
+/// The Deck answered for this game's art (with or without any): not asked again.
+pub fn art_done(lib: &Library, game: i64) -> Result<()> {
+    lib.set_meta_value(&format!("deck_art:{game}"), crate::now())
 }
 
 /// Last imported recorder session per device (`meta`).
@@ -926,12 +978,17 @@ pub fn pull(lib: &Library, s: &Settings, search: bool) -> Result<Pulled> {
     let pt_done = lib.conn.query_row("SELECT COUNT(*) FROM meta WHERE key = ?1", [&pt_key], |r| r.get::<_, i64>(0))? > 0;
     if !pt_done {
         let a = client.apps()?;
-        let list = client.playtime()?;
-        new += lib.atomic(|| {
-            let n = store(lib, &info.device, &list, &a)?;
-            lib.conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)", params![pt_key, list.len() as i64])?;
-            Ok(n)
-        })?;
+        // Imported once: a failed read is tried again next time, without holding up new sessions.
+        match client.playtime() {
+            Ok(list) => {
+                new += lib.atomic(|| {
+                    let n = store(lib, &info.device, &list, &a)?;
+                    lib.conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)", params![pt_key, list.len() as i64])?;
+                    Ok(n)
+                })?;
+            }
+            Err(e) => log::warn!("Steam Deck: PlayTime history not read yet: {e:#}"),
+        }
         apps = Some(a);
     }
     loop {
@@ -978,6 +1035,12 @@ mod tests {
         assert_eq!(ident(7, true, "", "", "").key, "app:7");
         assert_eq!(shot_name("20241103123456_2.jpg"), "2024-11-03 12-34-56 Deck 2.jpg");
         assert_eq!(shot_name("odd.png"), "Deck odd.png");
+        // An unquoted ROM between a quoted launcher and a quoted option.
+        let i = ident(1, true, "G", "\"/home/deck/Emulation/tools/launchers/retroarch.sh\"", "/home/deck/Emulation/roms/gba/Game.gba \"--fullscreen\"");
+        assert_eq!(i.key, "rom:gba/game.gba");
+        // Letters whose lowercase is longer don't shift the exe's position.
+        let i = ident(1, true, "X", "\"/run/media/İİİ/Game/Game.exe\"", "");
+        assert_eq!(i.exe, Some(("game.exe".into(), "game".into())));
     }
 
     #[test]
@@ -985,14 +1048,16 @@ mod tests {
         let lib = temp();
         let fan = lib.add_custom(&Game::new_custom("Fan Game".into(), None)).unwrap();
         let shot = |app: u64, file: &str| RemoteShot { app_id: app, file: file.into(), size: 3, mtime: 1_700_000_000 };
-        lib.conn.execute("INSERT INTO deck_sessions (uid, device, app_id, name, key, start, end, game_id, session_id) VALUES ('a', 'd', 3000000001, 'Fan Game', 'exe:/x', 0, 600, ?1, 1), ('b', 'd', 400, 'Steam', 'steam:400', 0, 600, ?1, 2)", [fan]).unwrap();
+        let mut lib = lib;
+        let st = steam(&mut lib, 100);
+        lib.conn.execute("INSERT INTO deck_sessions (uid, device, app_id, name, key, start, end, game_id, session_id) VALUES ('a', 'd', 3000000001, 'Fan Game', 'exe:/x', 0, 600, ?1, 1), ('b', 'd', 1668510, 'Trails', 'steam:1668510', 0, 600, ?2, 2)", [fan, st]).unwrap();
         let root = std::env::temp_dir().join(format!("gamut-deckshots-{}", std::process::id()));
         // 3000000001 = 0xb2d05e01: its folder is 0xd05e01.
-        let list = vec![shot(0xd05e01, "20241103123456_1.jpg"), shot(3000000001, "20241103123500_1.jpg"), shot(400, "20240101000000_1.jpg"), shot(77, "x.jpg")];
+        let list = vec![shot(0xd05e01, "20241103123456_1.jpg"), shot(3000000001, "20241103123500_1.jpg"), shot(1668510, "20240101000000_1.jpg"), shot(77, "x.jpg")];
         let fetch = |s: &RemoteShot| if s.file.ends_with("3500_1.jpg") { bail!("gone") } else { Ok(b"jpg".to_vec()) };
         let got = copy_shots(&lib, "d", &list, &root, fetch).unwrap();
-        // App 400 is a Steam key, so skipped; not in the library as a Steam game, so it counts as unmatched.
-        assert_eq!(got, ShotsPulled { listed: 4, copied: 1, unmatched: 2 });
+        // The Steam game's shot is Steam's to show; app 77 isn't linked.
+        assert_eq!(got, ShotsPulled { listed: 4, copied: 1, unmatched: 1 });
         let dir = root.join("Fan Game");
         let file = dir.join("2024-11-03 12-34-56 Deck 1.jpg");
         let at = std::fs::metadata(&file).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
@@ -1019,18 +1084,22 @@ mod tests {
 
     #[test]
     fn only_home_network_addresses() {
-        for ok in ["192.168.0.20", "10.0.0.5", "steamdeck.local", "steamdeck", "127.0.0.1"] {
-            assert!(local(ok), "{ok}");
+        // Names count by what they resolve to; unknown names don't pass.
+        for ok in ["192.168.0.20", "10.0.0.5", "localhost", "127.0.0.1", "fe80::1"] {
+            assert!(local(ok, PORT), "{ok}");
         }
-        for bad in ["8.8.8.8", "example.com", "deck.example.com"] {
-            assert!(!local(bad), "{bad}");
+        for bad in ["8.8.8.8", "example.com", "deck.example.com", "no-such-host-gamut-test"] {
+            assert!(!local(bad, PORT), "{bad}");
         }
         assert_eq!(with_port("192.168.0.20"), "192.168.0.20:47615");
         assert_eq!(with_port("steamdeck.local:1234"), "steamdeck.local:1234");
     }
 
     fn temp() -> Library {
-        let dir = std::env::temp_dir().join(format!("gamut-deck-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        // A counter: parallel tests can read the same clock tick.
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("gamut-deck-{}-{n}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir_all(&dir).unwrap();
         Library::open(&dir.join("t.db")).unwrap()
     }
@@ -1049,6 +1118,34 @@ mod tests {
 
     fn kinds(lib: &Library, game: i64) -> Vec<(i64, i64)> {
         lib.game_sessions(game).unwrap().into_iter().map(|(_, m, k)| (m, k)).rev().collect()
+    }
+
+    #[test]
+    fn same_names_on_other_systems_stay_apart() {
+        let lib = temp();
+        let rom = |sys: &str, f: &str| format!("\"/home/deck/Emulation/roms/{sys}/{f}\"");
+        let list = [sess("t1", 3000000002, true, "Tetris", &rom("gb", "Tetris.gb"), 0, 30), sess("t2", 3000000003, true, "Tetris", &rom("nes", "Tetris.nes"), 5000, 30)];
+        store(&lib, "d", &list, &HashMap::new()).unwrap();
+        let p = approve(&lib, &[]).unwrap().pending;
+        assert_eq!(p.len(), 2);
+        assert!(p.iter().all(|p| p.also.is_empty()));
+    }
+
+    #[test]
+    fn merging_a_custom_copy_into_steam_moves_deck_play() {
+        let mut lib = temp();
+        let st = steam(&mut lib, 100);
+        let now = crate::now();
+        lib.conn.execute("INSERT INTO sessions (game_id, start, minutes, kind) VALUES (?1, ?2, 90, 1)", [st, now - 5400]).unwrap();
+        let c = lib.add_custom(&Game::new_custom("Trails copy".into(), Some("C:/t.exe".into()))).unwrap();
+        store(&lib, "d", &[sess("x", 3000000005, true, "Trails copy", "\"/run/media/deck/x/t.exe\"", now - 5400, 60)], &HashMap::new()).unwrap();
+        link(&lib, "exe:/run/media/deck/x/t.exe", c).unwrap();
+        assert_eq!(lib.get(c).unwrap().unwrap().playtime_min, 60);
+        lib.move_launch(st, c).unwrap();
+        // On the Steam game: Steam's rules (the scan's session gives up the Deck's 60), no copy of the minutes.
+        assert_eq!(kinds(&lib, st), vec![(30, 1), (60, KIND)]);
+        assert_eq!(lib.store_links(STORE).unwrap().get("exe:/run/media/deck/x/t.exe"), Some(&st));
+        assert_eq!(lib.get(c).unwrap().unwrap().playtime_min, 0);
     }
 
     #[test]

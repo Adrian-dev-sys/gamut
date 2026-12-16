@@ -32,3 +32,6 @@ Review (Settings → Stores → Steam Deck → Review N games): per app Same as 
 
 ## Screenshots
 Non-Steam apps only (Steam games' shots reach the PC's Steam folder another way, e.g. Syncthing). After each pull once imported, `deck::pull_shots` lists `/v1/shots` (recorder 0.2+, older ones are skipped) and copies those of apps linked to a game (folder = the shortcut's app id & 0xFFFFFF, as Steam names it; the full id is accepted too) into `Pictures\Gamut\<folder_name>` as `YYYY-MM-DD HH-MM-SS Deck N.jpg`, dated by the Deck file's time. `deck_shots` remembers what was copied, so a deleted one isn't fetched again. Unlinked app ids are logged at debug.
+- Review rows merge same-name apps only when their platforms agree (or one is unknown). Merging duplicate games (`move_launch`) unlinks the copy's Deck apps and links them to the kept game, so its Steam/custom rules apply.
+- PlayTime history that can't be read (recorder answers 503) is tried again next pull; Deck-only games' shortcut art is fetched on pulls until the Deck has answered for it (meta `deck_art:<id>`).
+- The first import is approved without a preview only when a pull worked and found no sessions.

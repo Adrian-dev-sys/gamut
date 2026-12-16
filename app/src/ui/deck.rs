@@ -446,7 +446,7 @@ impl GamutApp {
         let (apply, close) = review_popup(ctx, r, &self.games, self.settings.is_some());
         if apply {
             let r = self.deck.review.take().unwrap();
-            let (mut linked, mut added, mut ignored, mut art) = (0, 0, 0, Vec::new());
+            let (mut linked, mut added, mut ignored) = (0, 0, 0);
             let mut done = HashSet::new();
             let res: anyhow::Result<()> = r.rows.iter().try_for_each(|p| {
                 match r.choice.get(&p.key) {
@@ -455,10 +455,7 @@ impl GamutApp {
                         linked += 1;
                     }
                     Some(Choice::New) => {
-                        let id = deck::add_new(&self.lib, p)?;
-                        if !p.key.starts_with("steam:") {
-                            art.push((id, p.app_id));
-                        }
+                        deck::add_new(&self.lib, p)?;
                         added += 1;
                     }
                     Some(Choice::Ignore) => {
@@ -471,8 +468,9 @@ impl GamutApp {
                 Ok(())
             });
             self.deck.pending.retain(|p| !done.contains(&p.key));
-            for (id, app) in art {
-                self.workers.deck_art(id, app);
+            // Their shortcut art comes with the next pull.
+            if added > 0 {
+                self.workers.deck_sync(true);
             }
             match res {
                 Ok(()) => self.toasts.success(format!("Steam Deck: {linked} linked, {added} added, {ignored} ignored.")),
