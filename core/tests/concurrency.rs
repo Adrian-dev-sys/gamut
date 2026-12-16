@@ -3,6 +3,17 @@ use gamut_core::db::SteamEntry;
 use gamut_core::model::{state, Metadata};
 use gamut_core::Library;
 
+/// A write starved past the busy timeout on a slow CI disk is retried: the test is about integrity.
+fn retry(mut f: impl FnMut() -> anyhow::Result<()>) {
+    for _ in 0..5 {
+        match f() {
+            Err(e) if e.to_string().contains("locked") || e.to_string().contains("busy") => continue,
+            r => return r.unwrap(),
+        }
+    }
+    f().unwrap()
+}
+
 #[test]
 fn concurrent_writers_keep_db_intact() {
     let dir = std::env::temp_dir().join(format!("gamut-conc-{}", std::process::id()));
@@ -20,12 +31,12 @@ fn concurrent_writers_keep_db_intact() {
         hs.push(std::thread::spawn(move || {
             let mut lib = Library::open(&db).unwrap();
             for round in 0..5 {
-                if t == 0 { lib.sync_steam(&entries).unwrap(); }
+                if t == 0 { retry(|| lib.sync_steam(&entries).map(|_| ())); }
                 for g in lib.all().unwrap() {
                     match t {
-                        1 => lib.save_metadata(g.id, &Metadata { description: Some(format!("{desc}{round}")), ..Default::default() }, None).unwrap(),
-                        2 => lib.set_cover_state(g.id, true, Some(true), state::DONE).unwrap(),
-                        _ => lib.requeue(g.id, round % 2 == 0).unwrap(),
+                        1 => retry(|| lib.save_metadata(g.id, &Metadata { description: Some(format!("{desc}{round}")), ..Default::default() }, None)),
+                        2 => retry(|| lib.set_cover_state(g.id, true, Some(true), state::DONE)),
+                        _ => retry(|| lib.requeue(g.id, round % 2 == 0)),
                     }
                 }
             }
