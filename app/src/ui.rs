@@ -498,8 +498,8 @@ pub struct GamutApp {
     picker: Option<Picker>,
     ctx_handle: egui::Context,
     toasts: Toasts,
-    /// The yearly Replay notice was considered (once the window is first shown).
-    replay_checked: bool,
+    /// The local day the yearly Replay notice was last considered (while the window was shown).
+    replay_checked: i64,
     /// Playnite folder + preview report awaiting confirmation.
     playnite: Option<(std::path::PathBuf, gamut_core::playnite::Summary)>,
     /// Import was clicked once; the dialog now asks to confirm the overwrite.
@@ -696,7 +696,7 @@ impl GamutApp {
             picker: None,
             ctx_handle: cc.egui_ctx.clone(),
             toasts: Toasts::with_all([gamut_core::config::take_load_warning(), repair_notice, theme_err]),
-            replay_checked: false,
+            replay_checked: 0,
             playnite: None,
             playnite_sure: false,
             focus_search: false,
@@ -3624,8 +3624,9 @@ impl eframe::App for GamutApp {
         }
         self.thumbs.begin_frame(&ctx);
         self.small_thumbs.begin_frame(&ctx);
-        if !self.replay_checked && !self.hidden {
-            self.replay_checked = true;
+        let today = gamut_core::local(gamut_core::now()).div_euclid(86_400);
+        if self.replay_checked != today && !self.hidden {
+            self.replay_checked = today;
             if let Some(m) = crate::replay::year_end_notice(&self.lib) {
                 self.toasts.info(m);
             }

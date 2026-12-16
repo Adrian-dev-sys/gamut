@@ -21,11 +21,13 @@ pub struct Data {
     pub unlocks: Vec<(i64, String, i64, Option<f64>, String)>,
     /// (game id, achievements, last unlock)
     pub sets: Vec<(i64, i64, i64)>,
-    /// (game id, status, unix time)
-    pub status: Vec<(i64, String, i64)>,
+    /// (game id, status, unix time, status before, set in bulk by an import)
+    pub status: Vec<(i64, String, i64, String, bool)>,
     pub status_since: Option<i64>,
     /// First recorded session or Steam scan.
     pub since: Option<i64>,
+    /// Gamut's first Steam scan.
+    pub scan_first: Option<i64>,
     pub hltb: HashMap<i64, Times>,
     pub shots: Vec<Shot>,
 }
@@ -39,6 +41,7 @@ impl Data {
             status: lib.status_changes(0).unwrap_or_default(),
             status_since: lib.logging_since("status_log_since").ok().flatten(),
             since: lib.stats_since().ok().flatten(),
+            scan_first: lib.meta_value("steam_scan_first").ok().flatten(),
             hltb: lib.hltb_all().unwrap_or_default(),
             shots: shots.to_vec(),
         }
@@ -133,6 +136,8 @@ pub struct Replay {
     /// Notes on what isn't in it (recording started later, year not over).
     pub notes: Vec<String>,
     pub nothing: bool,
+    /// This year before December: not open yet.
+    pub locked: bool,
     pub minutes: f32,
     /// Of `minutes`, estimated from achievement days (before Gamut recorded play).
     pub estimated: f32,
@@ -246,13 +251,29 @@ impl Replay {
         // (game, name, local day, percent, icon, version)
         let unlocks: Vec<(i64, &str, i64, Option<f64>, &str, i64)> = data.unlocks.iter().filter(|u| shown(&u.0)).map(|(g, n, t, p, i)| (canon(*g), n.as_str(), day(*t), *p, i.as_str(), *g)).collect();
         let since = data.since.map(day);
-        sessions.extend(estimates(&names, &sessions, &unlocks, since.unwrap_or(i64::MAX), canon));
+        // When Gamut itself began recording: its first Steam scan or timed session (Playnite's history is older).
+        let rec_start = data.scan_first.into_iter().chain(data.sessions.iter().filter(|s| s.3 != 2).map(|s| s.1)).min().map(day);
+        // A version's play is known from its first recorded session, or from when Gamut began.
+        let mut first_seen: HashMap<i64, i64> = HashMap::new();
+        for s in &sessions {
+            let e = first_seen.entry(s.4).or_insert(i64::MAX);
+            *e = (*e).min(day_of(s.1));
+        }
+        let cutoff = |v: i64| first_seen.get(&v).copied().unwrap_or(i64::MAX).min(rec_start.unwrap_or(i64::MAX));
+        sessions.extend(estimates(&names, &sessions, &unlocks, &cutoff, canon));
         let mut years: Vec<i64> = sessions.iter().map(|s| year_of(day_of(s.1))).chain(unlocks.iter().map(|u| year_of(u.2))).collect::<HashSet<_>>().into_iter().collect();
         years.sort_unstable_by(|a, b| b.cmp(a));
         // December shows the year ending; January still the one just over.
         let (ty, tm, _) = ymd(today);
+        // This year's Replay opens on 1 December; until then the last one is shown.
+        if tm < 12 {
+            years.retain(|y| *y != ty);
+        }
         let default = if tm == 12 || !years.contains(&(ty - 1)) { ty } else { ty - 1 };
-        let year = year.or_else(|| years.contains(&default).then_some(default)).or_else(|| years.first().copied()).unwrap_or(ty);
+        let year = year.filter(|y| tm == 12 || *y != ty).or_else(|| years.contains(&default).then_some(default)).or_else(|| years.first().copied()).unwrap_or(ty);
+        if year == ty && tm < 12 {
+            return Replay { year, years, nothing: true, locked: true, ..Default::default() };
+        }
         if !years.contains(&year) {
             years.insert(0, year);
             years.sort_unstable_by(|a, b| b.cmp(a));
@@ -262,13 +283,16 @@ impl Replay {
         let game = |id: i64| names.get(&id).copied();
 
         let mut r = Replay { year, years, ..Default::default() };
+        if tm < 12 {
+            r.notes.push(format!("Your {ty} Replay opens on 1 December."));
+        }
         let estimated = sessions.iter().any(|s| s.3 == EST && in_year(day_of(s.1)));
-        if let Some(s) = since.filter(|s| *s > start && *s < end) {
+        if let Some(s) = rec_start.filter(|s| *s > start && *s < end) {
             let before = if estimated { "is estimated from achievements" } else { "isn't in it" };
             r.notes.push(format!("Gamut started recording play on {}; earlier {year} play {before}.", date(s)));
         } else if estimated {
             r.notes.push(format!("Gamut didn't record play in {year}: playtime is estimated from the days you unlocked achievements."));
-        } else if since.is_none_or(|s| s >= end) {
+        } else if since.is_none_or(|s| s >= end) && rec_start.is_none_or(|s| s >= end) {
             r.notes.push(format!("No play was recorded in {year}; only achievements are shown."));
         }
         if estimated {
@@ -503,39 +527,38 @@ impl Replay {
         }
         r.habit = habit(&r.week);
 
-        // Finished this year: logged changes, else (before logging began) the last play or unlock.
+        // Finished: a dated change to Beaten/Completed from a status that wasn't one (Beaten → Completed isn't a new finish).
+        // Games done without one (before logging began, bulk imports, upgrades) are dated by their last play or unlock.
         let mut finished: HashMap<i64, Finished> = HashMap::new();
-        let mut logged: HashSet<i64> = HashSet::new();
-        for (g, s, t) in data.status.iter().filter(|s| shown(&s.0)) {
-            let (v, g, d) = (*g, canon(*g), day(*t));
-            logged.insert(g);
-            if in_year(d) && is_done(s) {
-                finished.insert(g, Finished { id: v, status: s.trim().to_string(), day: d, approx: false, hltb: None });
-            } else if in_year(d) {
+        let mut dated: HashSet<i64> = HashSet::new();
+        for (v, st, t, old, _) in data.status.iter().filter(|s| shown(&s.0) && !s.4) {
+            let (g, d) = (canon(*v), day(*t));
+            if is_done(st) && !is_done(old) {
+                dated.insert(g);
+                if in_year(d) {
+                    finished.insert(g, Finished { id: *v, status: st.trim().to_string(), day: d, approx: false, hltb: None });
+                }
+            } else if !is_done(st) && in_year(d) {
                 finished.remove(&g);
             }
         }
-        let logging = data.status_since.map(day).unwrap_or(i64::MAX);
-        if logging > start {
-            let mut last: HashMap<i64, i64> = HashMap::new();
-            for s in &sessions {
-                let e = last.entry(s.0).or_default();
-                *e = (*e).max(day_of(s.1));
-            }
-            for u in &unlocks {
-                let e = last.entry(u.0).or_default();
-                *e = (*e).max(u.2);
-            }
-            // Any version marked done counts, the most played first.
-            let mut done: Vec<&&Game> = names.values().filter(|g| g.completion.as_deref().is_some_and(is_done)).collect();
-            done.sort_by_key(|g| (std::cmp::Reverse(g.playtime_min), g.id));
-            for g in done {
-                let c = canon(g.id);
-                let d = last.get(&c).copied().unwrap_or(0).max(if g.last_played > 0 { day(g.last_played) } else { 0 });
-                // Only up to when logging began: later finishes are logged.
-                if !logged.contains(&c) && !finished.contains_key(&c) && in_year(d) && d < logging {
-                    finished.insert(c, Finished { id: g.id, status: g.completion.clone().unwrap_or_default().trim().to_string(), day: d, approx: true, hltb: None });
-                }
+        let mut last: HashMap<i64, i64> = HashMap::new();
+        for s in &sessions {
+            let e = last.entry(s.0).or_default();
+            *e = (*e).max(day_of(s.1));
+        }
+        for u in &unlocks {
+            let e = last.entry(u.0).or_default();
+            *e = (*e).max(u.2);
+        }
+        // Any version marked done counts, the most played first.
+        let mut done: Vec<&&Game> = names.values().filter(|g| g.completion.as_deref().is_some_and(is_done)).collect();
+        done.sort_by_key(|g| (std::cmp::Reverse(g.playtime_min), g.id));
+        for g in done {
+            let c = canon(g.id);
+            let d = last.get(&c).copied().unwrap_or(0).max(if g.last_played > 0 { day(g.last_played) } else { 0 });
+            if !dated.contains(&c) && !finished.contains_key(&c) && in_year(d) {
+                finished.insert(c, Finished { id: g.id, status: g.completion.clone().unwrap_or_default().trim().to_string(), day: d, approx: true, hltb: None });
             }
         }
         let mut finished: Vec<Finished> = finished.into_values().collect();
@@ -556,7 +579,7 @@ impl Replay {
         for f in &r.finished {
             no_time.insert(canon(f.id), (f.id, f.day));
         }
-        let rec = since.unwrap_or(i64::MAX);
+        let rec = rec_start.unwrap_or(i64::MAX);
         for g in names.values().filter(|g| g.last_played > 0 && g.playtime_min > 0) {
             let d = day(g.last_played);
             if in_year(d) && d < rec {
@@ -639,7 +662,7 @@ impl Replay {
                 sessions: ss.len(),
                 unlocks: unlocks.iter().filter(|u| (a..b).contains(&u.2)).count(),
                 streak: run_of(&days).map_or(0, |r| r.1),
-                finished: data.status.iter().filter(|s| shown(&s.0) && is_done(&s.1) && (a..b).contains(&day(s.2))).map(|s| canon(s.0)).collect::<HashSet<_>>().len(),
+                finished: data.status.iter().filter(|s| shown(&s.0) && !s.4 && is_done(&s.1) && !is_done(&s.3) && (a..b).contains(&day(s.2))).map(|s| canon(s.0)).collect::<HashSet<_>>().len(),
             }
         };
         let (now, last) = (sum(year), sum(year - 1));
@@ -685,14 +708,15 @@ impl Replay {
 pub const EST: i64 = 3;
 
 /// Play from before Gamut recorded it, guessed: each version's untracked time (its playtime minus
-/// recorded sessions) spread evenly over its achievement days before `since`. One "session" per day, at noon.
-fn estimates(names: &HashMap<i64, &Game>, sessions: &[(i64, i64, i64, i64, i64)], unlocks: &[(i64, &str, i64, Option<f64>, &str, i64)], since: i64, canon: &dyn Fn(i64) -> i64) -> Vec<(i64, i64, i64, i64, i64)> {
+/// recorded sessions) spread evenly over its achievement days before `cutoff` (when its play began being recorded).
+/// One "session" per day, at noon.
+fn estimates(names: &HashMap<i64, &Game>, sessions: &[(i64, i64, i64, i64, i64)], unlocks: &[(i64, &str, i64, Option<f64>, &str, i64)], cutoff: &dyn Fn(i64) -> i64, canon: &dyn Fn(i64) -> i64) -> Vec<(i64, i64, i64, i64, i64)> {
     let mut recorded: HashMap<i64, i64> = HashMap::new();
     for s in sessions {
         *recorded.entry(s.4).or_default() += s.2;
     }
     let mut days: HashMap<i64, Vec<i64>> = HashMap::new();
-    for u in unlocks.iter().filter(|u| u.2 < since) {
+    for u in unlocks.iter().filter(|u| u.2 < cutoff(u.5)) {
         days.entry(u.5).or_default().push(u.2);
     }
     let mut out = Vec::new();
@@ -741,11 +765,11 @@ fn habit(week: &[[f32; 24]; 7]) -> (String, String) {
 
 const WEEKDAYS_LONG: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 
-/// Once a year, from 15 December to the end of January: a note that the year's Replay is ready.
+/// Once a year, from 1 December (when it opens) to the end of January: a note that the year's Replay is ready.
 pub fn year_end_notice(lib: &Library) -> Option<String> {
     let (y, m, d) = ymd(day_of(gamut_core::local(gamut_core::now())));
     let year = match (m, d) {
-        (12, 15..) => y,
+        (12, _) => y,
         (1, _) => y - 1,
         _ => return None,
     };
@@ -774,6 +798,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn this_year_opens_in_december() {
+        let games = vec![game(1, "A", 600)];
+        let data = Data { sessions: vec![(1, at(2025, 6, 1, 12), 60, 0), (1, at(2026, 3, 1, 12), 60, 0)], since: Some(at(2025, 1, 1, 0)), ..Default::default() };
+        let nov = at(2026, 11, 30, 0) / DAY;
+        let r = Replay::build(&data, &games, &|i| i, Some(2026), nov, &UTC);
+        assert_eq!((r.year, r.years.clone()), (2025, vec![2025]), "2026 isn't open in November");
+        let only = Data { sessions: vec![(1, at(2026, 3, 1, 12), 60, 0)], ..Default::default() };
+        assert!(Replay::build(&only, &games, &|i| i, None, nov, &UTC).locked);
+        let dec = Replay::build(&data, &games, &|i| i, None, at(2026, 12, 1, 0) / DAY, &UTC);
+        assert_eq!((dec.year, dec.locked), (2026, false));
+    }
+
+    #[test]
     fn jan1_and_years() {
         assert_eq!(ymd(jan1(2026)), (2026, 1, 1));
         assert_eq!(ymd(jan1(2024) - 1), (2023, 12, 31));
@@ -799,7 +836,7 @@ pub(crate) mod tests {
             ],
             unlocks: vec![(1, "Rare one".into(), at(2026, 1, 10, 23), Some(2.5), String::new()), (1, "Common".into(), at(2026, 1, 10, 23), Some(80.0), String::new()), (1, "Old".into(), at(2025, 1, 1, 0), None, String::new())],
             sets: vec![(1, 2, at(2026, 1, 10, 23))],
-            status: vec![(1, "Beaten".into(), at(2026, 1, 12, 0))],
+            status: vec![(1, "Beaten".into(), at(2026, 1, 12, 0), String::new(), false)],
             status_since: Some(at(2025, 12, 1, 0)),
             since: Some(at(2023, 1, 1, 0)),
             ..Default::default()
@@ -871,6 +908,32 @@ pub(crate) mod tests {
         assert!(old.big[0].value.starts_with('~'));
         // Never more than the game's playtime.
         assert!(old.minutes + 100.0 <= 1000.0);
+    }
+
+    #[test]
+    fn upgrades_and_bulk_finishes_and_old_history() {
+        // 1: beaten in 2025, set to Completed in 2026. 2: finished by a bulk import in 2026. 3: Playnite history from 2019.
+        let mut games = vec![game(1, "SH2", 600), game(2, "Bulk", 100), game(3, "Emu", 60), game(4, "Steam old", 300)];
+        games[0].completion = Some("Completed".into());
+        games[0].last_played = at(2025, 10, 1, 0);
+        games[1].completion = Some("Beaten".into());
+        let data = Data {
+            sessions: vec![(3, at(2019, 5, 1, 12), 60, 2), (2, at(2026, 3, 1, 12), 100, 0)],
+            unlocks: vec![(4, "A".into(), at(2022, 3, 1, 12), None, String::new())],
+            status: vec![(1, "Completed".into(), at(2026, 12, 1, 0), "Beaten".into(), false), (2, "Beaten".into(), at(2026, 12, 2, 0), String::new(), true)],
+            status_since: Some(at(2026, 11, 1, 0)),
+            since: Some(at(2019, 5, 1, 12)),
+            scan_first: Some(at(2026, 1, 1, 0)),
+            ..Default::default()
+        };
+        let today = at(2026, 12, 16, 0) / DAY;
+        let y25 = Replay::build(&data, &games, &|i| i, Some(2025), today, &UTC);
+        assert_eq!(y25.finished.iter().map(|f| (f.id, f.approx)).collect::<Vec<_>>(), [(1, true)], "an upgrade keeps the old finish");
+        let y26 = Replay::build(&data, &games, &|i| i, Some(2026), today, &UTC);
+        assert_eq!(y26.finished.iter().map(|f| (f.id, f.approx)).collect::<Vec<_>>(), [(2, true)], "a bulk finish is dated by last play");
+        // Emu's 2019 history doesn't stop 2022's estimate for another game.
+        let y22 = Replay::build(&data, &games, &|i| i, Some(2022), today, &UTC);
+        assert_eq!(y22.estimated, 300.0);
     }
 
     #[test]

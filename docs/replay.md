@@ -7,9 +7,12 @@ its name, art, page, platform and store. Sets and rarest show the version that h
 version whose status is Beaten/Completed. Release year and genres fall back to the main version's.
 
 ## Year
+The current year opens on 1 December: before that it isn't in the year list (a note says when it opens; with no other
+year, a "opens on 1 December" card). Past years are always open. The six newest years are buttons; older ones (from achievements) are in an "Older" menu. The "ready" toast is checked once per
+local day while the window is shown, so a run in the tray from November still gets it; it fires from 1 December.
 - Years with sessions or achievement unlocks, newest first; the header picks one. Default: the current year in December, the
   one just over in January (and otherwise when that one has data).
-- From Dec 1 to Jan 31 the Overview shows a "Your Gamut Replay <year> is ready" banner. Once a year, starting 15 December, Gamut
+- From Dec 1 to Jan 31 the Overview shows a "Your Gamut Replay <year> is ready" banner. Once a year, starting 1 December, Gamut
   shows an info toast the first time its window is shown (meta `replay_notice` = the year it was shown for).
 
 ## Completeness notes
@@ -50,7 +53,8 @@ the year not over yet.
 
 ## Estimated play
 Years (or the part of one) before Gamut recorded play: each version's untracked time (playtime minus its recorded sessions)
-is spread evenly over its achievement days before recording began, one kind-3 (`EST`) session per day at noon. Games
+is spread evenly over its achievement days before its play began being recorded (its first session of any kind, or Gamut's
+first Steam scan / timed session if earlier; one game's old Playnite history doesn't move another's), one kind-3 (`EST`) session per day at noon. Games
 without dated achievements get nothing (no guessing from last played). Estimated sessions count toward playtime, top games,
 months, platforms, genres and new/returning, never toward sessions, streaks, longest/biggest session, hours of the day or
 the comparison with last year. Numbers with estimates show "~"; with no recorded session, "Sessions" and "Longest streak"
@@ -61,13 +65,13 @@ A game is new when its first recorded session is in the year and its total playt
 than all its recorded sessions, i.e. there's no play from before recording began.
 
 ## Status log
-- `status_log(game_id, status, at, quiet)`, written by the SQLite trigger `status_logged` on any change of `games.completion`
-  (trimmed, so whitespace edits don't count). Inserts aren't logged: imported games bring old statuses.
-- `mark_beaten` (Steam's Finished collection) and `import_playnite` mark their rows `quiet` when they changed more than 3 at once
-  (a first sync or import), so a backfill isn't dated today; Replay ignores quiet rows.
-- Any edit in Gamut (one game, or a bulk edit of many) counts as a change that day.
-- Logging start: meta `status_log_since`. For a year before that, games now Beaten/Completed without a log entry are dated by their
-  last play or unlock (shown as approximate).
+- `status_log(game_id, status, at, quiet, old)`, written by the SQLite trigger `status_logged` on any change of
+  `games.completion` (trimmed, so whitespace edits don't count); `old` is the status before. Inserts aren't logged. The trigger
+  is made again on open when it predates `old`.
+- `mark_beaten` (Steam's Finished collection) and `import_playnite` mark their rows `quiet` when they changed more than 3 at once.
+- A finish is a non-quiet change to Beaten/Completed from a status that wasn't one (Beaten → Completed isn't). Games now done
+  without one (before logging began, bulk imports, upgrades) are dated by their last play, unlock or `last_played` (approximate).
+- Any edit in Gamut (one game, or a bulk edit of many) counts as a change that day. Logging start: meta `status_log_since`.
 
 ## Tests
 `replay::tests` (year maths, a full year, late recording), `replay_view::tests::draws_a_full_year` (draws at four widths),

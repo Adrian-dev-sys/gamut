@@ -33,6 +33,9 @@ struct Images {
     done: Receiver<((PathBuf, u32), Option<ColorImage>)>,
     /// Decodes that finished, readable or not.
     loaded: std::collections::HashSet<(PathBuf, u32)>,
+    /// The frame each one was last asked for; widths unused for a while go (resize, other year).
+    used: HashMap<(PathBuf, u32), u64>,
+    frame: u64,
 }
 
 impl Images {
@@ -53,10 +56,26 @@ impl Images {
                 }
             });
         }
-        Images { tex: HashMap::new(), req, done, loaded: Default::default() }
+        Images { tex: HashMap::new(), req, done, loaded: Default::default(), used: HashMap::new(), frame: 0 }
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
+        self.frame += 1;
+        // Now and then: drop widths of an image that another width replaced over 2 s ago.
+        if self.frame % 60 == 0 {
+            let mut widths: HashMap<PathBuf, usize> = HashMap::new();
+            for (p, _) in self.tex.keys() {
+                *widths.entry(p.clone()).or_default() += 1;
+            }
+            let (frame, used) = (self.frame, &self.used);
+            let stale = |k: &(PathBuf, u32)| widths.get(&k.0).is_some_and(|n| *n > 1) && used.get(k).is_none_or(|f| frame - f > 120);
+            let gone: Vec<_> = self.tex.keys().filter(|k| stale(k)).cloned().collect();
+            for k in gone {
+                self.tex.remove(&k);
+                self.loaded.remove(&k);
+                self.used.remove(&k);
+            }
+        }
         while let Ok((k, img)) = self.done.try_recv() {
             let t = img.map(|i| ctx.load_texture(format!("replay:{}:{}", k.0.display(), k.1), i, egui::TextureOptions::LINEAR));
             self.loaded.insert(k.clone());
@@ -72,12 +91,10 @@ impl Images {
 
     fn get(&mut self, path: PathBuf, w: u32, preview: Option<PathBuf>) -> Option<TextureHandle> {
         let k = (path, w);
+        self.used.insert(k.clone(), self.frame);
         if let Some(t) = self.tex.get(&k) {
             return t.clone();
         }
-        // Another width of the same image is stale now (resize, other year).
-        self.tex.retain(|(p, _), _| p != &k.0);
-        self.loaded.retain(|(p, _)| p != &k.0);
         self.tex.insert(k.clone(), None);
         let _ = self.req.send((k, preview));
         None
@@ -178,6 +195,12 @@ pub fn show(ui: &mut Ui, v: &mut ReplayView, games: &[Game], thumbs: &mut ThumbC
     for n in &r.notes {
         ui.label(theme::note(n));
     }
+    if r.locked {
+        card(ui, &format!("Your {} Replay opens on 1 December", r.year), "", 0.0, |ui| {
+            empty(ui, "Keep playing: your year in games is put together at the end of the year.");
+        });
+        return;
+    }
     if r.nothing {
         card(ui, "Nothing to replay", "", 0.0, |ui| empty(ui, "No play or achievements were recorded this year. Play something and it shows up here."));
         return;
@@ -251,7 +274,13 @@ pub fn show(ui: &mut Ui, v: &mut ReplayView, games: &[Game], thumbs: &mut ThumbC
 
     // Every game played.
     if !r.played.is_empty() {
-        section(ui, &format!("Explore the games you played in {}", r.year), &format!("{} in all", plural(r.played.len() as i64, "game")));
+        let unknown = r.played.iter().filter(|p| p.no_time.is_some()).count();
+        let about = if unknown > 0 {
+            format!("{} with playtime, {} more without (\"?\")", plural((r.played.len() - unknown) as i64, "game"), unknown)
+        } else {
+            format!("{} in all", plural(r.played.len() as i64, "game"))
+        };
+        section(ui, &format!("Explore the games you played in {}", r.year), &about);
         ui.horizontal(|ui| {
             ui.selectable_value(&mut v.games_grid, false, "Timeline");
             ui.selectable_value(&mut v.games_grid, true, "Grid");
@@ -440,11 +469,20 @@ fn header(ui: &mut Ui, r: &Replay, year: &mut i64) {
     let sub = if r.minutes > 0.0 { format!("{} of play, {} games", hours(r.minutes), r.big.get(1).map_or("0".into(), |b| b.value.clone())) } else { String::new() };
     p.text(rect.left_top() + vec2(28.0, 140.0), Align2::LEFT_TOP, sub, FontId::proportional(theme::body() + 3.0), Color32::from_white_alpha(220));
     // Year picker on the right.
-    let picker = Rect::from_min_size(rect.right_top() + vec2(-240.0, 20.0), vec2(220.0, 30.0));
+    let picker = Rect::from_min_size(rect.right_top() + vec2(-440.0, 20.0), vec2(420.0, 30.0));
     // A child Ui, so the parent's cursor stays below the header.
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(picker).layout(egui::Layout::right_to_left(egui::Align::Center)));
     for y in r.years.iter().take(6) {
         child.selectable_value(year, *y, y.to_string());
+    }
+    // Older years (from achievements) in a menu.
+    if r.years.len() > 6 {
+        let text = if r.years.iter().skip(6).any(|y| y == year) { year.to_string() } else { "Older".into() };
+        egui::ComboBox::from_id_salt("replay_older_years").selected_text(text).width(80.0).show_ui(&mut child, |ui| {
+            for y in r.years.iter().skip(6) {
+                ui.selectable_value(year, *y, y.to_string());
+            }
+        });
     }
     ui.add_space(8.0);
 }
@@ -1019,7 +1057,7 @@ fn timeline(ui: &mut Ui, r: &Replay, names: &HashMap<i64, &Game>, thumbs: &mut T
         ui.painter().line_segment([pos2(line_x, tick_y), pos2(if right { lx } else { lx + lw }, tick_y)], Stroke::new(1.0, line_col.gamma_multiply(0.5)));
         ui.painter().galley(pos2(lx, ly), label, TEXT());
         let shown = if more.contains(m) { list.len() } else { list.len().min(MONTH_TILES) };
-        tiles(ui, &list[..shown], x0, side_w, 4, !right, r.year, names, thumbs, open);
+        tiles(ui, *m, &list[..shown], x0, side_w, 4, !right, r.year, names, thumbs, open);
         if list.len() > MONTH_TILES {
             let (b, _) = ui.allocate_exact_size(vec2(avail, 32.0), Sense::hover());
             let text = if more.contains(m) { "Show less".to_string() } else { format!("Show {} more", list.len() - MONTH_TILES) };
@@ -1044,7 +1082,7 @@ fn played_grid(ui: &mut Ui, r: &Replay, names: &HashMap<i64, &Game>, thumbs: &mu
     let avail = ui.available_width();
     let cols = ((avail + 10.0) / 160.0).floor().max(2.0) as usize;
     let shown = if more.contains(&GRID) { r.played.len() } else { r.played.len().min(GRID_TILES) };
-    tiles(ui, &r.played[..shown], ui.cursor().left(), avail, cols, false, r.year, names, thumbs, open);
+    tiles(ui, GRID, &r.played[..shown], ui.cursor().left(), avail, cols, false, r.year, names, thumbs, open);
     if r.played.len() > GRID_TILES {
         let text = if more.contains(&GRID) { "Show less".to_string() } else { format!("Show {} more", r.played.len() - GRID_TILES) };
         ui.vertical_centered(|ui| {
@@ -1058,13 +1096,13 @@ fn played_grid(ui: &mut Ui, r: &Replay, names: &HashMap<i64, &Game>, thumbs: &mu
 /// Covers in rows of `cols` within `x0..x0 + w` (right-aligned for the timeline's left side): a tag when first played
 /// this year and the share at the bottom.
 #[allow(clippy::too_many_arguments)]
-fn tiles(ui: &mut Ui, list: &[crate::replay::Played], x0: f32, w: f32, cols: usize, align_right: bool, year: i64, names: &HashMap<i64, &Game>, thumbs: &mut ThumbCache, open: &mut Open) {
+fn tiles(ui: &mut Ui, salt: usize, list: &[crate::replay::Played], x0: f32, w: f32, cols: usize, align_right: bool, year: i64, names: &HashMap<i64, &Game>, thumbs: &mut ThumbCache, open: &mut Open) {
     let gap = 8.0;
     let ppp = ui.ctx().pixels_per_point();
     let tw = ((w - gap * (cols - 1) as f32) / cols as f32).min(190.0).floor();
     let th = (tw * 1.5).round();
     let avail = ui.available_width();
-    for chunk in list.chunks(cols) {
+    for (ci, chunk) in list.chunks(cols).enumerate() {
         let (row, _) = ui.allocate_exact_size(vec2(avail, th + gap), Sense::hover());
         if !ui.is_rect_visible(row) {
             continue;
@@ -1074,7 +1112,7 @@ fn tiles(ui: &mut Ui, list: &[crate::replay::Played], x0: f32, w: f32, cols: usi
         for (i, p) in chunk.iter().enumerate() {
             let Some(g) = names.get(&p.id) else { continue };
             let r = Rect::from_min_size(egui::emath::GuiRounding::round_to_pixels(pos2(start + (tw + gap) * i as f32, row.top()), ppp), vec2(tw, th));
-            let resp = ui.interact(r, ui.scope_id().with(("replay_played", p.id, row.top() as i64)), Sense::click());
+            let resp = ui.interact(r, ui.scope_id().with(("replay_played", salt, ci * cols + i)), Sense::click());
             match thumbs.get(g.id, g.has_cover) {
                 Some(t) => egui::Image::from_texture(t).corner_radius(4).paint_at(ui, r),
                 None => {
@@ -1175,6 +1213,24 @@ mod tests {
     use crate::replay::tests::at;
 
     #[test]
+    fn two_widths_of_one_image_live_together() {
+        let ctx = egui::Context::default();
+        let mut im = Images::new(&ctx);
+        let p = PathBuf::from("missing.png");
+        im.get(p.clone(), 1600, None);
+        im.get(p.clone(), 256, None);
+        for _ in 0..300 {
+            im.poll(&ctx);
+            im.get(p.clone(), 256, None);
+            if im.frame < 100 {
+                im.get(p.clone(), 1600, None);
+            }
+        }
+        assert!(im.tex.contains_key(&(p.clone(), 256)));
+        assert!(!im.tex.contains_key(&(p, 1600)), "an unused width goes");
+    }
+
+    #[test]
     fn draws_a_full_year() {
         let ctx = egui::Context::default();
         let dir = std::env::temp_dir().join(format!("gamut-replay-{}", std::process::id()));
@@ -1192,7 +1248,7 @@ mod tests {
             sessions: (1..12).flat_map(|i| (0..i).map(move |k| (i, at(2026, (k % 12 + 1) as usize, 3 + k, 21), 40 + k * 5, k % 2))).collect(),
             unlocks: (1..6).map(|i| (i, format!("Ach {i}"), at(2026, 4, i, 10), Some(i as f64 * 3.0), String::new())).collect(),
             sets: vec![(2, 10, at(2026, 5, 1, 0))],
-            status: vec![(1, "Beaten".into(), at(2026, 6, 1, 0))],
+            status: vec![(1, "Beaten".into(), at(2026, 6, 1, 0), String::new(), false)],
             status_since: Some(at(2025, 1, 1, 0)),
             since: Some(at(2024, 1, 1, 0)),
             shots: (0..7).map(|i| Shot { game_id: 1 + i % 3, path: dir.join(format!("{i}.png")), thumb: None, taken: at(2026, 3 + i as usize, 2, 12), steam: false }).collect(),

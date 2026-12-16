@@ -200,11 +200,7 @@ impl Library {
              -- Completion status changes (Replay); quiet = set in bulk by an import, so not dated by it.
              CREATE TABLE IF NOT EXISTS status_log (game_id INTEGER NOT NULL, status TEXT NOT NULL, at INTEGER NOT NULL,
                  quiet INTEGER NOT NULL DEFAULT 0);
-             CREATE INDEX IF NOT EXISTS status_log_at ON status_log(at);
-             CREATE TRIGGER IF NOT EXISTS status_logged AFTER UPDATE OF completion ON games
-                 WHEN COALESCE(TRIM(NEW.completion), '') <> COALESCE(TRIM(OLD.completion), '')
-                 BEGIN INSERT INTO status_log (game_id, status, at)
-                     VALUES (NEW.id, COALESCE(TRIM(NEW.completion), ''), CAST(strftime('%s', 'now') AS INTEGER)); END;",
+             CREATE INDEX IF NOT EXISTS status_log_at ON status_log(at);",
         )?;
         for (table, col, ty) in [
             ("collections", "steam", "TEXT"),
@@ -214,12 +210,27 @@ impl Library {
             ("achievement_state", "stamp", "TEXT"),
             // When a scan last saw the game running (0 = its session is over): growth then continues that session.
             ("steam_seen", "running_at", "INTEGER NOT NULL DEFAULT 0"),
+            // The status before the change (NULL in rows logged before it was kept).
+            ("status_log", "old", "TEXT"),
         ] {
             let has = conn.query_row("SELECT count(*) FROM pragma_table_info(?1) WHERE name = ?2", [table, col], |r| r.get::<_, i64>(0))?;
             if has == 0 {
                 // Another handle may have added it meanwhile.
                 let _ = conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {col} {ty}"), []);
             }
+        }
+        // The trigger, made again when it predates the `old` column.
+        let trigger: Option<String> = conn.query_row("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'status_logged'", [], |r| r.get(0)).optional()?;
+        if !trigger.is_some_and(|t| t.contains("at, old)")) {
+            conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 DROP TRIGGER IF EXISTS status_logged;
+                 CREATE TRIGGER status_logged AFTER UPDATE OF completion ON games
+                     WHEN COALESCE(TRIM(NEW.completion), '') <> COALESCE(TRIM(OLD.completion), '')
+                     BEGIN INSERT INTO status_log (game_id, status, at, old)
+                         VALUES (NEW.id, COALESCE(TRIM(NEW.completion), ''), CAST(strftime('%s', 'now') AS INTEGER), COALESCE(TRIM(OLD.completion), '')); END;
+                 COMMIT;",
+            )?;
         }
         // When status logging began (Replay dates older finishes by last play).
         conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('status_log_since', ?1)", [crate::now()])?;
@@ -1610,10 +1621,10 @@ impl Library {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Status changes from `since` on that weren't bulk imports: (game id, status, unix time), oldest first.
-    pub fn status_changes(&self, since: i64) -> Result<Vec<(i64, String, i64)>> {
-        let mut st = self.conn.prepare("SELECT game_id, status, at FROM status_log WHERE at >= ?1 AND quiet = 0 ORDER BY at, rowid")?;
-        let rows = st.query_map([since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    /// Status changes from `since` on, oldest first: (game id, status, unix time, status before, made in bulk by an import).
+    pub fn status_changes(&self, since: i64) -> Result<Vec<(i64, String, i64, String, bool)>> {
+        let mut st = self.conn.prepare("SELECT game_id, status, at, COALESCE(old, ''), quiet FROM status_log WHERE at >= ?1 ORDER BY at, rowid")?;
+        let rows = st.query_map([since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get::<_, i64>(4)? != 0)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -1855,15 +1866,20 @@ mod tests {
         set(&lib, ids[0], "Beaten");
         set(&lib, ids[0], " Beaten ");
         set(&lib, ids[0], "Completed");
-        let log = lib.status_changes(0).unwrap();
-        assert_eq!(log.iter().map(|l| l.1.as_str()).collect::<Vec<_>>(), ["Beaten", "Completed"]);
-        // A bulk Steam "Finished" sync isn't dated; a single newly finished game is.
+        let dated = |lib: &Library| lib.status_changes(0).unwrap().into_iter().filter(|l| !l.4).collect::<Vec<_>>();
+        let log = dated(&lib);
+        assert_eq!(log.iter().map(|l| (l.1.as_str(), l.3.as_str())).collect::<Vec<_>>(), [("Beaten", ""), ("Completed", "Beaten")]);
+        // A bulk Steam "Finished" sync is marked quiet; a single newly finished game isn't.
         assert_eq!(lib.mark_beaten(&ids[1..6]).unwrap(), 5);
-        assert_eq!(lib.status_changes(0).unwrap().len(), 2);
+        assert_eq!((dated(&lib).len(), lib.status_changes(0).unwrap().len()), (2, 7));
         lib.conn.execute("DELETE FROM steam_beaten", []).unwrap();
         set(&lib, ids[1], "Playing");
         assert_eq!(lib.mark_beaten(&ids[1..2]).unwrap(), 1);
-        assert_eq!(lib.status_changes(0).unwrap().len(), 4);
+        assert_eq!(dated(&lib).len(), 4);
+        // Opening again keeps the trigger (and doesn't log twice).
+        drop(Library::open(&dir.join("t.db")).unwrap());
+        set(&lib, ids[2], "Playing");
+        assert_eq!(dated(&lib).len(), 5);
         assert!(lib.logging_since("status_log_since").unwrap().is_some());
         lib.delete(ids[0]).unwrap();
         assert!(lib.status_changes(0).unwrap().iter().all(|l| l.0 != ids[0]));
