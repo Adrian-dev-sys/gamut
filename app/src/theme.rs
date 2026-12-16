@@ -559,6 +559,20 @@ pub fn paint_backdrop(ctx: &Context) {
 }
 
 /// Round "back to top" button in a scroll area's corner once it's scrolled past ~1.5 screens; true when clicked.
+/// A scroll area that jumps to its top after `to_top_after` saw the button clicked (state kept by `key`).
+pub fn to_top_area(ui: &egui::Ui, area: egui::ScrollArea, key: impl std::hash::Hash + std::fmt::Debug) -> egui::ScrollArea {
+    let id = egui::Id::unique("to_top_jump").with(key);
+    if ui.data_mut(|d| d.remove_temp::<bool>(id)).unwrap_or(false) { area.vertical_scroll_offset(0.0) } else { area }
+}
+
+/// The go-to-top button for a scroll area made with `to_top_area` and the same `key`.
+pub fn to_top_after<R>(ui: &mut egui::Ui, out: &egui::scroll_area::ScrollAreaOutput<R>, key: impl std::hash::Hash + std::fmt::Debug) {
+    if to_top_button(ui, out.inner_rect, out.state.clamped_offset().y) {
+        ui.data_mut(|d| d.insert_temp(egui::Id::unique("to_top_jump").with(key), true));
+        ui.ctx().request_repaint();
+    }
+}
+
 pub fn to_top_button(ui: &mut egui::Ui, view: egui::Rect, offset: f32) -> bool {
     if offset < view.height() * 1.5 {
         return false;

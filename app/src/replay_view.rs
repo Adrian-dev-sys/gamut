@@ -7,7 +7,7 @@ use crossbeam_channel::{unbounded, Receiver, Sender};
 use egui::{pos2, vec2, Align2, Color32, ColorImage, FontId, Mesh, Rect, RichText, Sense, Shape, Stroke, TextureHandle, Ui};
 use gamut_core::screenshots::Shot;
 use gamut_core::{Game, Library, Paths};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 /// Top games' colors after the accent, in this order; the rest is gray. Checked for color-blind separation on the card.
@@ -109,6 +109,9 @@ pub struct ReplayView {
     pub stale: bool,
     /// Screenshots to open in the viewer, and which one.
     pub view_shot: Option<(Vec<PathBuf>, usize)>,
+    /// The played games as a grid (else a timeline), and the months (or `GRID`) shown in full.
+    games_grid: bool,
+    more: HashSet<usize>,
 }
 
 /// Today's local day and the unix → local function.
@@ -131,6 +134,8 @@ impl ReplayView {
             saved_rx,
             stale: false,
             view_shot: None,
+            games_grid: false,
+            more: HashSet::new(),
         };
         v.reload(lib, games, shots, None);
         v
@@ -242,6 +247,22 @@ pub fn show(ui: &mut Ui, v: &mut ReplayView, games: &[Game], thumbs: &mut ThumbC
                 top_game(ui, i, t, g, &mut v.images, paths, open);
             }
         }
+    }
+
+    // Every game played.
+    if !r.played.is_empty() {
+        section(ui, &format!("Explore the games you played in {}", r.year), &format!("{} in all", plural(r.played.len() as i64, "game")));
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut v.games_grid, false, "Timeline");
+            ui.selectable_value(&mut v.games_grid, true, "Grid");
+        });
+        ui.add_space(10.0);
+        if v.games_grid {
+            played_grid(ui, r, &names, thumbs, &mut v.more, open);
+        } else {
+            timeline(ui, r, &names, thumbs, &mut v.more, open);
+        }
+        ui.add_space(GAP);
     }
 
     // Months.
@@ -968,6 +989,132 @@ fn moment_cards(ui: &mut Ui, list: &[MomentCard], names: &HashMap<i64, &Game>, i
     }
 }
 
+/// How many tiles a month (or the grid) shows before "Show more".
+const MONTH_TILES: usize = 8;
+const GRID_TILES: usize = 24;
+/// `more` key for the grid.
+const GRID: usize = usize::MAX;
+const MONTHS_LONG: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/// Months down a dotted line, alternating sides when there's room, each with its games.
+fn timeline(ui: &mut Ui, r: &Replay, names: &HashMap<i64, &Game>, thumbs: &mut ThumbCache, more: &mut HashSet<usize>, open: &mut Open) {
+    let avail = ui.available_width();
+    let two = avail >= 900.0;
+    let left = ui.cursor().left();
+    let line_x = if two { left + (avail / 2.0).round() } else { left + 8.0 };
+    let side_w = if two { avail / 2.0 - 28.0 } else { avail - 36.0 };
+    let top = ui.cursor().top();
+    let line_col = ACCENT().lerp_to_gamma(Color32::WHITE, 0.25);
+    for (k, (m, list)) in r.timeline.iter().enumerate() {
+        let right = !two || k % 2 == 0;
+        let x0 = if right { line_x + 22.0 } else { line_x - 22.0 - side_w };
+        // Month name, underlined, with a tick to the line.
+        let (row, _) = ui.allocate_exact_size(vec2(avail, 34.0), Sense::hover());
+        let label = ui.painter().layout_no_wrap(MONTHS_LONG[*m].to_uppercase(), theme::bold(theme::body() + 3.0), TEXT());
+        let lw = label.size().x;
+        let lx = if right { x0 } else { x0 + side_w - lw };
+        let ly = row.top() + 4.0;
+        ui.painter().line_segment([pos2(lx, ly + label.size().y + 3.0), pos2(lx + lw, ly + label.size().y + 3.0)], Stroke::new(2.0, line_col));
+        let tick_y = ly + label.size().y + 3.0;
+        ui.painter().line_segment([pos2(line_x, tick_y), pos2(if right { lx } else { lx + lw }, tick_y)], Stroke::new(1.0, line_col.gamma_multiply(0.5)));
+        ui.painter().galley(pos2(lx, ly), label, TEXT());
+        let shown = if more.contains(m) { list.len() } else { list.len().min(MONTH_TILES) };
+        tiles(ui, &list[..shown], x0, side_w, 4, !right, r.year, names, thumbs, open);
+        if list.len() > MONTH_TILES {
+            let (b, _) = ui.allocate_exact_size(vec2(avail, 32.0), Sense::hover());
+            let text = if more.contains(m) { "Show less".to_string() } else { format!("Show {} more", list.len() - MONTH_TILES) };
+            let at = Rect::from_center_size(pos2(x0 + side_w / 2.0, b.center().y), vec2(130.0, 28.0));
+            if ui.put(at, egui::Button::new(text)).clicked() && !more.remove(m) {
+                more.insert(*m);
+            }
+        }
+        ui.add_space(14.0);
+    }
+    // The line, dotted, behind it all.
+    let bottom = ui.cursor().top();
+    let mut y = top;
+    while y < bottom {
+        ui.painter().circle_filled(pos2(line_x, y), 1.6, line_col);
+        y += 7.0;
+    }
+}
+
+/// Every game played this year, most played first.
+fn played_grid(ui: &mut Ui, r: &Replay, names: &HashMap<i64, &Game>, thumbs: &mut ThumbCache, more: &mut HashSet<usize>, open: &mut Open) {
+    let avail = ui.available_width();
+    let cols = ((avail + 10.0) / 160.0).floor().max(2.0) as usize;
+    let shown = if more.contains(&GRID) { r.played.len() } else { r.played.len().min(GRID_TILES) };
+    tiles(ui, &r.played[..shown], ui.cursor().left(), avail, cols, false, r.year, names, thumbs, open);
+    if r.played.len() > GRID_TILES {
+        let text = if more.contains(&GRID) { "Show less".to_string() } else { format!("Show {} more", r.played.len() - GRID_TILES) };
+        ui.vertical_centered(|ui| {
+            if ui.button(text).clicked() && !more.remove(&GRID) {
+                more.insert(GRID);
+            }
+        });
+    }
+}
+
+/// Covers in rows of `cols` within `x0..x0 + w` (right-aligned for the timeline's left side): a tag when first played
+/// this year and the share at the bottom.
+#[allow(clippy::too_many_arguments)]
+fn tiles(ui: &mut Ui, list: &[crate::replay::Played], x0: f32, w: f32, cols: usize, align_right: bool, year: i64, names: &HashMap<i64, &Game>, thumbs: &mut ThumbCache, open: &mut Open) {
+    let gap = 8.0;
+    let ppp = ui.ctx().pixels_per_point();
+    let tw = ((w - gap * (cols - 1) as f32) / cols as f32).min(190.0).floor();
+    let th = (tw * 1.5).round();
+    let avail = ui.available_width();
+    for chunk in list.chunks(cols) {
+        let (row, _) = ui.allocate_exact_size(vec2(avail, th + gap), Sense::hover());
+        if !ui.is_rect_visible(row) {
+            continue;
+        }
+        // The left side's short rows hug the line.
+        let start = if align_right { x0 + w - (tw + gap) * chunk.len() as f32 + gap } else { x0 };
+        for (i, p) in chunk.iter().enumerate() {
+            let Some(g) = names.get(&p.id) else { continue };
+            let r = Rect::from_min_size(egui::emath::GuiRounding::round_to_pixels(pos2(start + (tw + gap) * i as f32, row.top()), ppp), vec2(tw, th));
+            let resp = ui.interact(r, ui.scope_id().with(("replay_played", p.id, row.top() as i64)), Sense::click());
+            match thumbs.get(g.id, g.has_cover) {
+                Some(t) => egui::Image::from_texture(t).corner_radius(4).paint_at(ui, r),
+                None => {
+                    ui.painter().rect_filled(r, 4.0, CARD_HI());
+                    let name = fit(ui, &g.name, theme::bold(13.0), TEXT_DIM(), r.width() - 12.0);
+                    ui.painter().galley(r.center() - name.size() / 2.0, name, TEXT_DIM());
+                }
+            }
+            if p.new {
+                let t = ui.painter().layout_no_wrap(format!("FIRST PLAYED IN {year}"), theme::bold(10.0), Color32::WHITE);
+                let tag = Rect::from_center_size(pos2(r.center().x, r.top() + 2.0 + 9.0), vec2((t.size().x + 14.0).min(r.width() - 6.0), 18.0));
+                ui.painter().rect_filled(tag, 2.0, ACCENT());
+                ui.painter().galley(tag.center() - t.size() / 2.0, t, Color32::WHITE);
+            }
+            let share = if p.no_time.is_some() {
+                "?".to_string()
+            } else if p.estimated {
+                format!("~{}", pct_text(p.share))
+            } else {
+                pct_text(p.share)
+            };
+            let t = ui.painter().layout_no_wrap(share, theme::bold(12.5), Color32::from_gray(25));
+            let pill = Rect::from_center_size(pos2(r.center().x, r.bottom() - 6.0 - 10.0), t.size() + vec2(14.0, 6.0));
+            ui.painter().rect_filled(pill, 4.0, Color32::from_white_alpha(235));
+            ui.painter().galley(pill.center() - t.size() / 2.0, t, Color32::from_gray(25));
+            if resp.hovered() {
+                ui.painter().rect_stroke(r, 4.0, Stroke::new(2.0, ACCENT()), egui::StrokeKind::Outside);
+            }
+            let est = if p.estimated { " (estimated)" } else { "" };
+            let tip = match p.no_time {
+                Some(d) => format!("{}\nPlayed by {}; Gamut has no playtime for it this year", g.name, date(d)),
+                None => format!("{}\n{}{est} · {}", g.name, hours(p.minutes), pct_text(p.share)),
+            };
+            if resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                *open = Some(p.id);
+            }
+        }
+    }
+}
+
 /// A rare achievement: its icon, name, how rare, the game and the day.
 fn rare_row(ui: &mut Ui, a: &crate::replay::Rare, game: &str, open: &mut Open) {
     const ICON: f32 = 44.0;
@@ -1052,11 +1199,12 @@ mod tests {
             ..Default::default()
         };
         let (saved_tx, saved_rx) = unbounded();
-        let mut v = ReplayView { data, r: Replay::default(), canon: HashMap::new(), images: Images::new(&ctx), card: Rect::NOTHING, capture: Capture::Idle, saved: None, saved_tx, saved_rx, stale: false, view_shot: None };
+        let mut v = ReplayView { data, r: Replay::default(), canon: HashMap::new(), images: Images::new(&ctx), card: Rect::NOTHING, capture: Capture::Idle, saved: None, saved_tx, saved_rx, stale: false, view_shot: None, games_grid: false, more: HashSet::new() };
         v.r = Replay::build(&v.data, &games, &|i| i, Some(2026), at(2026, 12, 16, 0) / DAY_SECS, &|t| t);
         assert_eq!(v.r.top.len(), 5);
         assert_eq!(v.r.shots.len(), 7);
-        for w in [300.0, 800.0, 1200.0, 1900.0] {
+        for (i, w) in [300.0, 800.0, 1200.0, 1900.0, 1200.0].into_iter().enumerate() {
+            v.games_grid = i == 4;
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(w, 9000.0))), ..Default::default() };
             let mut open = None;
             ctx.run_ui(input, |ui| show(ui, &mut v, &games, &mut thumbs, &paths, &mut open)).textures_delta.clear();

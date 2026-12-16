@@ -23,6 +23,11 @@ the year not over yet.
   its covers to decode and the scroll to stop (same rect two frames), takes a viewport screenshot (`Context::request_screenshot`), crops it by rect × pixels-per-point and saves
   `Pictures\Gamut\Replay\Gamut Replay <year>.png` on a worker thread. Gives up with a message when the card is taller than the
   view or nothing arrives in 6 s. The PNG's size follows the window width and display scale.
+- **Games you played** (`timeline`, `played_grid`): Timeline = months with play down a dotted line, alternating sides at
+  900 px and wider, each month's games by its playtime (8, then Show more); Grid = the year's games (24, then Show more).
+  Tiles: cover, "FIRST PLAYED IN <year>" tag (new to you, in the month of its first play), share of the month/year, "~" when
+  estimated. Data: `Replay::timeline` / `played`. Games played that year with no time known (finished then, or last
+  played then before recording) are added too (`Played::no_time`), in the month of that day, with "?" for the share.
 - **Share card**: the top game's hero behind it (shaded), part of the capture's readiness check.
 - **Layout**: banners and moment cards share `art` (one 1600 px decode per image, cached in `Images`) and a dark ramp texture
   painted with the same corner radius, so no edge of the art shows past it. Games in lists are cover cards (`game_grid`) with a

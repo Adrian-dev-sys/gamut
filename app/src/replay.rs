@@ -105,6 +105,19 @@ pub struct Finished {
     pub hltb: Option<String>,
 }
 
+/// A game in the played list: its shown version, minutes, share of the month (or year) and whether it was first played then.
+#[derive(Default, Clone)]
+pub struct Played {
+    pub id: i64,
+    pub minutes: f32,
+    pub share: f32,
+    pub new: bool,
+    /// Some of the minutes are estimated.
+    pub estimated: bool,
+    /// Played (finished, or last played) this year with no time known: the day.
+    pub no_time: Option<i64>,
+}
+
 /// One "moment": a game, a headline and a note.
 #[derive(Default, Clone)]
 pub struct Moment {
@@ -150,6 +163,10 @@ pub struct Replay {
     pub one_sitting: Vec<Moment>,
     pub returned: Vec<Moment>,
     pub series: Option<(String, f32, Vec<i64>)>,
+    /// Months with play (0-based), each with its games, the most played first.
+    pub timeline: Vec<(usize, Vec<Played>)>,
+    /// Every game played this year, the most played first.
+    pub played: Vec<Played>,
     pub shots: Vec<Shot>,
     pub shot_count: usize,
     /// (what, this year, last year), only when last year was recorded.
@@ -315,6 +332,32 @@ impl Replay {
         // Played for the first time this year: first session here, and no play from before recording.
         let is_new = |g: i64| first.get(&g).is_some_and(|f| in_year(*f)) && owned.get(&g).copied().unwrap_or(0) <= recorded.get(&g).copied().unwrap_or(0) + 60;
         let new_games: Vec<i64> = by_game.keys().copied().filter(|g| is_new(*g)).collect();
+
+        // Every game, per month and for the year.
+        let mut est: HashSet<(usize, i64)> = HashSet::new();
+        for s in year_sessions.iter().filter(|s| s.3 == EST) {
+            est.insert((ymd(day_of(s.1)).1 - 1, s.0));
+        }
+        let sorted = |m: &HashMap<i64, f32>, total: f32, month: Option<usize>| {
+            let mut v: Vec<Played> = m
+                .iter()
+                .map(|(&g, &min)| Played {
+                    id: disp(g),
+                    minutes: min,
+                    share: pct(min, total),
+                    new: is_new(g) && month.is_none_or(|i| first.get(&g).is_some_and(|f| ymd(*f).1 - 1 == i)),
+                    estimated: match month {
+                        Some(i) => est.contains(&(i, g)),
+                        None => (0..12).any(|i| est.contains(&(i, g))),
+                    },
+                    no_time: None,
+                })
+                .collect();
+            v.sort_by(|a, b| b.minutes.total_cmp(&a.minutes).then(a.id.cmp(&b.id)));
+            v
+        };
+        r.timeline = by_month.iter().enumerate().filter(|m| !m.1.is_empty()).map(|(i, m)| (i, sorted(m, m.values().sum(), Some(i)))).collect();
+        r.played = sorted(&by_game, total, None);
 
         // Top 5.
         let mut ranked: Vec<(i64, f32)> = by_game.iter().map(|(g, m)| (*g, *m)).collect();
@@ -507,6 +550,31 @@ impl Replay {
         }
         finished.sort_by_key(|f| (f.day, f.id));
         r.finished = finished;
+
+        // Played this year without any time for it: finished then, or last played then before recording began.
+        let mut no_time: HashMap<i64, (i64, i64)> = HashMap::new();
+        for f in &r.finished {
+            no_time.insert(canon(f.id), (f.id, f.day));
+        }
+        let rec = since.unwrap_or(i64::MAX);
+        for g in names.values().filter(|g| g.last_played > 0 && g.playtime_min > 0) {
+            let d = day(g.last_played);
+            if in_year(d) && d < rec {
+                no_time.entry(canon(g.id)).or_insert((g.id, d));
+            }
+        }
+        let mut extra: Vec<(i64, i64)> = no_time.into_iter().filter(|(c, _)| !by_game.contains_key(c)).map(|(_, v)| v).collect();
+        extra.sort_by_key(|e| (e.1, e.0));
+        for (id, d) in extra {
+            let p = Played { id, no_time: Some(d), ..Default::default() };
+            r.played.push(p.clone());
+            let m = ymd(d).1 - 1;
+            match r.timeline.iter_mut().find(|t| t.0 == m) {
+                Some(t) => t.1.push(p),
+                None => r.timeline.push((m, vec![p])),
+            }
+        }
+        r.timeline.sort_by_key(|t| t.0);
 
         // Backlog finally started: first played this year, owned since an earlier year.
         let mut backlog: Vec<(i64, i64)> = new_games.iter().filter_map(|&g| {
@@ -759,6 +827,14 @@ pub(crate) mod tests {
         assert!(r.notes.iter().any(|n| n.contains("isn't over")));
         assert!(!r.compare.is_empty());
         assert_eq!(r.months[0].total, 600.0);
+        assert_eq!(r.timeline.iter().map(|t| t.0).collect::<Vec<_>>(), [0, 1, 2]);
+        assert!(r.timeline[0].1[0].new && r.timeline[0].1[0].share == 100.0);
+        assert_eq!(r.played.len(), 3);
+        // Last played in 2022, before recording: listed without time.
+        games[2].last_played = at(2022, 5, 1, 0);
+        let old = Replay::build(&data, &games, &canon, Some(2022), at(2026, 12, 16, 0) / DAY, &UTC);
+        assert_eq!(old.played.iter().map(|p| (p.id, p.no_time.is_some())).collect::<Vec<_>>(), [(3, true)]);
+        assert_eq!(old.timeline.iter().map(|t| t.0).collect::<Vec<_>>(), [4]);
     }
 
     #[test]

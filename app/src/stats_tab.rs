@@ -522,7 +522,9 @@ pub fn show(ui: &mut Ui, st: &mut Stats, games: &[Game], thumbs: &mut ThumbCache
     thumbs.set_width((COVER_W * ui.ctx().pixels_per_point()).round() as u32);
     let mut open = None;
     // Each view keeps its own scroll position.
-    egui::ScrollArea::vertical().id_salt(("stats_tab", st.view as u8)).auto_shrink([false, false]).show(ui, |ui| {
+    let key = ("stats_tab", st.view as u8);
+    let area = theme::to_top_area(ui, egui::ScrollArea::vertical().id_salt(key).auto_shrink([false, false]), key);
+    let out = area.show(ui, |ui| {
         crate::ach_tab::page(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.add_space(10.0);
@@ -559,6 +561,7 @@ pub fn show(ui: &mut Ui, st: &mut Stats, games: &[Game], thumbs: &mut ThumbCache
             ui.add_space(28.0);
         });
     });
+    theme::to_top_after(ui, &out, key);
     open
 }
 

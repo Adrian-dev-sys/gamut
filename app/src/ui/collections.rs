@@ -546,7 +546,7 @@ fn tiles(ui: &mut Ui, colls: &[Collection], ids: &[Option<i64>], stats: &Stats, 
         let n = colls.len();
         ui.label(RichText::new(format!("{n} collection{}", if n == 1 { "" } else { "s" })).color(TEXT_DIM()));
     });
-    ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
+    let out = theme::to_top_area(ui, ScrollArea::vertical().auto_shrink([false; 2]), "collections").show(ui, |ui| {
         // Room for the hover lift and cursor outline above the first row.
         ui.add_space(10.0);
         ui.spacing_mut().item_spacing.y = GAP;
@@ -591,6 +591,7 @@ fn tiles(ui: &mut Ui, colls: &[Collection], ids: &[Option<i64>], stats: &Stats, 
         }
         ui.add_space(4.0);
     });
+    theme::to_top_after(ui, &out, "collections");
     (cols, click)
 }
 
