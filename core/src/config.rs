@@ -125,6 +125,8 @@ pub struct Config {
     pub scanners: Vec<crate::scanner::Scanner>,
     /// Emulator scanner.
     pub roms: crate::roms::RomScan,
+    /// Steam Deck (Gamut Recorder) connection.
+    pub deck: crate::deck::Settings,
 }
 
 /// A program in the Tools menu.

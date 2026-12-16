@@ -7,12 +7,13 @@ use crate::theme::TEXT;
 use egui::containers::menu::{MenuButton, MenuConfig};
 use egui::containers::{Popup, PopupCloseBehavior};
 
-const FILTER_LABELS: [(Filter, &str); 6] = [
+const FILTER_LABELS: [(Filter, &str); 7] = [
     (Filter::All, "All games"),
     (Filter::Installed, "Installed"),
     (Filter::Favorites, "Favorites"),
     (Filter::Steam, "Steam"),
     (Filter::Custom, "Custom"),
+    (Filter::Deck, "Steam Deck"),
     (Filter::Hidden, "Hidden"),
 ];
 const TABS: [&str; 5] = ["Library", "Collections", "Achievements", "Statistics", "Screenshots"];
@@ -61,6 +62,8 @@ struct Controls<'a> {
     card_w: &'a mut f32,
     shown: usize,
     count: String,
+    /// Any game played on the Steam Deck (its filter shows only then).
+    deck: bool,
 }
 
 impl Controls<'_> {
@@ -470,7 +473,12 @@ fn panel(ui: &mut Ui, c: &mut Controls) -> bool {
     });
     ui.horizontal_wrapped(|ui| {
         for (f, label) in FILTER_LABELS {
-            ui.selectable_value(c.filter, f, label);
+            if f != Filter::Deck || c.deck || *c.filter == Filter::Deck {
+                let r = ui.selectable_value(c.filter, f, label);
+                if f == Filter::Deck {
+                    r.on_hover_text("Games with play recorded on the Steam Deck");
+                }
+            }
         }
     });
     ui.add_space(4.0);
@@ -644,6 +652,7 @@ impl GamutApp {
             card_w: &mut card_w,
             shown,
             count: count_text(shown, all, narrowed),
+            deck: self.games.iter().any(|g| g.on_deck),
         });
         let tools: Vec<String> = self.cfg.read().unwrap().menu_tools().map(|t| t.label()).collect();
         let asks = bar(ui, Some(tab), controls, scanning, shown > 0, &tools);
@@ -874,6 +883,7 @@ mod tests {
                 card_w: &mut self.card_w,
                 shown: 128,
                 count: count_text(128, 2950, true),
+                deck: true,
             }
         }
     }

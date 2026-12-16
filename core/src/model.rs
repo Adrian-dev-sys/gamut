@@ -53,6 +53,8 @@ pub struct Game {
     pub meta_state: i32,
     pub favorite: bool,
     pub hidden: bool,
+    /// Has sessions from the Steam Deck (not stored: filled by `Library::all`).
+    pub on_deck: bool,
     pub added: i64,
     /// Playnite's game id when imported from Playnite (re-imports update the same row).
     pub playnite_id: Option<String>,
@@ -157,6 +159,7 @@ impl Game {
             meta_state: state::PENDING,
             favorite: false,
             hidden: false,
+            on_deck: false,
             added: crate::now(),
             playnite_id: None,
             platform: None,

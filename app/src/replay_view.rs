@@ -376,6 +376,15 @@ pub fn show(ui: &mut Ui, v: &mut ReplayView, games: &[Game], thumbs: &mut ThumbC
         }
     });
 
+    if let Some(d) = &r.deck {
+        card(ui, "On the Steam Deck", "Recorded by Gamut Recorder", 0.0, |ui| {
+            heading(ui, &format!("{} on the Deck · {} of your play this year", hours(d.minutes), crate::replay::pct_text(d.share)));
+            ui.label(theme::note(&format!("{} on {}", plural(d.sessions as i64, "session"), plural(d.days as i64, "day"))));
+            let list: Vec<CardItem> = d.games.iter().take(12).map(|(g, m)| CardItem { id: *g, badge: String::new(), lines: [hours(*m), String::new()] }).collect();
+            game_grid(ui, &list, &names, thumbs, open);
+        });
+    }
+
     // Backlog.
     card(ui, "Your backlog", "", 0.0, |ui| {
         heading(ui, &format!("Finished this year: {}", r.finished.len()));
@@ -1245,7 +1254,7 @@ mod tests {
         }).collect();
         games[0].completion = Some("Beaten".into());
         let data = Data {
-            sessions: (1..12).flat_map(|i| (0..i).map(move |k| (i, at(2026, (k % 12 + 1) as usize, 3 + k, 21), 40 + k * 5, k % 2))).collect(),
+            sessions: (1..12).flat_map(|i| (0..i).map(move |k| (i, at(2026, (k % 12 + 1) as usize, 3 + k, 21), 40 + k * 5, [0, 1, gamut_core::deck::KIND][k as usize % 3]))).collect(),
             unlocks: (1..6).map(|i| (i, format!("Ach {i}"), at(2026, 4, i, 10), Some(i as f64 * 3.0), String::new())).collect(),
             sets: vec![(2, 10, at(2026, 5, 1, 0))],
             status: vec![(1, "Beaten".into(), at(2026, 6, 1, 0), String::new(), false)],

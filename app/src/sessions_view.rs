@@ -9,7 +9,7 @@ const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 pub struct GameSessions {
     pub id: i64,
-    /// (start, minutes, kind), newest first; kind 1 = picked up from Steam's total, 2 = Playnite's Game Activity.
+    /// (start, minutes, kind), newest first; kind 1 = picked up from Steam's total, 2 = Playnite's Game Activity, 4 = Steam Deck.
     list: Vec<(i64, i64, i64)>,
     since: Option<i64>,
     show_all: bool,
@@ -88,7 +88,7 @@ fn row(ui: &mut Ui, local: i64, mins: i64, kind: i64, striped: bool) {
     let hm = |t: i64| format!("{:02}:{:02}", t.rem_euclid(86_400) / 3600, t.rem_euclid(3600) / 60);
     let time = if steam { format!("~{}", hm(local)) } else { format!("{} – {}", hm(local), hm(local + mins * 60)) };
     p.text(at(10.0), egui::Align2::LEFT_CENTER, time, font(b), TEXT_DIM());
-    let src = match kind { 1 => "Steam", 2 => "Playnite", _ => "Gamut" };
+    let src = match kind { 1 => "Steam", 2 => "Playnite", gamut_core::deck::KIND => "Steam Deck", _ => "Gamut" };
     if width > b * 29.0 {
         p.text(at(19.5), egui::Align2::LEFT_CENTER, src, font(b), TEXT_DIM());
     }

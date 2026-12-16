@@ -104,6 +104,24 @@ enum View {
     Replay,
 }
 
+/// Where the play happened (Activity filter).
+#[derive(Clone, Copy, PartialEq)]
+enum Device {
+    All,
+    Pc,
+    Deck,
+}
+
+impl Device {
+    fn has(self, kind: i64) -> bool {
+        match self {
+            Device::All => true,
+            Device::Pc => kind != gamut_core::deck::KIND,
+            Device::Deck => kind == gamut_core::deck::KIND,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Span {
     Days,
@@ -187,8 +205,11 @@ struct Totals {
 pub struct Stats {
     today: i64,
     since: Option<i64>,
-    /// (game id, local start, minutes)
+    /// (game id, local start, minutes) on `device`.
     sessions: Vec<(i64, i64, i64)>,
+    /// Every session with its kind; `sessions` is picked from it.
+    all: Vec<(i64, i64, i64, i64)>,
+    device: Device,
     unlocks: Vec<Item>,
     totals: Totals,
     activity: Activity,
@@ -205,38 +226,40 @@ impl Stats {
     pub fn load(lib: &Library, games: &[Game], now: f64) -> Self {
         let off = &gamut_core::local;
         let today = day_of(off(gamut_core::now()));
-        let sessions = lib.sessions_since(0).unwrap_or_default();
+        let sessions = lib.sessions_with_kind().unwrap_or_default();
         let unlocks = lib.unlock_times().unwrap_or_default();
         let since = lib.stats_since().ok().flatten();
         Stats::build(games, sessions, unlocks, since, (today, off), now)
     }
 
-    fn build(games: &[Game], sessions: Vec<(i64, i64, i64)>, unlocks: Vec<(i64, i64)>, since: Option<i64>, (today, off): (i64, &dyn Fn(i64) -> i64), now: f64) -> Self {
+    fn build(games: &[Game], all: Vec<(i64, i64, i64, i64)>, unlocks: Vec<(i64, i64)>, since: Option<i64>, (today, off): (i64, &dyn Fn(i64) -> i64), now: f64) -> Self {
         let visible: Vec<&Game> = games.iter().filter(|g| !g.hidden).collect();
         let names: Names = visible.iter().map(|g| (g.id, *g)).collect();
-        let sessions: Vec<_> = sessions.into_iter().filter(|s| names.contains_key(&s.0)).map(|(g, t, m)| (g, off(t), m)).collect();
+        let all: Vec<_> = all.into_iter().filter(|s| names.contains_key(&s.0)).map(|(g, t, m, k)| (g, off(t), m, k)).collect();
+        let sessions: Vec<_> = all.iter().map(|s| (s.0, s.1, s.2)).collect();
         let unlocks: Vec<Item> = unlocks.into_iter().filter(|u| names.contains_key(&u.0)).map(|(g, t)| (g, day_of(off(t)), 1.0)).collect();
         let since = since.map(|t| day_of(off(t)));
         let totals = totals(&visible, &names, &sessions, &unlocks, since, (today, off));
         let span = Span::Days;
         let activity = activity(&names, &sessions, &unlocks, span, today);
-        Stats { today, since, sessions, unlocks, totals, activity, view: View::Overview, span, calendar: 0, loaded: now, dirty: false, replay: None }
+        Stats { today, since, sessions, all, device: Device::All, unlocks, totals, activity, view: View::Overview, span, calendar: 0, loaded: now, dirty: false, replay: None }
     }
 
     pub fn refresh(&mut self, lib: &Library, games: &[Game], now: f64) {
-        let (view, span, calendar) = (self.view, self.span, self.calendar);
+        let (view, span, calendar, device) = (self.view, self.span, self.calendar, self.device);
         let replay = self.replay.take().map(|mut r| {
             r.stale = true;
             r
         });
         *self = Stats { view, calendar, replay, ..Stats::load(lib, games, now) };
-        self.set_span(span, games);
+        self.set_span(span, device, games);
     }
 
-    fn set_span(&mut self, span: Span, games: &[Game]) {
-        if span != self.span {
+    fn set_span(&mut self, span: Span, device: Device, games: &[Game]) {
+        if span != self.span || device != self.device {
             let names: Names = games.iter().filter(|g| !g.hidden).map(|g| (g.id, g)).collect();
-            self.span = span;
+            (self.span, self.device) = (span, device);
+            self.sessions = self.all.iter().filter(|s| device.has(s.3)).map(|s| (s.0, s.1, s.2)).collect();
             self.activity = activity(&names, &self.sessions, &self.unlocks, span, self.today);
         }
     }
@@ -528,7 +551,7 @@ pub fn show(ui: &mut Ui, st: &mut Stats, games: &[Game], thumbs: &mut ThumbCache
         crate::ach_tab::page(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.add_space(10.0);
-            let mut span = st.span;
+            let (mut span, mut device) = (st.span, st.device);
             theme::toolbar(ui, |ui| {
                 for (v, label) in [(View::Overview, "Overview"), (View::Activity, "Activity"), (View::Games, "Your games"), (View::Replay, "Replay")] {
                     ui.selectable_value(&mut st.view, v, RichText::new(label).size(theme::body() + 1.0));
@@ -537,6 +560,12 @@ pub fn show(ui: &mut Ui, st: &mut Stats, games: &[Game], thumbs: &mut ThumbCache
                     ui.separator();
                     for (s, label) in [(Span::Days, "30 days"), (Span::Months, "12 months"), (Span::Years, "All years")] {
                         ui.selectable_value(&mut span, s, label);
+                    }
+                    if st.all.iter().any(|s| s.3 == gamut_core::deck::KIND) {
+                        ui.separator();
+                        for (d, label) in [(Device::All, "All devices"), (Device::Pc, "PC"), (Device::Deck, "Steam Deck")] {
+                            ui.selectable_value(&mut device, d, label);
+                        }
                     }
                 }
             });
@@ -557,7 +586,7 @@ pub fn show(ui: &mut Ui, st: &mut Stats, games: &[Game], thumbs: &mut ThumbCache
                 View::Activity => recorded(ui, st, &mut open),
                 View::Games => your_games(ui, &st.totals, thumbs, &mut open),
             }
-            st.set_span(span, games);
+            st.set_span(span, device, games);
             ui.add_space(28.0);
         });
     });
@@ -620,12 +649,15 @@ fn overview(ui: &mut Ui, t: &Totals, thumbs: &mut ThumbCache, open: &mut Option<
 fn recorded(ui: &mut Ui, st: &mut Stats, open: &mut Option<i64>) {
     let a = &st.activity;
     tiles(ui, &a.tiles);
-    let since = st.since.map_or(String::new(), |d| format!("Recorded since {}: games Gamut starts, and Steam's from library scans", date(d)));
+    let since = match st.device {
+        Device::Deck => "Recorded on the Steam Deck by Gamut Recorder (and the PlayTime plugin before it)".to_string(),
+        _ => st.since.map_or(String::new(), |d| format!("Recorded since {}: games Gamut starts, and Steam's from library scans", date(d))),
+    };
     let nothing = "Nothing recorded for this period. Play something and it shows up here.";
     card(ui, "Playtime", &since, 0.0, |ui| {
         if a.play.iter().all(|b| b.value == 0.0) { empty(ui, nothing) } else { column_chart(ui, "play", &a.play, true) }
     });
-    card(ui, "Achievements unlocked", "", 0.0, |ui| {
+    card(ui, "Achievements unlocked", if st.device == Device::All { "" } else { "All devices" }, 0.0, |ui| {
         if st.unlocks.is_empty() {
             empty(ui, "None yet. Add a Steam or RetroAchievements key in Settings, or import games from GOG, Xbox, PlayStation or the EA App.");
         } else if a.unlocks.iter().all(|b| b.value == 0.0) {
@@ -644,7 +676,7 @@ fn recorded(ui: &mut Ui, st: &mut Stats, open: &mut Option<i64>) {
         }
     });
     let mut which = st.calendar;
-    card(ui, "Last 12 months, day by day", "", 0.0, |ui| {
+    card(ui, "Last 12 months, day by day", if st.device == Device::All { "" } else { "All devices" }, 0.0, |ui| {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut which, 0, "Achievements");
             ui.selectable_value(&mut which, 1, "Playtime");
@@ -1071,7 +1103,7 @@ mod tests {
         let hidden = Game { hidden: true, ..game(3, "Hidden", 9999) };
         // Monday 5 January 1970, 23:30, for an hour.
         let start = 4 * DAY + 23 * 3600 + 1800;
-        let st = Stats::build(&[a, b, hidden], vec![(1, start, 60), (3, start, 600)], vec![(1, start), (3, start)], Some(start), (20_418, &|t| t), 0.0);
+        let st = Stats::build(&[a, b, hidden], vec![(1, start, 60, 0), (3, start, 600, 0)], vec![(1, start), (3, start)], Some(start), (20_418, &|t| t), 0.0);
         let t = &st.totals;
         let rows = |r: &[Row]| r.iter().map(|r| (r.label.clone(), r.value)).collect::<Vec<_>>();
         assert_eq!(rows(&t.genres), [("RPG".to_string(), 630.0), ("Action".into(), 600.0)]);
@@ -1091,7 +1123,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("gamut-stats-{}", std::process::id()));
         let mut thumbs = ThumbCache::new(&ctx, gamut_core::Paths::at(dir.clone()).unwrap(), 0);
         let games: Vec<Game> = (1..30).map(|i| game(i, "A game with quite a long name, so it has to be cut off", i * i * 40)).collect();
-        let sessions = (1..30).map(|i| (i, (20_418 - i) * DAY, i * 30)).collect();
+        let sessions = (1..30).map(|i| (i, (20_418 - i) * DAY, i * 30, i % 5)).collect();
         let full = Stats::build(&games, sessions, vec![(1, 20_000 * DAY), (2, 20_410 * DAY)], Some(20_000 * DAY), (20_418, &|t| t + 3600), 0.0);
         let empty = Stats::build(&[], vec![], vec![], None, (20_418, &|t| t), 0.0);
         std::fs::create_dir_all(&dir).unwrap();
@@ -1101,7 +1133,7 @@ mod tests {
         for (mut st, games) in [(full, &games[..]), (empty, &[])] {
             for (view, span) in [(View::Overview, Span::Days), (View::Activity, Span::Days), (View::Activity, Span::Months), (View::Activity, Span::Years), (View::Games, Span::Days), (View::Replay, Span::Days)] {
                 st.view = view;
-                st.set_span(span, games);
+                st.set_span(span, if span == Span::Months { Device::Deck } else { Device::All }, games);
                 for w in [300.0, 800.0, 1200.0, 1900.0] {
                     let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(w, 4000.0))), ..Default::default() };
                     ctx.run_ui(input, |ui| _ = show(ui, &mut st, games, &mut thumbs, &src)).textures_delta.clear();

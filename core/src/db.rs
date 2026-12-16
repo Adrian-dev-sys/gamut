@@ -8,7 +8,7 @@ use std::path::Path;
 
 /// SQLite-backed game library. Each thread opens its own handle (rollback journal).
 pub struct Library {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 /// Drops groups with fewer than two games.
@@ -162,7 +162,7 @@ impl Library {
                 percent REAL, points INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (game_id, key)
              );
-             -- Play sessions for statistics. kind 0 = timed by Gamut, 1 = Steam total grew between scans, 2 = Playnite Game Activity.
+             -- Play sessions for statistics. kind 0 = timed by Gamut, 1 = Steam total grew between scans, 2 = Playnite Game Activity, 4 = Steam Deck.
              CREATE TABLE IF NOT EXISTS sessions (
                 id INTEGER PRIMARY KEY, game_id INTEGER NOT NULL, start INTEGER NOT NULL,
                 minutes INTEGER NOT NULL, kind INTEGER NOT NULL DEFAULT 0
@@ -200,7 +200,17 @@ impl Library {
              -- Completion status changes (Replay); quiet = set in bulk by an import, so not dated by it.
              CREATE TABLE IF NOT EXISTS status_log (game_id INTEGER NOT NULL, status TEXT NOT NULL, at INTEGER NOT NULL,
                  quiet INTEGER NOT NULL DEFAULT 0);
-             CREATE INDEX IF NOT EXISTS status_log_at ON status_log(at);",
+             CREATE INDEX IF NOT EXISTS status_log_at ON status_log(at);
+             -- Steam Deck sessions from Gamut Recorder (`deck.rs`); session_id = its `sessions` row once linked to a game.
+             CREATE TABLE IF NOT EXISTS deck_sessions (uid TEXT PRIMARY KEY, device TEXT NOT NULL, app_id INTEGER NOT NULL,
+                 name TEXT NOT NULL, key TEXT NOT NULL, platform TEXT, cmd TEXT NOT NULL DEFAULT '', start INTEGER NOT NULL,
+                 end INTEGER NOT NULL, game_id INTEGER, session_id INTEGER, minutes INTEGER NOT NULL DEFAULT 0,
+                 covered INTEGER NOT NULL DEFAULT 0);
+             CREATE INDEX IF NOT EXISTS deck_sessions_key ON deck_sessions(key);
+             CREATE INDEX IF NOT EXISTS deck_sessions_game ON deck_sessions(game_id);
+             -- Deck screenshots already copied (or deleted since), so they aren't fetched again.
+             CREATE TABLE IF NOT EXISTS deck_shots (device TEXT NOT NULL, app_id INTEGER NOT NULL, file TEXT NOT NULL,
+                 PRIMARY KEY (device, app_id, file));",
         )?;
         for (table, col, ty) in [
             ("collections", "steam", "TEXT"),
@@ -439,7 +449,7 @@ impl Library {
             // Play history, achievements, picks and one-time markers: only columns both files have.
             for (table, per_game) in [
                 ("sessions", true), ("achievements", true), ("achievement_state", true), ("hltb", true), ("igdb_match", true),
-                ("jast_match", true), ("steam_art", true), ("steam_seen", true), ("meta", false),
+                ("jast_match", true), ("steam_art", true), ("steam_seen", true), ("meta", false), ("deck_sessions", false), ("deck_shots", false),
             ] {
                 if let Err(e) = new.copy_table(table, per_game) {
                     log::warn!("rebuild: {table} not carried over: {e}")
@@ -543,6 +553,7 @@ impl Library {
             meta_state: r.get(19)?,
             favorite: r.get(20)?,
             hidden: r.get(21)?,
+            on_deck: false,
             added: r.get(22)?,
             playnite_id: r.get(23)?,
             platform: r.get(24)?,
@@ -578,14 +589,20 @@ impl Library {
     pub fn all(&self) -> Result<Vec<Game>> {
         let mut st = self.conn.prepare(&format!("SELECT {COLS} FROM games"))?;
         let rows = st.query_map([], Self::row)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut games: Vec<Game> = rows.collect::<rusqlite::Result<_>>()?;
+        let deck: std::collections::HashSet<i64> =
+            self.conn.prepare("SELECT DISTINCT game_id FROM sessions WHERE kind = 4")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        for g in &mut games {
+            g.on_deck = deck.contains(&g.id);
+        }
+        Ok(games)
     }
 
     pub fn get(&self, id: i64) -> Result<Option<Game>> {
-        Ok(self
-            .conn
-            .query_row(&format!("SELECT {COLS} FROM games WHERE id = ?1"), [id], Self::row)
-            .optional()?)
+        let g = self.conn.query_row(&format!("SELECT {COLS} FROM games WHERE id = ?1"), [id], Self::row).optional()?;
+        let Some(mut g) = g else { return Ok(None) };
+        g.on_deck = self.conn.query_row("SELECT EXISTS(SELECT 1 FROM sessions WHERE game_id = ?1 AND kind = 4)", [id], |r| r.get(0))?;
+        Ok(Some(g))
     }
 
     pub fn needing_cover(&self) -> Result<Vec<Game>> {
@@ -640,6 +657,9 @@ impl Library {
                     Some((id, was, since, running_at)) => {
                         let delta = new - was;
                         let fits = delta > 0 && delta <= (scan_at - since) / 60 + 10;
+                        // Play the Steam Deck already reported isn't logged again.
+                        let delta = if fits { crate::deck::steam_growth(&tx, id, delta, scan_at)? } else { delta };
+                        let fits = fits && delta > 0;
                         let going_on = if fits && continues(running_at, scan_at, now_running) {
                             last.query_row(params![id, since], |r| r.get::<_, i64>(0)).optional()?
                         } else {
@@ -750,6 +770,8 @@ impl Library {
             [keep, gone],
         )?;
         tx.execute("UPDATE sessions SET game_id = ?1 WHERE game_id = ?2", [keep, gone])?;
+        tx.execute("UPDATE deck_sessions SET game_id = ?1 WHERE game_id = ?2", [keep, gone])?;
+        tx.execute("UPDATE store_links SET game_id = ?1 WHERE game_id = ?2 AND store = ?3", params![keep, gone, crate::deck::STORE])?;
         tx.execute("UPDATE OR IGNORE collection_games SET game_id = ?1 WHERE game_id = ?2", [keep, gone])?;
         // So the copy can't add its playtime again.
         tx.execute("UPDATE games SET playtime_min = 0, play_count = 0 WHERE id = ?1", [gone])?;
@@ -904,6 +926,8 @@ impl Library {
             self.conn.execute("DELETE FROM achievements WHERE game_id = ?1", [id])?;
             self.conn.execute("DELETE FROM achievement_state WHERE game_id = ?1", [id])?;
             self.conn.execute("DELETE FROM sessions WHERE game_id = ?1", [id])?;
+            // Its Deck app becomes ignored below (link → skip); the sessions wait unapplied.
+            self.conn.execute("UPDATE deck_sessions SET game_id = NULL, session_id = NULL, minutes = 0, covered = 0 WHERE game_id = ?1", [id])?;
             self.conn.execute("DELETE FROM status_log WHERE game_id = ?1", [id])?;
             self.conn.execute("DELETE FROM steam_seen WHERE game_id = ?1", [id])?;
             self.conn.execute("DELETE FROM igdb_match WHERE game_id = ?1", [id])?;
@@ -1480,7 +1504,7 @@ impl Library {
             let mut find = c.prepare("SELECT id FROM games WHERE playnite_id = ?1")?;
             let mut clear = c.prepare("DELETE FROM sessions WHERE game_id = ?1 AND kind = 2")?;
             let mut busy = c.prepare(
-                "SELECT 1 FROM sessions WHERE game_id = ?1 AND kind IN (0, 1)
+                "SELECT 1 FROM sessions WHERE game_id = ?1 AND kind IN (0, 1, 4)
                  AND start < ?3 + (kind = 1) * 3600 AND start + MAX(minutes, 1) * 60 + (kind = 1) * 3600 > ?2",
             )?;
             let mut add = c.prepare("INSERT INTO sessions (game_id, start, minutes, kind) VALUES (?1, ?2, ?3, 2)")?;

@@ -13,6 +13,7 @@ pub mod links;
 pub mod playing;
 pub mod signer;
 pub mod db;
+pub mod deck;
 pub mod display;
 pub mod dlsite;
 pub mod gallery;

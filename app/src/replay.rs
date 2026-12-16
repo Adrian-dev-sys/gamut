@@ -176,6 +176,20 @@ pub struct Replay {
     pub shot_count: usize,
     /// (what, this year, last year), only when last year was recorded.
     pub compare: Vec<(&'static str, String, String, f32)>,
+    /// Play on the Steam Deck this year, when there was any.
+    pub deck: Option<DeckYear>,
+}
+
+/// The year on the Steam Deck.
+#[derive(Clone, Debug, Default)]
+pub struct DeckYear {
+    pub minutes: f32,
+    /// Of all recorded play this year.
+    pub share: f32,
+    pub sessions: usize,
+    pub days: usize,
+    /// Most played there first: (game, minutes).
+    pub games: Vec<(i64, f32)>,
 }
 
 /// Local day → year.
@@ -251,11 +265,12 @@ impl Replay {
         // (game, name, local day, percent, icon, version)
         let unlocks: Vec<(i64, &str, i64, Option<f64>, &str, i64)> = data.unlocks.iter().filter(|u| shown(&u.0)).map(|(g, n, t, p, i)| (canon(*g), n.as_str(), day(*t), *p, i.as_str(), *g)).collect();
         let since = data.since.map(day);
-        // When Gamut itself began recording: its first Steam scan or timed session (Playnite's history is older).
-        let rec_start = data.scan_first.into_iter().chain(data.sessions.iter().filter(|s| s.3 != 2).map(|s| s.1)).min().map(day);
+        // When Gamut itself began recording: its first Steam scan or timed session (Playnite's and the Deck's history are older).
+        let rec_start = data.scan_first.into_iter().chain(data.sessions.iter().filter(|s| matches!(s.3, 0 | 1)).map(|s| s.1)).min().map(day);
         // A version's play is known from its first recorded session, or from when Gamut began.
+        // Not the Deck's: its history says nothing about play elsewhere then.
         let mut first_seen: HashMap<i64, i64> = HashMap::new();
-        for s in &sessions {
+        for s in sessions.iter().filter(|s| s.3 != gamut_core::deck::KIND) {
             let e = first_seen.entry(s.4).or_insert(i64::MAX);
             *e = (*e).min(day_of(s.1));
         }
@@ -287,11 +302,15 @@ impl Replay {
             r.notes.push(format!("Your {ty} Replay opens on 1 December."));
         }
         let estimated = sessions.iter().any(|s| s.3 == EST && in_year(day_of(s.1)));
+        let deck = sessions.iter().any(|s| s.3 == gamut_core::deck::KIND && in_year(day_of(s.1)));
+        let on_pc = if deck { " on the PC" } else { "" };
         if let Some(s) = rec_start.filter(|s| *s > start && *s < end) {
             let before = if estimated { "is estimated from achievements" } else { "isn't in it" };
-            r.notes.push(format!("Gamut started recording play on {}; earlier {year} play {before}.", date(s)));
+            r.notes.push(format!("Gamut started recording play{on_pc} on {}; earlier {year} play {before}.", date(s)));
         } else if estimated {
-            r.notes.push(format!("Gamut didn't record play in {year}: playtime is estimated from the days you unlocked achievements."));
+            r.notes.push(format!("Gamut didn't record play{on_pc} in {year}: playtime is estimated from the days you unlocked achievements."));
+        } else if deck && since.is_none_or(|s| s >= end) && rec_start.is_none_or(|s| s >= end) {
+            r.notes.push(format!("Only Steam Deck play was recorded in {year}."));
         } else if since.is_none_or(|s| s >= end) && rec_start.is_none_or(|s| s >= end) {
             r.notes.push(format!("No play was recorded in {year}; only achievements are shown."));
         }
@@ -336,6 +355,23 @@ impl Replay {
             active.insert(d);
         }
         let played_days: HashSet<i64> = real.iter().map(|s| day_of(s.1)).collect();
+        let on_deck: Vec<_> = real.iter().filter(|s| s.3 == gamut_core::deck::KIND).collect();
+        if !on_deck.is_empty() {
+            let mut games: HashMap<i64, f32> = HashMap::new();
+            for s in &on_deck {
+                *games.entry(disp(s.0)).or_default() += s.2 as f32;
+            }
+            let mut games: Vec<(i64, f32)> = games.into_iter().collect();
+            games.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+            let minutes: f32 = on_deck.iter().map(|s| s.2 as f32).sum();
+            r.deck = Some(DeckYear {
+                minutes,
+                share: pct(minutes, total),
+                sessions: on_deck.len(),
+                days: on_deck.iter().map(|s| day_of(s.1)).collect::<HashSet<_>>().len(),
+                games,
+            });
+        }
         // All-time recorded minutes and first/previous session per game (for new / returning).
         let mut recorded: HashMap<i64, i64> = HashMap::new();
         let mut first: HashMap<i64, i64> = HashMap::new();
@@ -908,6 +944,38 @@ pub(crate) mod tests {
         assert!(old.big[0].value.starts_with('~'));
         // Never more than the game's playtime.
         assert!(old.minutes + 100.0 <= 1000.0);
+    }
+
+    #[test]
+    fn deck_year() {
+        let games = vec![game(1, "PC game", 300), game(2, "Deck game", 300)];
+        let k = gamut_core::deck::KIND;
+        let data = Data {
+            sessions: vec![(1, at(2026, 3, 1, 20), 300, 0), (2, at(2026, 3, 2, 20), 60, k), (2, at(2026, 3, 2, 22), 40, k), (1, at(2026, 4, 1, 20), 100, k)],
+            scan_first: Some(at(2026, 1, 1, 0)),
+            ..Default::default()
+        };
+        let r = Replay::build(&data, &games, &|id| id, Some(2026), at(2026, 12, 16, 0) / DAY, &UTC);
+        assert!(r.notes.iter().all(|n| !n.contains("No play")));
+        let d = r.deck.unwrap();
+        assert_eq!((d.minutes, d.sessions, d.days, d.games), (200.0, 3, 2, vec![(1, 100.0), (2, 100.0)]));
+        assert_eq!(d.share, 40.0);
+    }
+
+    #[test]
+    fn deck_history_keeps_pc_estimates() {
+        // Played on the Deck in 2023 (recorded), on the PC in 2024 (unrecorded, achievements), Gamut since 2026.
+        let games = vec![game(5, "Mixed", 1000)];
+        let data = Data {
+            sessions: vec![(5, at(2023, 4, 1, 20), 100, gamut_core::deck::KIND), (5, at(2026, 2, 1, 20), 100, 1)],
+            unlocks: vec![(5, "A".into(), at(2024, 3, 1, 12), None, String::new()), (5, "B".into(), at(2024, 9, 1, 12), None, String::new())],
+            scan_first: Some(at(2026, 1, 1, 0)),
+            ..Default::default()
+        };
+        let r = |y| Replay::build(&data, &games, &|id| id, Some(y), at(2026, 12, 16, 0) / DAY, &UTC);
+        assert_eq!((r(2024).minutes, r(2024).estimated), (800.0, 800.0));
+        assert_eq!((r(2023).minutes, r(2023).estimated), (100.0, 0.0));
+        assert_eq!(r(2023).notes, vec!["Only Steam Deck play was recorded in 2023.".to_string()]);
     }
 
     #[test]

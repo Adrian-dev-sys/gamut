@@ -17,3 +17,4 @@ Review (2026-11): what Gamut trusts and how.
 - **gamut:// links** (`docs/links.md`): any app or web page can open one, so they only play or show a game by its library id; a link must be gamut.exe's only argument, and requests older than 10 s are dropped. Browsers ask before opening them.
 - **Launching**: games, extra actions and before/after scripts run what the library says; that comes from the user, Steam or their Playnite import. Uninstall runs the registry's `UninstallString` only after showing it. `steam://` ids must be digits.
 - **Restores** extract only fixed file names from the zip.
+- Steam Deck (`docs/steamdeck.md`): plain HTTP to Gamut Recorder on home-network addresses only (private/link-local IPs, `.local`, bare host names; no redirects); the pairing code is stored with DPAPI like the API keys and sent as a header; the recorder is read-only and locks an address out after 20 wrong codes.

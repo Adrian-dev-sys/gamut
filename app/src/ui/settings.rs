@@ -498,13 +498,17 @@ impl GamutApp {
             ignored: ignored.clone(),
         };
         let changed = *s != *self.cfg.read().unwrap();
-        let (mut asks, mut restore, mut store, mut thumbs_gone) = (Vec::new(), None, None, false);
+        let (mut asks, mut restore, mut store, mut thumbs_gone, mut deck_ask) = (Vec::new(), None, None, false, None);
+        let deck_busy = self.workers.deck_busy.load(Ordering::Relaxed);
         let checks = &self.key_checks;
         let dlss_view = (self.settings_tab == 4).then(|| crate::dlss_ui::View::new(&self.workers, &self.games));
         let mut dlss_asks = Vec::new();
         let (save, open) = frame(ctx, &mut self.settings_tab, changed, |ui, tab| match tab {
             0 => library(ui, s, &info(tab), checks, &mut asks),
-            1 => store = stores::tab(ui, s, &self.lib, &self.workers, &self.paths.root, &mut self.sign_in),
+            1 => {
+                store = stores::tab(ui, s, &self.lib, &self.workers, &self.paths.root, &mut self.sign_in);
+                deck_ask = super::deck::card(ui, &mut s.deck, &self.deck, deck_busy);
+            }
             2 => special_k(ui, &mut s.specialk, &info(tab), &mut asks),
             3 => reshade(ui, &mut s.reshade, &info(tab), &mut asks),
             4 => {
@@ -527,6 +531,9 @@ impl GamutApp {
         }
         if restore.is_some() {
             self.confirm_restore = restore;
+        }
+        if let Some(a) = deck_ask {
+            self.deck_ask(a);
         }
         match store {
             Some(stores::Ask::Review(st)) => self.workers.store_review(st),
@@ -630,7 +637,10 @@ mod tests {
         let (info, mut asks) = (info(full), Vec::new());
         match tab {
             0 => library(ui, s, &info, &if full { KeyChecks::sample() } else { KeyChecks::default() }, &mut asks),
-            1 => stores::sample(ui, full),
+            1 => {
+                stores::sample(ui, full);
+                super::deck::sample(ui);
+            }
             2 => special_k(ui, &mut s.specialk, &info, &mut asks),
             3 => reshade(ui, &mut s.reshade, &info, &mut asks),
             4 => crate::dlss_ui::tab(ui, &mut s.dlss, &crate::dlss_ui::sample(full), &mut Vec::new()),

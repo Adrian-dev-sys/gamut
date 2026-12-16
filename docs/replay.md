@@ -76,3 +76,4 @@ than all its recorded sessions, i.e. there's no play from before recording began
 ## Tests
 `replay::tests` (year maths, a full year, late recording), `replay_view::tests::draws_a_full_year` (draws at four widths),
 `stats_tab::tests::draws_every_view` (includes Replay), `db::tests::logs_status_changes`.
+- "On the Steam Deck" card when the year has Deck sessions (`DeckYear`; `docs/steamdeck.md`). Deck history never counts as when Gamut began recording.

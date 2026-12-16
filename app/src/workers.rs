@@ -38,6 +38,24 @@ pub enum Event {
     SignedIn(Store, String),
     /// Owned games read in a sign-in window that doesn't stay signed in: how many.
     GamesRead(Store, usize),
+    /// A Steam Deck pull: new sessions and the apps waiting for review; `quiet` for background pulls.
+    Deck(Result<DeckSynced, String>, bool),
+    /// The first import was applied (Import in the preview).
+    DeckImported(Result<gamut_core::deck::Plan, String>),
+    /// The Deck answered at this address with this pairing code (Connect in Settings).
+    DeckConnected(Result<(String, String, gamut_core::deck::Info), String>),
+}
+
+/// What a Steam Deck pull found; the review list is read even when the Deck can't be reached.
+pub struct DeckSynced {
+    pub pulled: Result<gamut_core::deck::Pulled, String>,
+    pub pending: Vec<gamut_core::deck::Pending>,
+    /// The first import was accepted; until then pulls only fetch.
+    pub approved: bool,
+    /// Before that, on manual pulls: what importing would do.
+    pub preview: Option<gamut_core::deck::Plan>,
+    /// Screenshots of non-Steam games copied from the Deck.
+    pub shots: gamut_core::deck::ShotsPulled,
 }
 
 pub struct Workers {
@@ -52,6 +70,8 @@ pub struct Workers {
     /// A store is being read for its review.
     /// Stores being read or signed in to, by `Store as usize`.
     store_busy: [Arc<AtomicBool>; Store::ALL.len()],
+    /// A Steam Deck pull is running.
+    pub deck_busy: Arc<AtomicBool>,
     /// Playnite import progress: (images done, images total); total 0 while idle.
     pub importing: Arc<(AtomicUsize, AtomicUsize)>,
     /// Games Gamut started itself and whose process is still alive.
@@ -111,6 +131,7 @@ impl Workers {
             scanning: Default::default(),
             backing_up: Default::default(),
             store_busy: Default::default(),
+            deck_busy: Default::default(),
             importing: Default::default(),
             running: Default::default(),
             sessions: Default::default(),
@@ -147,6 +168,7 @@ impl Workers {
         };
         std::thread::spawn(move || watch.run());
         w.spawn_backup_schedule();
+        w.spawn_deck_schedule();
         {
             let (cfg, tx, ctx) = (w.cfg.clone(), w.tx.clone(), w.ctx.clone());
             crate::shots::start(w.paths.clone(), w.running.clone(), move || {
@@ -509,6 +531,75 @@ impl Workers {
     fn start_store(&self, store: Store) -> Option<Busy> {
         let busy = &self.store_busy[store as usize];
         (!busy.swap(true, Ordering::SeqCst)).then(|| Busy(busy.clone()))
+    }
+
+    /// Pulls Steam Deck sessions and links what's certain; the rest comes back for review.
+    pub fn deck_sync(&self, quiet: bool) {
+        let (cfg, tx, ctx, busy, paths) = (self.cfg.clone(), self.tx.clone(), self.ctx.clone(), self.deck_busy.clone(), self.paths.clone());
+        std::thread::spawn(move || deck_pull(&cfg, &tx, &ctx, &busy, &paths, quiet));
+    }
+
+    /// Applies the first import the user accepted in the preview; false while a pull runs.
+    pub fn deck_import(&self) -> bool {
+        let (paths, tx, ctx, busy) = (self.paths.clone(), self.tx.clone(), self.ctx.clone(), self.deck_busy.clone());
+        if busy.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        std::thread::spawn(move || {
+            let r = Library::open(&paths.db).and_then(|lib| gamut_core::deck::approve(&lib, &lib.all()?));
+            busy.store(false, Ordering::SeqCst);
+            let _ = tx.send(Event::DeckImported(r.map_err(|e| format!("{e:#}"))));
+            ctx.request_repaint();
+        });
+        true
+    }
+
+    /// Checks an address and pairing code against the Deck.
+    pub fn deck_connect(&self, address: String, code: String) {
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let addr = gamut_core::deck::with_port(&address);
+            let r = gamut_core::deck::Client::new(&addr, &code, Duration::from_secs(6)).and_then(|c| c.info());
+            let _ = tx.send(Event::DeckConnected(r.map(|i| (addr, code, i)).map_err(|e| format!("{e:#}"))));
+            ctx.request_repaint();
+        });
+    }
+
+    /// A Deck-only game's art from its shortcut (custom grid images), when it has any.
+    pub fn deck_art(&self, id: i64, app_id: u64) {
+        use gamut_core::{images, model::state};
+        let (paths, tx, ctx, s) = (self.paths.clone(), self.tx.clone(), self.ctx.clone(), self.cfg.read().unwrap().deck.clone());
+        std::thread::spawn(move || {
+            let r = (|| {
+                let c = gamut_core::deck::Client::new(&s.address, &s.code, Duration::from_secs(20))?;
+                let lib = Library::open(&paths.db)?;
+                if let Some(b) = c.art(app_id, "cover")? {
+                    images::store_cover(&b, &paths.cover(id), &paths.thumb(id))?;
+                    lib.set_cover_state(id, true, None, state::DONE)?;
+                }
+                if let Some(b) = c.art(app_id, "hero")? {
+                    images::store_hero(&b, &paths.hero(id))?;
+                    let g = lib.get(id)?.ok_or_else(|| anyhow::anyhow!("the game is gone"))?;
+                    lib.set_cover_state(id, g.has_cover, Some(true), g.cover_state)?;
+                }
+                anyhow::Ok(())
+            })();
+            match r {
+                Ok(()) => _ = tx.send(Event::GameUpdated(id)),
+                Err(e) => log::warn!("Steam Deck art for {id}: {e:#}"),
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    /// Background pulls: a minute after start, then every 10 minutes (the Deck is often asleep).
+    fn spawn_deck_schedule(&self) {
+        let (cfg, tx, ctx, busy, paths) = (self.cfg.clone(), self.tx.clone(), self.ctx.clone(), self.deck_busy.clone(), self.paths.clone());
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(60));
+            deck_pull(&cfg, &tx, &ctx, &busy, &paths, true);
+            std::thread::sleep(Duration::from_secs(540));
+        });
     }
 
     /// Reads a store and matches its games, for the review dialog.
@@ -1967,6 +2058,56 @@ fn run_backup(paths: &Paths, s: &gamut_core::backup::Settings, tx: &Sender<Event
 }
 
 /// Syncs a store: links follow it; while its sync is on, new games are imported. Doubts wait for the user.
+/// One Steam Deck pull and match; background ones (`quiet`) only log failures, as the Deck is often asleep.
+fn deck_pull(cfg: &RwLock<Config>, tx: &Sender<Event>, ctx: &Context, busy: &AtomicBool, paths: &Paths, quiet: bool) {
+    let s = cfg.read().unwrap().deck.clone();
+    if !s.is_set() || busy.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    // Searching the network for a moved Deck: on manual pulls, else at most hourly.
+    static SEARCHED: Mutex<Option<Instant>> = Mutex::new(None);
+    let search = {
+        let mut last = SEARCHED.lock().unwrap();
+        let due = !quiet || last.is_none_or(|t| t.elapsed() > Duration::from_secs(3600));
+        if due {
+            *last = Some(Instant::now());
+        }
+        due
+    };
+    let r = (|| {
+        let lib = Library::open(&paths.db)?;
+        let pulled = gamut_core::deck::pull(&lib, &s, search).map_err(|e| format!("{e:#}"));
+        if let Err(e) = &pulled {
+            log::debug!("Steam Deck pull: {e}");
+        }
+        let games = lib.all()?;
+        let approved = gamut_core::deck::approved(&lib)?;
+        let (pending, preview) = match (approved, quiet) {
+            (true, _) => (gamut_core::deck::resolve(&lib, &games)?.pending, None),
+            (false, false) => (Vec::new(), Some(gamut_core::deck::preview(&lib, &games)?)),
+            (false, true) => (Vec::new(), None),
+        };
+        // A Deck with no history yet has nothing to preview.
+        if preview.as_ref().is_some_and(|p| p.sessions == 0) {
+            let plan = gamut_core::deck::approve(&lib, &games)?;
+            return anyhow::Ok(DeckSynced { pulled, pending: plan.pending, approved: true, preview: None, shots: Default::default() });
+        }
+        // Screenshots follow the links, so only once sessions are imported.
+        let mut shots = Default::default();
+        if let (true, Ok(p)) = (approved, &pulled) {
+            let got = gamut_core::deck::Client::new(&p.address, &s.code, Duration::from_secs(60)).and_then(|c| gamut_core::deck::pull_shots(&lib, &c, &p.device));
+            match got {
+                Ok(n) => shots = n,
+                Err(e) => log::warn!("Steam Deck screenshots: {e:#}"),
+            }
+        }
+        anyhow::Ok(DeckSynced { pulled, pending, approved, preview, shots })
+    })();
+    busy.store(false, Ordering::SeqCst);
+    let _ = tx.send(Event::Deck(r.map_err(|e| format!("{e:#}")), quiet));
+    ctx.request_repaint();
+}
+
 fn sync_store(paths: &Paths, store: Store, tx: &Sender<Event>, quiet: bool, cfg: &RwLock<Config>) {
     use gamut_core::stores::sync::{self, Decision, Match};
     let scan = store.scan(&paths.root);

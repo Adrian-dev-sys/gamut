@@ -22,6 +22,7 @@ mod backups;
 mod bulk_edit;
 mod big;
 mod collections;
+mod deck;
 mod groups;
 mod in_game;
 pub(crate) mod details;
@@ -45,6 +46,8 @@ enum Filter {
     Favorites,
     Steam,
     Custom,
+    /// Played on the Steam Deck.
+    Deck,
     Hidden,
 }
 
@@ -63,12 +66,13 @@ enum Sort {
 }
 
 // Stable names used in config.toml.
-const FILTERS: [(Filter, &str); 6] = [
+const FILTERS: [(Filter, &str); 7] = [
     (Filter::All, "all"),
     (Filter::Installed, "installed"),
     (Filter::Favorites, "favorites"),
     (Filter::Steam, "steam"),
     (Filter::Custom, "custom"),
+    (Filter::Deck, "deck"),
     (Filter::Hidden, "hidden"),
 ];
 const SORTS: [(Sort, &str); 10] = [
@@ -174,6 +178,7 @@ fn matches(g: &Game, filter: Filter, store: &str, platform: &str, tag: &str, com
         Filter::Favorites => g.favorite,
         Filter::Steam => g.source == Source::Steam,
         Filter::Custom => g.source == Source::Custom,
+        Filter::Deck => g.on_deck,
     };
     pass && (store.is_empty() || store_of(g) == gamut_core::health::store_name(store))
         && (platform.is_empty() || platforms_of(g).any(|p| p == platform))
@@ -495,6 +500,7 @@ pub struct GamutApp {
     reviews_next: Vec<gamut_core::stores::Store>,
     several: Option<stores::Several>,
     sign_in: stores::SignInUi,
+    deck: deck::DeckUi,
     picker: Option<Picker>,
     ctx_handle: egui::Context,
     toasts: Toasts,
@@ -693,6 +699,7 @@ impl GamutApp {
             reviews_next: Vec::new(),
             several: None,
             sign_in: Default::default(),
+            deck: Default::default(),
             picker: None,
             ctx_handle: cc.egui_ctx.clone(),
             toasts: Toasts::with_all([gamut_core::config::take_load_warning(), repair_notice, theme_err]),
@@ -874,6 +881,9 @@ impl GamutApp {
                 Event::ShotTaken => self.workers.index_shots(),
                 Event::SignedIn(store, name) => self.store_signed_in(store, name),
                 Event::GamesRead(store, n) => self.store_games_read(store, n),
+                Event::Deck(r, quiet) => self.deck_synced(r, quiet),
+                Event::DeckConnected(r) => self.deck_connected(r),
+                Event::DeckImported(r) => self.deck_imported(r),
                 Event::StoreReview(store, r) => match r.inspect(|_| self.workers.read_dlc()) {
                     Ok(_) if self.store_review.is_some() => self.reviews_next.push(store),
                     Ok(plan) => self.store_review = Some(stores::Review::new(store, plan, self.cfg.read().unwrap().subscription_games(store))),
@@ -3873,6 +3883,8 @@ impl eframe::App for GamutApp {
         self.restore_window(&ctx);
         self.review_window(&ctx);
         self.several_window(&ctx);
+        self.deck_preview_window(&ctx);
+        self.deck_review_window(&ctx);
         self.uninstall_window(&ctx);
         if let Some(o) = &self.osk {
             o.show(&ctx);
@@ -4364,6 +4376,8 @@ pub(crate) fn popup_samples() -> dialog::testing::Samples {
     all.extend(collections::samples());
     all.extend(versions::samples());
     all.extend(stores::samples());
+    all.push(("deck review", "deck_review".into(), Box::new(deck::sample_review)));
+    all.push(("deck preview", "deck_preview".into(), Box::new(deck::sample_preview)));
     all.extend(big::samples());
     all
 }

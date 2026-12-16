@@ -461,9 +461,10 @@ fn coll_rule(ui: &mut Ui, d: &mut CollDialog, stores: &[(String, usize)], platfo
     const W: f32 = 220.0;
     row(ui, "Show", |ui| {
         let cur = from_key(&FILTERS, &d.rule.filter);
-        let shown = BIG_TABS.iter().find(|(f, _)| *f == cur).map_or("All games", |(_, l)| *l);
+        let tabs = BIG_TABS.into_iter().chain([(Filter::Deck, "Steam Deck")]);
+        let shown = tabs.clone().find(|(f, _)| *f == cur).map_or("All games", |(_, l)| l);
         editor::combo(ui, "coll_filter", shown, W, |ui| {
-            for (f, l) in BIG_TABS {
+            for (f, l) in tabs {
                 if ui.selectable_label(cur == f, l).clicked() {
                     d.rule.filter = key_of(&FILTERS, f).into();
                 }
