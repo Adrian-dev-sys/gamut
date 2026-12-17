@@ -138,11 +138,12 @@ impl Watch {
     }
 
     fn stats(&mut self, l: &Library, port: u16) {
-        let v = match pb::stats(l, unix_now(), &mut |id| self.cover(id)) {
+        let v = match pb::stats(l, unix_now()) {
             Ok(v) => v,
             Err(e) => return log::warn!("PhoneBox stats: {e:#}"),
         };
-        match pb::push(port, KEY_STATS, &v) {
+        let pushed = pb::push(port, KEY_STATS, &v).and_then(|()| pb::push_covers(port, &v, &mut |id| self.cover(id)));
+        match pushed {
             Ok(()) => self.st.stats_at = Some(Instant::now()),
             // PhoneBox isn't running: try again in a minute.
             Err(e) => {

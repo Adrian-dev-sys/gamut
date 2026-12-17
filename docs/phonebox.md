@@ -7,10 +7,12 @@ only, no token needed from this PC).
 ## What is pushed
 - `gamut-game` while a game runs: `{value: name, sub, id, started (unix), cover}`; removed when it exits. The game is one
   Gamut started (`Workers::running`), else the Steam game that's running (`steam_running`).
-- `gamut-stats`: `{value: today as text, today, week (minutes, last 7 days incl. today), recent: [{id, name, last, cover}],
+- `gamut-stats`: `{value: today as text, today, week (minutes, last 7 days incl. today), recent: [{id, name, last}],
   unlocks: [{game, name, at}]}`. Every 5 minutes, 30 s after a game exits (its playtime is recorded then) and after new
-  unlocks. Covers are 90×135 JPEG data URIs (about 5 KB); PhoneBox refuses values of 64 KB and more, so covers are dropped from the end
-  of the list until it fits.
+  unlocks.
+- `gamut-cover-0`…`7`: `{id, cover}` for each recent game, pushed with the stats; extra slots are removed. A cover is the
+  300×450 thumbnail as a JPEG data URI, lower quality or smaller only if needed to fit (PhoneBox refuses values of 64 KB and more).
+  `gamut-game` carries the same cover.
 - `hdr`: `on` / `off` whenever Windows HDR changes (for an on/off key with state key `hdr`).
 - `/api/notify` per new unlocked achievement (up to 3, then one "and N more"); the backlog at startup isn't announced.
 

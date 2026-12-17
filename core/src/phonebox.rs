@@ -14,6 +14,9 @@ use std::time::Duration;
 pub const KEY_GAME: &str = "gamut-game";
 pub const KEY_STATS: &str = "gamut-stats";
 pub const KEY_HDR: &str = "hdr";
+/// One value per recent game's cover (`gamut-cover-0` is the latest), so each can be sharp.
+pub const KEY_COVER: &str = "gamut-cover-";
+const RECENT: usize = 8;
 /// PhoneBox refuses pushed values of 64 KB and more.
 const MAX_BYTES: usize = 60_000;
 
@@ -93,35 +96,34 @@ pub fn recent(games: &[Game], n: usize) -> Vec<&Game> {
     list
 }
 
-/// `gamut-stats`: playtime, recent games (with covers from `cover`) and the latest unlocks.
+/// `gamut-stats`: playtime, recent games and the latest unlocks (covers go in `gamut-cover-N`).
 /// `unlocks`: (game name, achievement, unix time), newest first.
-pub fn stats_value(today: i64, week: i64, recent: &[&Game], cover: &mut dyn FnMut(i64) -> Option<String>, unlocks: &[(String, String, i64)]) -> Value {
-    let games: Vec<Value> = recent.iter().map(|g| json!({ "id": g.id, "name": g.name, "last": g.last_played, "cover": cover(g.id) })).collect();
+pub fn stats_value(today: i64, week: i64, recent: &[&Game], unlocks: &[(String, String, i64)]) -> Value {
+    let games: Vec<Value> = recent.iter().map(|g| json!({ "id": g.id, "name": g.name, "last": g.last_played })).collect();
     let unlocks: Vec<Value> = unlocks.iter().map(|(game, name, at)| json!({ "game": game, "name": name, "at": at })).collect();
-    let mut v = json!({ "value": format_minutes(today), "sub": "today", "today": today, "week": week, "recent": games, "unlocks": unlocks });
-    fit(&mut v);
-    v
+    json!({ "value": format_minutes(today), "sub": "today", "today": today, "week": week, "recent": games, "unlocks": unlocks })
 }
 
-/// Drops covers from the end of the list until the value fits PhoneBox's limit.
-fn fit(v: &mut Value) {
-    let n = v["recent"].as_array().map_or(0, Vec::len);
-    for i in (0..n).rev() {
-        if v.to_string().len() <= MAX_BYTES {
-            return;
+/// Pushes `gamut-cover-N` for each game in `stats`' recent list and clears the slots past it.
+pub fn push_covers(port: u16, stats: &Value, cover: &mut dyn FnMut(i64) -> Option<String>) -> Result<()> {
+    let ids: Vec<i64> = stats["recent"].as_array().map_or(vec![], |r| r.iter().filter_map(|g| g["id"].as_i64()).collect());
+    for i in 0..RECENT {
+        match ids.get(i) {
+            Some(&id) => push(port, &format!("{KEY_COVER}{i}"), &json!({ "id": id, "cover": cover(id) }))?,
+            None => remove(port, &format!("{KEY_COVER}{i}"))?,
         }
-        v["recent"][i]["cover"] = Value::Null;
     }
+    Ok(())
 }
 
 /// `gamut-stats` from the library at `now` (unix).
-pub fn stats(lib: &Library, now: i64, cover: &mut dyn FnMut(i64) -> Option<String>) -> Result<Value> {
+pub fn stats(lib: &Library, now: i64) -> Result<Value> {
     let games = lib.all()?;
     let (today, week) = played(&lib.sessions_since(now - 8 * 86_400)?, now, crate::utc_offset());
     let names: HashMap<i64, &str> = games.iter().map(|g| (g.id, g.name.as_str())).collect();
     let unlocks: Vec<(String, String, i64)> =
         lib.unlocks_after(0, 5)?.into_iter().map(|(g, n, t)| (names.get(&g).copied().unwrap_or_default().to_string(), n, t)).collect();
-    Ok(stats_value(today, week, &recent(&games, 8), cover, &unlocks))
+    Ok(stats_value(today, week, &recent(&games, RECENT), &unlocks))
 }
 
 pub fn format_minutes(m: i64) -> String {
@@ -132,13 +134,22 @@ pub fn format_minutes(m: i64) -> String {
     }
 }
 
-/// A small JPEG data URI of a thumbnail, for the phone (pushed values carry no files).
+/// A thumbnail as a JPEG data URI, as sharp as fits a pushed value: full size (300×450) first, then
+/// lower quality, then smaller.
 pub fn cover_uri(thumb: &Path) -> Option<String> {
     let img = image::open(thumb).ok()?;
-    let small = img.resize(90, 135, image::imageops::FilterType::Triangle).to_rgb8();
-    let mut jpg = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, 60).encode_image(&small).ok()?;
-    Some(format!("data:image/jpeg;base64,{}", base64(&jpg)))
+    for w in [300, 220, 150, 100] {
+        let small = img.resize(w, w * 3 / 2, image::imageops::FilterType::Triangle).to_rgb8();
+        for q in [85, 75, 65, 55] {
+            let mut jpg = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, q).encode_image(&small).ok()?;
+            let uri = format!("data:image/jpeg;base64,{}", base64(&jpg));
+            if uri.len() <= MAX_BYTES - 200 {
+                return Some(uri);
+            }
+        }
+    }
+    None
 }
 
 fn base64(b: &[u8]) -> String {
@@ -194,21 +205,25 @@ mod tests {
     fn stats_value_carries_playtime_games_and_unlocks() {
         let games = [game(7, "Hades", 100, false)];
         let r = recent(&games, 8);
-        let v = stats_value(75, 300, &r, &mut |id| Some(format!("c{id}")), &[("Hades".into(), "Escaped".into(), 99)]);
+        let v = stats_value(75, 300, &r, &[("Hades".into(), "Escaped".into(), 99)]);
         assert_eq!(v["value"], "1h 15m");
         assert_eq!(v["week"], 300);
-        assert_eq!(v["recent"][0]["cover"], "c7");
+        assert_eq!(v["recent"][0]["id"], 7);
         assert_eq!(v["unlocks"][0]["name"], "Escaped");
     }
 
     #[test]
-    fn covers_are_dropped_from_the_end_until_it_fits() {
-        let games: Vec<Game> = (1..=8).map(|i| game(i, "g", 100 - i, false)).collect();
-        let r = recent(&games, 8);
-        let v = stats_value(0, 0, &r, &mut |_| Some("x".repeat(10_000)), &[]);
-        assert!(v.to_string().len() <= MAX_BYTES);
-        assert!(v["recent"][0]["cover"].is_string());
-        assert!(v["recent"][7]["cover"].is_null());
+    fn a_noisy_full_size_cover_still_fits_a_pushed_value() {
+        let path = std::env::temp_dir().join(format!("gamut-pb-cover-{}.png", std::process::id()));
+        let mut seed = 1u32;
+        let img = image::RgbImage::from_fn(300, 450, |_, _| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            image::Rgb([(seed >> 24) as u8, (seed >> 16) as u8, (seed >> 8) as u8])
+        });
+        img.save(&path).unwrap();
+        let uri = cover_uri(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert!(uri.len() <= MAX_BYTES && uri.starts_with("data:image/jpeg;base64,"));
     }
 
     #[test]
