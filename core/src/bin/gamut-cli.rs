@@ -179,6 +179,12 @@ tags: {}", d.title, d.meta, d.tags.join(", "));
             // Pushes gamut-stats and the covers once, as the app does (port: --port N, default 8765).
             let port = args.iter().position(|a| a == "--port").and_then(|i| args.get(i + 1)?.parse().ok()).unwrap_or(8765);
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
+            if args.iter().any(|a| a == "--achievement") {
+                // Simulates an unlock: shows the latest one again.
+                let Some((id, a)) = lib.unlocks_after(0, 1)?.into_iter().next() else { anyhow::bail!("no unlocked achievements") };
+                let game = lib.get(id)?.map_or(String::new(), |g| g.name);
+                return gamut_core::phonebox::announce(port, &[(game, a)], now);
+            }
             let v = gamut_core::phonebox::stats(&lib, now)?;
             println!("{} bytes, {} recent games, today {}, week {} min", v.to_string().len(), v["recent"].as_array().map_or(0, Vec::len), v["value"], v["week"]);
             gamut_core::phonebox::push(port, gamut_core::phonebox::KEY_STATS, &v)?;
