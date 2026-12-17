@@ -3,9 +3,9 @@ use gamut_core::db::SteamEntry;
 use gamut_core::model::{state, Metadata};
 use gamut_core::Library;
 
-/// A write starved past the busy timeout on a slow CI disk is retried: the test is about integrity.
-fn retry(mut f: impl FnMut() -> anyhow::Result<()>) {
-    for _ in 0..5 {
+/// A call starved past the busy timeout on a slow CI disk (opening, reading or writing) is retried: the test is about integrity.
+fn retry<T>(mut f: impl FnMut() -> anyhow::Result<T>) -> T {
+    for _ in 0..10 {
         match f() {
             Err(e) if e.to_string().contains("locked") || e.to_string().contains("busy") => continue,
             r => return r.unwrap(),
@@ -29,10 +29,10 @@ fn concurrent_writers_keep_db_intact() {
     for t in 0..4 {
         let (db, entries, desc) = (db.clone(), entries.clone(), desc.clone());
         hs.push(std::thread::spawn(move || {
-            let mut lib = Library::open(&db).unwrap();
+            let mut lib = retry(|| Library::open(&db));
             for round in 0..5 {
                 if t == 0 { retry(|| lib.sync_steam(&entries).map(|_| ())); }
-                for g in lib.all().unwrap() {
+                for g in retry(|| lib.all()) {
                     match t {
                         1 => retry(|| lib.save_metadata(g.id, &Metadata { description: Some(format!("{desc}{round}")), ..Default::default() }, None)),
                         2 => retry(|| lib.set_cover_state(g.id, true, Some(true), state::DONE)),

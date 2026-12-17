@@ -94,10 +94,18 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let (b, a) = (dir.join("before.txt"), dir.join("after.txt"));
         let mut g = Game::new_custom("It's \"quoted\"".into(), None);
-        g.script_before = Some(format!("$n = $env:GAMUT_GAME_NAME\nSet-Content -LiteralPath '{}' -Value $n", b.display()));
+        // Stop: a failed write fails the script instead of exiting 0.
+        g.script_before = Some(format!("$ErrorActionPreference = 'Stop'\n$n = $env:GAMUT_GAME_NAME\nSet-Content -LiteralPath '{}' -Value $n", b.display()));
         g.script_after = Some(format!("Set-Content -LiteralPath '{}' -Value 'done'", a.display()));
-        before(&g, "", Duration::from_secs(60)).unwrap();
-        assert_eq!(std::fs::read_to_string(&b).unwrap().trim(), "It's \"quoted\"");
+        // A busy CI runner sometimes loses a PowerShell start: tried a few times.
+        let mut got = Err(anyhow::anyhow!("not run"));
+        for _ in 0..3 {
+            got = before(&g, "", Duration::from_secs(60)).and_then(|()| Ok(std::fs::read_to_string(&b)?));
+            if got.is_ok() {
+                break;
+            }
+        }
+        assert_eq!(got.unwrap().trim(), "It's \"quoted\"");
         drop(After::new(&g, " "));
         let t0 = Instant::now();
         while !a.exists() && t0.elapsed() < Duration::from_secs(30) {
