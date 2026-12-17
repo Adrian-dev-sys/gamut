@@ -127,6 +127,8 @@ pub struct Config {
     pub roms: crate::roms::RomScan,
     /// Steam Deck (Gamut Recorder) connection.
     pub deck: crate::deck::Settings,
+    /// Pushes what's playing, playtime and new achievements to PhoneBox on this PC.
+    pub phonebox: crate::phonebox::Settings,
 }
 
 /// A program in the Tools menu.

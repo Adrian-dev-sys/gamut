@@ -424,6 +424,19 @@ fn general(ui: &mut Ui, s: &mut Config, info: &Info, asks: &mut Vec<Ask>) {
     gap(ui);
     tools_card(ui, &mut s.tools);
     gap(ui);
+    theme::card(ui, "PhoneBox", |ui| {
+        ui.checkbox(&mut s.phonebox.enabled, "Show what you play on PhoneBox");
+        ui.label(theme::note(
+            "Sends the running game, today's and this week's playtime, recent games with covers, new achievements and the HDR state to PhoneBox on this PC. Nothing leaves this PC.",
+        ));
+        ui.add_enabled_ui(s.phonebox.enabled, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("PhoneBox port");
+                number(ui, &mut s.phonebox.port, 1..=65535, "");
+            });
+        });
+    });
+    gap(ui);
     theme::card(ui, "Save folder backups", |ui| {
         ui.checkbox(&mut s.saves.enabled, "Back up a game's save folder when it starts and when it exits");
         ui.label(theme::note("Only games with a save folder (Edit game → Installation, or Find). Restore from the game's More menu → Save backups…"));

@@ -175,6 +175,14 @@ tags: {}", d.title, d.meta, d.tags.join(", "));
             lib.sync_steam(&entries)?;
             println!("steam: {} games ({installed} installed) in {:?}", entries.len(), t.elapsed());
         }
+        Some("phonebox") => {
+            // Pushes gamut-stats once, as the app does (port: --port N, default 8765).
+            let port = args.iter().position(|a| a == "--port").and_then(|i| args.get(i + 1)?.parse().ok()).unwrap_or(8765);
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
+            let v = gamut_core::phonebox::stats(&lib, now, &mut |id| gamut_core::phonebox::cover_uri(&paths.thumb(id)))?;
+            println!("{} bytes, {} recent games, today {}, week {} min", v.to_string().len(), v["recent"].as_array().map_or(0, Vec::len), v["value"], v["week"]);
+            gamut_core::phonebox::push(port, gamut_core::phonebox::KEY_STATS, &v)?;
+        }
         Some("find") if args.len() >= 2 => {
             let q = args[1].to_lowercase();
             for g in lib.all()?.into_iter().filter(|g| g.name.to_lowercase().contains(&q)) {
@@ -300,7 +308,7 @@ tags: {}", d.title, d.meta, d.tags.join(", "));
             let id = lib.add_custom(&Game::new_custom(args[1].clone(), Some(args[2].clone())))?;
             println!("added #{id}");
         }
-        _ => eprintln!("usage: gamut-cli [--data DIR] <scan|list|health|status|igdb NAME [PLATFORM]|vndb NAME|dlsite NAME|gog NAME|steam NAME|fetch [N]|add NAME EXE|remove ID|launch ID|seed N>"),
+        _ => eprintln!("usage: gamut-cli [--data DIR] <scan|list|health|status|igdb NAME [PLATFORM]|vndb NAME|dlsite NAME|gog NAME|steam NAME|fetch [N]|phonebox [--port N]|add NAME EXE|remove ID|launch ID|seed N>"),
     }
     Ok(())
 }

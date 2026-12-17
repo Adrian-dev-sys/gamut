@@ -1674,6 +1674,13 @@ impl Library {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Achievements unlocked after `t`, newest first: (game id, name, unix time).
+    pub fn unlocks_after(&self, t: i64, limit: i64) -> Result<Vec<(i64, String, i64)>> {
+        let mut st = self.conn.prepare("SELECT game_id, name, unlocked FROM achievements WHERE unlocked > ?1 ORDER BY unlocked DESC LIMIT ?2")?;
+        let rows = st.query_map([t.max(1), limit], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Games with every achievement unlocked: (game id, count, last unlock time; 1 when undated).
     pub fn completed_sets(&self) -> Result<Vec<(i64, i64, i64)>> {
         let mut st = self.conn.prepare(
