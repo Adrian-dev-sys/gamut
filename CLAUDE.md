@@ -47,3 +47,4 @@ Build only in the repo's `target`: never set `CARGO_TARGET_DIR` or make other bu
 - `docs/igdb.md` – IGDB metadata/art for non-Steam games: Twitch credentials, strict matching, pipeline, manual fill (Steam, GOG, IGDB, VNDB, DLsite).
 - `docs/overlay.md` – in-game overlay: Alt+G/chord, hidden child viewport that never takes focus, slide, contents, Steam achievement progress, screenshots viewer, system volume.
 - `docs/links.md` – gamut:// links (play/open), protocol registration, hand-off to the running Gamut, desktop shortcuts, taskbar jump list.
+- `docs/phonebox.md` – PhoneBox (phone dashboard) integration: pushed values, polling thread, CLI test command, PhoneBox-side setup.

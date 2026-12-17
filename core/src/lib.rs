@@ -25,6 +25,7 @@ pub mod hdr;
 pub mod health;
 pub mod hltb;
 pub mod pcgw;
+pub mod phonebox;
 pub mod images;
 pub mod launch;
 pub mod litedb;

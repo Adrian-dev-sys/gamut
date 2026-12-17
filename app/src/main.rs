@@ -33,6 +33,7 @@ mod lookup;
 mod notify;
 mod page_images;
 mod palette;
+mod phonebox;
 mod picker;
 mod sound;
 mod startup;

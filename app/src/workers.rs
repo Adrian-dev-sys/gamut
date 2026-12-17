@@ -179,6 +179,7 @@ impl Workers {
                 ctx.request_repaint();
             });
         }
+        crate::phonebox::start(w.paths.clone(), w.cfg.clone(), w.running.clone(), w.steam_running.clone());
         w.index_shots();
         w.read_dlc();
         let (steam, ctx, starting) = (w.steam_running.clone(), w.ctx.clone(), w.steam_starting.clone());
