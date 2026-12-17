@@ -626,7 +626,8 @@ impl Library {
 
     /// `running`: the game Steam says is running now; growth it shows at the next scan extends that session.
     pub fn sync_steam_running(&mut self, entries: &[SteamEntry], running: Option<u32>) -> Result<usize> {
-        let tx = self.conn.transaction()?;
+        // Immediate: a read that turns into a write fails at once with "locked" instead of waiting.
+        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         // The first scan finds the whole existing library: no real added date for those.
         let first = tx.query_row("SELECT COUNT(*) FROM games WHERE source = 'steam'", [], |r| r.get::<_, i64>(0))? == 0;
         tx.execute("UPDATE games SET installed = 0 WHERE source = 'steam'", [])?;
