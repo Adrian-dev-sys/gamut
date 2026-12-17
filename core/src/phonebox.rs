@@ -1,5 +1,6 @@
 //! PhoneBox (a phone dashboard agent on this PC): pushes the running game, playtime, recent games and new
 //! achievements to its local webhook API. Loopback only; off by default.
+use crate::achievements::Achievement;
 use crate::db::Library;
 use crate::model::Game;
 use anyhow::Result;
@@ -14,6 +15,13 @@ use std::time::Duration;
 pub const KEY_GAME: &str = "gamut-game";
 pub const KEY_STATS: &str = "gamut-stats";
 pub const KEY_HDR: &str = "hdr";
+/// New unlocks for the phone's full-screen card; expires after `CARD_SECS`.
+pub const KEY_ACHIEVEMENT: &str = "gamut-achievement";
+/// Set late in a card shown while playing, so the phone returns to the game and not to its home page.
+pub const KEY_BACK: &str = "gamut-back";
+pub const CARD_SECS: u64 = 25;
+/// Unlocks a card shows one after the other.
+pub const CARD_ITEMS: usize = 3;
 /// One value per recent game's cover (`gamut-cover-0` is the latest), so each can be sharp.
 pub const KEY_COVER: &str = "gamut-cover-";
 const RECENT: usize = 8;
@@ -62,6 +70,10 @@ pub fn push(port: u16, key: &str, value: &Value) -> Result<()> {
 }
 
 /// "on" / "off", the values PhoneBox's on/off keys read.
+pub fn push_back(port: u16) -> Result<()> {
+    push(port, KEY_BACK, &Value::Bool(true))
+}
+
 pub fn push_hdr(port: u16, on: bool) -> Result<()> {
     push(port, KEY_HDR, &json!(if on { "on" } else { "off" }))
 }
@@ -71,7 +83,54 @@ pub fn remove(port: u16, key: &str) -> Result<()> {
 }
 
 pub fn notify(port: u16, title: &str, text: &str) -> Result<()> {
-    check(agent().post(url(port, "/api/notify")).send_json(json!({ "title": title, "text": text, "level": "ok" }))?)
+    check(agent().post(url(port, "/api/notify")).send_json(note(title, text))?)
+}
+
+/// `wake` lights a dimmed phone (30 s).
+fn note(title: &str, text: &str) -> Value {
+    json!({ "title": title, "text": text, "level": "ok", "wake": true })
+}
+
+/// Shows new unlocks (game name, achievement; newest first): the full-screen card, then a note that wakes the phone.
+pub fn announce(port: u16, unlocks: &[(String, Achievement)], at: i64) -> Result<()> {
+    let Some((game, first)) = unlocks.first() else { return Ok(()) };
+    let mut icon = |url: &str| crate::http::get_image(url).ok().and_then(|b| icon_uri(&b));
+    push(port, &format!("{KEY_ACHIEVEMENT}?ttl={CARD_SECS}"), &card_value(unlocks, at, &mut icon))?;
+    // A dimmed phone switches pages without a countdown: wake it once the card is up.
+    std::thread::sleep(Duration::from_secs(3));
+    match unlocks.len() {
+        1 => notify(port, &format!("🏆 {}", first.name), game),
+        n => notify(port, &format!("🏆 {n} achievements"), game),
+    }
+}
+
+/// `gamut-achievement`: the first unlocks in full and how many more there are.
+fn card_value(unlocks: &[(String, Achievement)], at: i64, icon: &mut dyn FnMut(&str) -> Option<String>) -> Value {
+    let items: Vec<Value> = unlocks.iter().take(CARD_ITEMS)
+        .map(|(game, a)| json!({ "game": game, "name": a.name, "description": a.description, "percent": a.percent,
+            "icon": (!a.icon.is_empty()).then(|| icon(&a.icon)).flatten() }))
+        .collect();
+    let more = unlocks.len() - items.len();
+    json!({ "value": items.first().map(|i| i["name"].clone()), "sub": "Achievement unlocked", "items": items, "more": more, "at": at })
+}
+
+/// An achievement icon as a JPEG data URI, small enough for `CARD_ITEMS` of them in one value.
+fn icon_uri(bytes: &[u8]) -> Option<String> {
+    let mut img = image::load_from_memory(bytes).ok()?;
+    if img.width().max(img.height()) > 192 {
+        img = img.resize(192, 192, image::imageops::FilterType::Triangle);
+    }
+    // JPEG has no transparency: put see-through icons on the card's dark tile.
+    let mut tile = image::RgbaImage::from_pixel(img.width(), img.height(), image::Rgba([31, 41, 55, 255]));
+    image::imageops::overlay(&mut tile, &img.to_rgba8(), 0, 0);
+    let rgb = image::DynamicImage::ImageRgba8(tile).to_rgb8();
+    [90, 75, 50].into_iter().filter_map(|q| jpeg_uri(&rgb, q)).find(|u| u.len() <= (MAX_BYTES - 3_000) / CARD_ITEMS)
+}
+
+fn jpeg_uri(img: &image::RgbImage, quality: u8) -> Option<String> {
+    let mut jpg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, quality).encode_image(img).ok()?;
+    Some(format!("data:image/jpeg;base64,{}", base64(&jpg)))
 }
 
 /// The running game: name, id, when it started (unix) and its cover.
@@ -122,7 +181,7 @@ pub fn stats(lib: &Library, now: i64) -> Result<Value> {
     let (today, week) = played(&lib.sessions_since(now - 8 * 86_400)?, now, crate::utc_offset());
     let names: HashMap<i64, &str> = games.iter().map(|g| (g.id, g.name.as_str())).collect();
     let unlocks: Vec<(String, String, i64)> =
-        lib.unlocks_after(0, 5)?.into_iter().map(|(g, n, t)| (names.get(&g).copied().unwrap_or_default().to_string(), n, t)).collect();
+        lib.unlocks_after(0, 5)?.into_iter().map(|(g, a)| (names.get(&g).copied().unwrap_or_default().to_string(), a.name, a.unlocked)).collect();
     Ok(stats_value(today, week, &recent(&games, RECENT), &unlocks))
 }
 
@@ -141,9 +200,7 @@ pub fn cover_uri(thumb: &Path) -> Option<String> {
     for w in [300, 220, 150, 100] {
         let small = img.resize(w, w * 3 / 2, image::imageops::FilterType::Triangle).to_rgb8();
         for q in [85, 75, 65, 55] {
-            let mut jpg = Vec::new();
-            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, q).encode_image(&small).ok()?;
-            let uri = format!("data:image/jpeg;base64,{}", base64(&jpg));
+            let uri = jpeg_uri(&small, q)?;
             if uri.len() <= MAX_BYTES - 200 {
                 return Some(uri);
             }
@@ -224,6 +281,34 @@ mod tests {
         let uri = cover_uri(&path).unwrap();
         let _ = std::fs::remove_file(&path);
         assert!(uri.len() <= MAX_BYTES && uri.starts_with("data:image/jpeg;base64,"));
+    }
+
+    #[test]
+    fn notes_wake_a_dimmed_phone() {
+        let n = note("🏆 Escaped", "Hades");
+        assert_eq!((n["title"].as_str(), n["wake"].as_bool()), (Some("🏆 Escaped"), Some(true)));
+    }
+
+    #[test]
+    fn card_shows_the_first_unlocks_and_counts_the_rest() {
+        let ach = |n: &str, icon: &str| ("Hades".to_string(), Achievement { name: n.into(), description: "d".into(), icon: icon.into(), percent: Some(4.8), ..Default::default() });
+        let v = card_value(&[ach("a", "u"), ach("b", ""), ach("c", "u"), ach("d", "u"), ach("e", "u")], 9, &mut |u| Some(format!("i{u}")));
+        assert_eq!((v["items"].as_array().unwrap().len(), v["more"].as_u64()), (CARD_ITEMS, Some(2)));
+        assert_eq!((v["items"][0]["icon"].as_str(), v["items"][0]["game"].as_str()), (Some("iu"), Some("Hades")));
+        assert!(v["items"][1]["icon"].is_null());
+    }
+
+    #[test]
+    fn three_noisy_icons_fit_one_pushed_value() {
+        let mut seed = 1u32;
+        let img = image::RgbaImage::from_fn(512, 512, |_, _| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            image::Rgba([(seed >> 24) as u8, (seed >> 16) as u8, (seed >> 8) as u8, 128])
+        });
+        let mut png = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        assert!(icon_uri(png.get_ref()).is_none_or(|u| u.len() * CARD_ITEMS < MAX_BYTES));
+        assert!(icon_uri(b"not an image").is_none());
     }
 
     #[test]

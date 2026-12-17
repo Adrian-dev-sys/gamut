@@ -36,6 +36,8 @@ struct State {
     seen: Option<i64>,
     covers: HashMap<i64, Option<String>>,
     unlocks_at: Option<Instant>,
+    /// When to send the phone back from an achievement card to the game.
+    back_at: Option<Instant>,
     /// The Steam appid last looked up, and its game.
     steam_game: (u32, Option<i64>),
     on: bool,
@@ -50,6 +52,7 @@ impl Watch {
             if !s.enabled {
                 if self.st.on {
                     let _ = pb::remove(s.port, KEY_GAME);
+                    let _ = pb::remove(s.port, pb::KEY_BACK);
                     self.st = State::default();
                 }
                 lib = None;
@@ -62,6 +65,10 @@ impl Watch {
             let Some(l) = lib.as_ref() else { continue };
             self.game(l, s.port);
             self.hdr(s.port);
+            if self.st.back_at.is_some_and(|t| Instant::now() >= t) {
+                self.st.back_at = None;
+                let _ = pb::push_back(s.port);
+            }
             if self.st.unlocks_at.is_none_or(|t| t.elapsed() >= UNLOCKS_EVERY) {
                 self.st.unlocks_at = Some(Instant::now());
                 self.unlocks(l, s.port);
@@ -104,6 +111,8 @@ impl Watch {
                     self.st.stats_at = Instant::now().checked_sub(STATS_EVERY - Duration::from_secs(30));
                 }
                 self.st.game = Some(now);
+                self.st.back_at = None;
+                let _ = pb::remove(port, pb::KEY_BACK);
             }
             Err(e) => log::debug!("PhoneBox: {e:#}"),
         }
@@ -119,7 +128,7 @@ impl Watch {
     fn unlocks(&mut self, l: &Library, port: u16) {
         let Ok(new) = l.unlocks_after(self.st.seen.unwrap_or(0), 20) else { return };
         let first = self.st.seen.is_none();
-        if let Some(t) = new.first().map(|u| u.2) {
+        if let Some(t) = new.first().map(|u| u.1.unlocked) {
             self.st.seen = Some(t);
         } else if first {
             self.st.seen = Some(unix_now());
@@ -128,11 +137,14 @@ impl Watch {
             return;
         }
         let names = self.names(l, new.iter().map(|u| u.0));
-        for (game, name, _) in new.iter().take(3) {
-            let _ = pb::notify(port, &format!("🏆 {name}"), names.get(game).map_or("", |s| s.as_str()));
+        let new: Vec<_> = new.into_iter().map(|(g, a)| (names.get(&g).cloned().unwrap_or_default(), a)).collect();
+        if matches!(self.st.game, Some(Some(_))) {
+            // Off first, so setting it again near the card's end counts as new.
+            let _ = pb::remove(port, pb::KEY_BACK);
+            self.st.back_at = Some(Instant::now() + Duration::from_secs(pb::CARD_SECS - 10));
         }
-        if new.len() > 3 {
-            let _ = pb::notify(port, "🏆 More achievements", &format!("and {} more", new.len() - 3));
+        if let Err(e) = pb::announce(port, &new, unix_now()) {
+            log::debug!("PhoneBox: {e:#}");
         }
         self.stats(l, port);
     }
