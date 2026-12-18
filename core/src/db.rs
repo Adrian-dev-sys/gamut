@@ -1261,6 +1261,23 @@ impl Library {
         Ok(true)
     }
 
+    /// Marks cached achievements as unlocked at these times, by key; ones already unlocked stay. Returns how many are new.
+    pub fn add_unlocks(&mut self, id: i64, times: &std::collections::HashMap<String, i64>) -> Result<usize> {
+        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut n = 0;
+        for (k, t) in times {
+            n += tx.execute("UPDATE achievements SET unlocked = ?3 WHERE game_id = ?1 AND key = ?2 COLLATE NOCASE AND unlocked = 0", params![id, k, t])?;
+        }
+        if n > 0 {
+            tx.execute(
+                "UPDATE achievement_state SET unlocked = (SELECT COUNT(*) FROM achievements WHERE game_id = ?1 AND unlocked > 0) WHERE game_id = ?1",
+                [id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(n)
+    }
+
     /// Records a fetch that got nothing usable (e.g. private profile), keeping any cached list.
     pub fn save_achievement_error(&self, id: i64, error: &str) -> Result<()> {
         self.conn.execute(
@@ -2313,6 +2330,25 @@ world"));
         drop(lib);
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn add_unlocks_keeps_known_ones() {
+        use crate::achievements::{Achievement, Fetched};
+        let dir = std::env::temp_dir().join(format!("gamut-unl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut lib = Library::open(&dir.join("t.db")).unwrap();
+        let id = lib.add_custom(&Game::new_custom("G".into(), None)).unwrap();
+        let a = |k: &str, u| Achievement { key: k.into(), name: k.into(), unlocked: u, ..Default::default() };
+        lib.save_achievements(id, &Fetched::List { items: vec![a("x", 0), a("y", 50), a("z", 0)], full: true }).unwrap();
+        let times = [("X", 90), ("y", 91), ("gone", 92)].map(|(k, t)| (k.to_string(), t)).into();
+        assert_eq!(lib.add_unlocks(id, &times).unwrap(), 1);
+        assert_eq!(lib.add_unlocks(id, &times).unwrap(), 0);
+        let new = lib.unlocks_after(50, 9).unwrap();
+        assert_eq!(new.iter().map(|u| (u.1.key.as_str(), u.1.unlocked)).collect::<Vec<_>>(), [("x", 90)]);
+        assert_eq!(lib.achievement_state(id).unwrap().unwrap().unlocked, 2);
+        drop(lib);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn achievements_cache_round_trip() {
         use crate::achievements::{Achievement, Fetched};

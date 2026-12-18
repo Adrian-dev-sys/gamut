@@ -174,6 +174,15 @@ impl Workers {
             ach: w.ach_tx.clone(),
         };
         std::thread::spawn(move || watch.run());
+        let watch = SteamUnlockWatch {
+            paths: w.paths.clone(),
+            cfg: w.cfg.clone(),
+            steam: w.steam_running.clone(),
+            tx: w.tx.clone(),
+            ctx: w.ctx.clone(),
+            ach: w.ach_tx.clone(),
+        };
+        std::thread::spawn(move || watch.run());
         w.spawn_backup_schedule();
         w.spawn_deck_schedule();
         {
@@ -1554,6 +1563,70 @@ impl UnlockWatch {
     }
 }
 
+/// Saves unlocks of the running Steam game as Steam writes them to its stats file. Steam shows its own popup.
+struct SteamUnlockWatch {
+    paths: Paths,
+    cfg: Arc<RwLock<Config>>,
+    steam: Arc<AtomicU32>,
+    tx: Sender<Event>,
+    ctx: Context,
+    ach: Sender<i64>,
+}
+
+impl SteamUnlockWatch {
+    fn run(self) {
+        // The app and file time last handled.
+        let mut done = None;
+        loop {
+            std::thread::sleep(Duration::from_secs(2));
+            let app = self.steam.load(Ordering::Relaxed);
+            if app == 0 {
+                continue;
+            }
+            let sid = steam::steam_id(&self.cfg.read().unwrap());
+            let file = steam::steam_path().and_then(|s| gamut_core::steam_stats::user_file(&s, &sid, app));
+            let Some(at) = file.and_then(|f| std::fs::metadata(f).ok()?.modified().ok()) else { continue };
+            if done == Some((app, at)) {
+                continue;
+            }
+            // Half written or a busy library: try again.
+            let Some(times) = recent_steam_unlocks(&sid, app) else { continue };
+            match self.save(app, &times) {
+                Ok(()) => done = Some((app, at)),
+                Err(e) => log::warn!("Steam unlocks of app {app} not saved: {e:#}"),
+            }
+        }
+    }
+
+    fn save(&self, app: u32, times: &HashMap<String, i64>) -> anyhow::Result<()> {
+        if times.is_empty() {
+            return Ok(());
+        }
+        let mut lib = Library::open(&self.paths.db)?;
+        let Some(id) = lib.all()?.into_iter().find(|g| g.source == gamut_core::Source::Steam && g.steam_appid() == Some(app)).map(|g| g.id) else { return Ok(()) };
+        let list = lib.achievements(id)?;
+        if times.keys().any(|k| !list.iter().any(|a| a.key.eq_ignore_ascii_case(k))) {
+            // Never fetched, or the game got new achievements: the fetch adds these unlocks too.
+            let _ = self.ach.send(id);
+        }
+        let n = lib.add_unlocks(id, times)?;
+        if n > 0 {
+            log::info!("{n} new Steam unlock(s) in app {app}");
+            crate::phonebox::check_unlocks();
+            let _ = self.tx.send(Event::Achievements(id));
+            self.ctx.request_repaint();
+        }
+        Ok(())
+    }
+}
+
+/// The last day's unlocks from Steam's local stats file; older ones are left to the Web API.
+fn recent_steam_unlocks(sid: &str, app: u32) -> Option<HashMap<String, i64>> {
+    let mut m = gamut_core::steam_stats::unlocks(&steam::steam_path()?, sid, app)?;
+    m.retain(|_, t| *t > gamut_core::now() - 86_400);
+    Some(m)
+}
+
 /// A custom game with local achievements that was never fetched or was played since.
 fn local_due(lib: &Library, local: &HashMap<i64, u32>) -> Option<Option<Game>> {
     local.keys().find_map(|&id| {
@@ -1657,6 +1730,10 @@ fn fetch_steam_achievements(lib: &mut Library, id: i64, app: u32, key: &str, sid
     let full = lib.achievement_state(id)?.is_none_or(|s| s.schema_at < stale);
     if !lib.save_achievements(id, &achievements::steam(key, sid, app, full)?)? {
         lib.save_achievements(id, &achievements::steam(key, sid, app, true)?)?;
+    }
+    // The Web API can lag behind Steam's own file.
+    if let Some(times) = recent_steam_unlocks(sid, app).filter(|t| !t.is_empty()) {
+        lib.add_unlocks(id, &times)?;
     }
     Ok(())
 }

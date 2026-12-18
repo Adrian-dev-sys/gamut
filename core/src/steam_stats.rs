@@ -2,7 +2,7 @@
 //! achievement to a stat and a range, the user's file holds the stat's value. Only some games have this.
 use crate::bkv::{Kv, Val};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// One achievement's progress, from 0 to `max`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -24,6 +24,36 @@ pub fn progress(steam: &Path, appid: u32) -> HashMap<String, Progress> {
         .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())
         .and_then(|e| std::fs::read(e.path()).ok());
     user.map(|u| read(&schema, &u)).unwrap_or_default()
+}
+
+/// `steam_id`'s own stats file for `appid`. Steam writes it the moment an achievement unlocks.
+pub fn user_file(steam: &Path, steam_id: &str, appid: u32) -> Option<PathBuf> {
+    let account = steam_id.parse::<u64>().ok()?.checked_sub(76_561_197_960_265_728)?;
+    Some(steam.join(r"appcache\stats").join(format!("UserGameStats_{account}_{appid}.bin")))
+}
+
+/// Unlock times by achievement api name. None = a file is missing or half written.
+pub fn unlocks(steam: &Path, steam_id: &str, appid: u32) -> Option<HashMap<String, i64>> {
+    let schema = std::fs::read(steam.join(r"appcache\stats").join(format!("UserGameStatsSchema_{appid}.bin"))).ok()?;
+    read_unlocks(&schema, &std::fs::read(user_file(steam, steam_id, appid)?).ok()?)
+}
+
+fn read_unlocks(schema: &[u8], user: &[u8]) -> Option<HashMap<String, i64>> {
+    let mut names = HashMap::<(Vec<u8>, Vec<u8>), String>::new();
+    Kv::plain(schema).walk(&mut |path, k, v| {
+        if let ([_, b"stats", stat, b"bits", bit], b"name", Some(n)) = (path, k, v.text()) {
+            names.insert((stat.to_vec(), bit.to_vec()), n);
+        }
+    })?;
+    let mut out = HashMap::new();
+    Kv::plain(user).walk(&mut |path, bit, v| {
+        if let ([b"cache", stat, b"AchievementTimes"], Some(t)) = (path, v.id()) {
+            if let Some(n) = names.get(&(stat.to_vec(), bit.to_vec())).filter(|_| t > 1) {
+                out.insert(n.clone(), i64::from(t));
+            }
+        }
+    })?;
+    Some(out)
 }
 
 #[derive(Default)]
@@ -139,6 +169,30 @@ mod tests {
         }
         out.push(8);
         out
+    }
+
+    #[test]
+    fn reads_unlock_times() {
+        use N::*;
+        let schema = bytes(&[S("1", vec![S("stats", vec![
+            S("1", vec![S("bits", vec![S("0", vec![T("name", "A"), S("display", vec![T("name", "shown")])]), S("2", vec![T("name", "B")])])]),
+            S("7", vec![S("bits", vec![S("0", vec![T("name", "C")])])]),
+        ])])]);
+        let user = bytes(&[S("cache", vec![
+            I("crc", 1),
+            S("1", vec![I("data", 4), S("AchievementTimes", vec![I("2", 1_797_636_369)])]),
+            S("7", vec![I("data", 1), S("AchievementTimes", vec![I("0", 1_797_605_302), I("9", 1_797_605_303)])]),
+        ])]);
+        let want = HashMap::from([("B".to_string(), 1_797_636_369), ("C".to_string(), 1_797_605_302)]);
+        assert_eq!(read_unlocks(&schema, &user), Some(want));
+        assert_eq!(read_unlocks(&schema, &user[..user.len() - 5]), None, "half written");
+    }
+
+    #[test]
+    fn user_file_is_the_accounts_own() {
+        let f = |id| user_file(Path::new("s"), id, 10).and_then(|p| Some(p.file_name()?.to_str()?.to_string()));
+        assert_eq!(f("76561197960265738").as_deref(), Some("UserGameStats_10_10.bin"));
+        assert_eq!((f(""), f("5")), (None, None));
     }
 
     #[test]

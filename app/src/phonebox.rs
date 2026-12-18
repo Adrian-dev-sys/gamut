@@ -5,7 +5,7 @@ use gamut_core::db::Library;
 use gamut_core::phonebox::{self as pb, KEY_GAME, KEY_STATS};
 use gamut_core::{Paths, Source};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -13,6 +13,13 @@ const TICK: Duration = Duration::from_secs(2);
 const STATS_EVERY: Duration = Duration::from_secs(300);
 /// The achievements table has no index on unlock time: look less often.
 const UNLOCKS_EVERY: Duration = Duration::from_secs(20);
+
+static CHECK_UNLOCKS: AtomicBool = AtomicBool::new(false);
+
+/// New unlocks were just saved: announce them at the next tick.
+pub fn check_unlocks() {
+    CHECK_UNLOCKS.store(true, Ordering::Relaxed);
+}
 
 pub fn start(paths: Paths, cfg: Arc<RwLock<Config>>, running: Arc<Mutex<HashSet<i64>>>, steam: Arc<AtomicU32>) {
     std::thread::spawn(move || Watch { paths, cfg, running, steam, st: State::default() }.run());
@@ -69,7 +76,7 @@ impl Watch {
                 self.st.back_at = None;
                 let _ = pb::push_back(s.port);
             }
-            if self.st.unlocks_at.is_none_or(|t| t.elapsed() >= UNLOCKS_EVERY) {
+            if CHECK_UNLOCKS.swap(false, Ordering::Relaxed) || self.st.unlocks_at.is_none_or(|t| t.elapsed() >= UNLOCKS_EVERY) {
                 self.st.unlocks_at = Some(Instant::now());
                 self.unlocks(l, s.port);
             }

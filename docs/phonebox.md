@@ -21,7 +21,7 @@ only, no token needed from this PC).
 
 ## Code
 - `core/src/phonebox.rs`: settings, the loopback-only client (Gamut's shared agent is HTTPS-only), payload builders, tests.
-- `app/src/phonebox.rs`: one polling thread (2 s; unlocks every 20 s, the table has no index on unlock time) with its own `Library` handle; failures only log at debug level and are
+- `app/src/phonebox.rs`: one polling thread (2 s; unlocks every 20 s, the table has no index on unlock time, or at once after `check_unlocks()`) with its own `Library` handle; failures only log at debug level and are
   retried, so PhoneBox not running costs nothing.
 - `gamut-cli [--data DIR] phonebox [--port N]` pushes `gamut-stats` once (for testing against a copy of the library);
   `--achievement` shows the latest unlock again instead.
