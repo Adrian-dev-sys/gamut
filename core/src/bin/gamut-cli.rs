@@ -190,6 +190,24 @@ tags: {}", d.title, d.meta, d.tags.join(", "));
             gamut_core::phonebox::push(port, gamut_core::phonebox::KEY_STATS, &v)?;
             gamut_core::phonebox::push_covers(port, &v, &mut |id| gamut_core::phonebox::cover_uri(&paths.thumb(id)))?;
         }
+        Some("apollo") => {
+            // Lists what would go to Apollo (--dry-run), syncs it, or removes Gamut's apps (--remove).
+            let s = &cfg.apollo;
+            let want = if args.iter().any(|a| a == "--remove") {
+                Vec::new()
+            } else {
+                let games = lib.all()?;
+                let list = gamut_core::apollo::games(&games, &lib.versions()?, s.favorites);
+                gamut_core::apollo::wants(&paths, &list)
+            };
+            for w in &want {
+                println!("{} {} {}", w.uuid, w.name, if w.image.is_empty() { "(no art)" } else { &w.image });
+            }
+            if !args.iter().any(|a| a == "--dry-run") {
+                let mut c = gamut_core::apollo::Client::new(&paths, s);
+                println!("{}", gamut_core::apollo::sync(&mut c, &paths, &want)?.describe());
+            }
+        }
         Some("find") if args.len() >= 2 => {
             let q = args[1].to_lowercase();
             for g in lib.all()?.into_iter().filter(|g| g.name.to_lowercase().contains(&q)) {
@@ -315,7 +333,7 @@ tags: {}", d.title, d.meta, d.tags.join(", "));
             let id = lib.add_custom(&Game::new_custom(args[1].clone(), Some(args[2].clone())))?;
             println!("added #{id}");
         }
-        _ => eprintln!("usage: gamut-cli [--data DIR] <scan|list|health|status|igdb NAME [PLATFORM]|vndb NAME|dlsite NAME|gog NAME|steam NAME|fetch [N]|phonebox [--port N]|add NAME EXE|remove ID|launch ID|seed N>"),
+        _ => eprintln!("usage: gamut-cli [--data DIR] <scan|list|health|status|igdb NAME [PLATFORM]|vndb NAME|dlsite NAME|gog NAME|steam NAME|fetch [N]|phonebox [--port N]|apollo [--dry-run|--remove]|add NAME EXE|remove ID|launch ID|seed N>"),
     }
     Ok(())
 }

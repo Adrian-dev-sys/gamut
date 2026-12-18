@@ -1,4 +1,5 @@
 pub mod achievements;
+pub mod apollo;
 pub mod backup;
 mod bkv;
 pub mod dlc;

@@ -69,6 +69,11 @@ fn tier(g: &Game) -> u8 {
     }
 }
 
+/// Starts on this PC as it is (no install needed).
+pub(crate) fn ready(g: &Game) -> bool {
+    tier(g) == 0
+}
+
 /// Best main version first.
 fn rank(g: &Game) -> (u8, Kind, String, i64) {
     (tier(g), kind(g), g.name.to_lowercase(), g.id)

@@ -25,6 +25,8 @@ struct Info {
     own_theme: bool,
     /// Names of the Steam collections deleted in Gamut.
     ignored: Vec<String>,
+    /// What the last Apollo sync said.
+    apollo: String,
 }
 
 /// What the buttons that work right away ask for.
@@ -42,6 +44,8 @@ enum Ask {
     BuiltInTheme,
     OpenLog,
     OpenData,
+    ApolloSync,
+    ApolloRemove,
 }
 
 fn popup_size(screen: Vec2) -> Vec2 {
@@ -438,6 +442,33 @@ fn general(ui: &mut Ui, s: &mut Config, info: &Info, asks: &mut Vec<Ask>) {
         });
     });
     gap(ui);
+    theme::card(ui, "Apollo (game streaming)", |ui| {
+        ui.checkbox(&mut s.apollo.enabled, "List my games in Apollo, so Moonlight can start them");
+        ui.label(theme::note(
+            "Games that start on this PC, one per version, last played first, with their covers. Apollo's own apps are kept. Never changed while Apollo is streaming (it would end the stream). Signing in signs Apollo's web UI out in your browser.",
+        ));
+        ui.add_enabled_ui(s.apollo.enabled, |ui| {
+            ui.checkbox(&mut s.apollo.favorites, "Only favorites");
+            ui.horizontal(|ui| {
+                ui.label("Web UI port");
+                number(ui, &mut s.apollo.port, 1..=65535, "");
+            });
+            row(ui, "Username", |ui| field(ui, &mut s.apollo.user, "", false, 0.0));
+            row(ui, "Password", |ui| field(ui, &mut s.apollo.password, "", true, 0.0));
+        });
+        ui.horizontal(|ui| {
+            if ui.add_enabled(s.apollo.enabled, egui::Button::new("Sync now")).clicked() {
+                asks.push(Ask::ApolloSync);
+            }
+            if ui.button("Remove Gamut's games from Apollo").clicked() {
+                asks.push(Ask::ApolloRemove);
+            }
+        });
+        if !info.apollo.is_empty() {
+            ui.label(theme::note(&info.apollo));
+        }
+    });
+    gap(ui);
     theme::card(ui, "Save folder backups", |ui| {
         ui.checkbox(&mut s.saves.enabled, "Back up a game's save folder when it starts and when it exits");
         ui.label(theme::note("Only games with a save folder (Edit game → Installation, or Find). Restore from the game's More menu → Save backups…"));
@@ -510,6 +541,7 @@ impl GamutApp {
             root: self.paths.root.display().to_string(),
             own_theme: shown == 6 && theme::file(&self.paths.root).exists(),
             ignored: ignored.clone(),
+            apollo: self.workers.apollo_status.lock().unwrap().clone(),
         };
         let changed = *s != *self.cfg.read().unwrap();
         let (mut asks, mut restore, mut store, mut thumbs_gone, mut deck_ask) = (Vec::new(), None, None, false, None);
@@ -581,6 +613,8 @@ impl GamutApp {
                 }
                 Ask::OpenLog => _ = open::that(crate::logging::path(&self.paths.root)),
                 Ask::OpenData => _ = open::that(&self.paths.root),
+                Ask::ApolloSync => _ = self.workers.apollo.send(crate::apollo::Kick::Sync),
+                Ask::ApolloRemove => _ = self.workers.apollo.send(crate::apollo::Kick::Remove),
             }
         }
         if save {
@@ -606,6 +640,9 @@ impl GamutApp {
         }
         if let Err(e) = new.save(&self.paths.config) {
             self.toasts.error(format!("Saving settings failed: {e:#}"));
+        }
+        if new.apollo != old.apollo && new.apollo.enabled {
+            let _ = self.workers.apollo.send(crate::apollo::Kick::Sync);
         }
         if new.start_with_windows != old.start_with_windows {
             if let Err(e) = crate::tray::set_autostart(new.start_with_windows) {
@@ -644,6 +681,7 @@ mod tests {
             root: "C:\\Users\\Someone\\AppData\\Local\\Gamut\\a-very-long-folder-name-to-wrap\\with-another-one-in-it\\data".into(),
             own_theme: full,
             ignored: vec!["Made-up list".into()],
+            apollo: if full { "12 games in Apollo (2 added)".into() } else { String::new() },
         }
     }
 

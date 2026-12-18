@@ -48,3 +48,4 @@ Build only in the repo's `target`: never set `CARGO_TARGET_DIR` or make other bu
 - `docs/overlay.md` – in-game overlay: Alt+G/chord, hidden child viewport that never takes focus, slide, contents, Steam achievement progress, screenshots viewer, system volume.
 - `docs/links.md` – gamut:// links (play/open), protocol registration, hand-off to the running Gamut, desktop shortcuts, taskbar jump list.
 - `docs/phonebox.md` – PhoneBox (phone dashboard) integration: pushed values, polling thread, CLI test command, PhoneBox-side setup.
+- `docs/apollo.md` – Apollo app list sync: which games, uuids, box art, diff/no-change-while-streaming rules, web API login (one session), CLI.

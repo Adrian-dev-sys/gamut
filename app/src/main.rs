@@ -2,6 +2,7 @@
 
 mod ach_tab;
 mod achievements;
+mod apollo;
 mod avif;
 mod capture;
 mod dialog;

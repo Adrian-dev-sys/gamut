@@ -103,6 +103,9 @@ pub struct Workers {
     pub(crate) ctx: Context,
     /// DLSS file updates: scans, downloads, what's running.
     pub dlss: crate::dlss_ui::Shared,
+    /// Apollo app list sync, and what its last run said.
+    pub apollo: Sender<crate::apollo::Kick>,
+    pub apollo_status: Arc<Mutex<String>>,
 }
 
 /// ReShade's newest version.
@@ -121,6 +124,8 @@ impl Workers {
         let (kick_meta, km_rx) = unbounded();
         let (ach_tx, ach_rx) = unbounded();
         let (store_ach_tx, store_ach_rx) = unbounded();
+        let apollo_status: Arc<Mutex<String>> = Default::default();
+        let apollo = crate::apollo::start(paths.clone(), cfg.clone(), apollo_status.clone(), tx.clone(), ctx.clone());
         let w = Workers {
             rx,
             tx,
@@ -147,6 +152,8 @@ impl Workers {
             store_ach_tx,
             ach_busy: Default::default(),
             local_ach: Default::default(),
+            apollo,
+            apollo_status,
             cfg,
             paths,
             ctx: ctx.clone(),

@@ -131,6 +131,8 @@ pub struct Config {
     pub deck: crate::deck::Settings,
     /// Pushes what's playing, playtime and new achievements to PhoneBox on this PC.
     pub phonebox: crate::phonebox::Settings,
+    /// Lists ready-to-play games as apps in Apollo (game streaming) on this PC.
+    pub apollo: crate::apollo::Settings,
 }
 
 /// A program in the Tools menu.
