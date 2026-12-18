@@ -1699,6 +1699,7 @@ impl GamutApp {
         let mut fold = None;
         let thumbs = &mut self.thumbs;
         let shine = &self.shine;
+        let now = gamut_core::now();
         let multi = &self.multi;
         let cursor = self.cursor.filter(|_| self.kb_focus);
         let mut clicks: Vec<(i64, egui::Modifiers, bool)> = Vec::new();
@@ -1789,6 +1790,8 @@ impl GamutApp {
                     }
                     if running.contains(&g.id) || vers.all(g.id).iter().any(|(id, _)| running.contains(id)) {
                         badge(painter, cover.left_top() + vec2(8.0, 8.0), "RUNNING", GOOD());
+                    } else if is_new(g.added, now) {
+                        badge(painter, cover.left_top() + vec2(8.0, 8.0), "NEW TO LIBRARY", ACCENT());
                     }
                     if in_multi {
                         paint_check(painter, cover.left_bottom() + vec2(16.0, -16.0));
@@ -3123,6 +3126,11 @@ fn inset(ui: &mut Ui, x: f32, width: f32, add: impl FnOnce(&mut Ui)) {
             add(ui);
         });
     });
+}
+
+/// Added in the last week (0 = unknown added date, never new).
+fn is_new(added: i64, now: i64) -> bool {
+    added > 0 && now - added < 7 * 86_400
 }
 
 /// Small filled pill with uppercase text.

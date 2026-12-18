@@ -87,6 +87,7 @@
 - Search: Y/Triangle focuses the search box; in big screen it opens `search_pop.rs`, a centered on-screen
   keyboard (A types, X deletes, B/Y close) that filters the grid live. Its keys give the focus back to the field, with the
   cursor at the end, so a real keyboard can go on typing.
+- Cards show a "NEW TO LIBRARY" badge (top left, RUNNING wins) for 7 days after `added`; `added = 0` (first Steam scan) never does.
 - The grid keeps `GRID_MARGIN` above the first row and below the last so the cursor outline/glow isn't clipped.
 
 ## Animations
