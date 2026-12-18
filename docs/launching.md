@@ -34,7 +34,8 @@
 
 - **After the start** (Settings → General → When a game starts, `after_launch`): on `Event::Launched` (the launch call
   succeeded) Gamut minimizes or hides in the tray, not in big screen, and remembers the game (`away_for`). When that
-  game is no longer running, the window comes back and takes focus.
+  game is no longer running, the window comes back and takes focus, unless "Bring Gamut back when the game exits"
+  is off (`stay_away`, read at the exit).
 - **Store launchers** (`close_launchers`, `core/src/launchers.rs`): if the game's store (Epic, EA App, Ubisoft Connect,
   Battle.net, GOG) had no launcher running at the click, then 60 s after the game exits (cloud saves sync meanwhile),
   unless Gamut is running another game, its launcher windows get WM_CLOSE and what's left after 5 s is ended.

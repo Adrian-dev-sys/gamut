@@ -405,7 +405,8 @@ fn general(ui: &mut Ui, s: &mut Config, info: &Info, asks: &mut Vec<Ask>) {
                 ui.radio_value(&mut s.after_launch, key.to_string(), label);
             }
         });
-        ui.label(theme::note("Gamut comes back when the game exits. Not in big screen."));
+        ui.label(theme::note("Not in big screen."));
+        ui.add_enabled_ui(!s.after_launch.is_empty(), |ui| check_not(ui, &mut s.stay_away, "Bring Gamut back when the game exits"));
         ui.add_space(4.0);
         ui.checkbox(&mut s.close_launchers, "Close the store's launcher after the game (Epic, EA App, Ubisoft Connect, Battle.net, GOG Galaxy)");
         ui.label(theme::note("Only when starting the game opened it, and a minute after the game exits, so cloud saves can sync first."));
@@ -845,6 +846,10 @@ mod tests {
         assert!(!run.s.quit_on_close && run.s.start_with_windows == Config::default().start_with_windows);
         run.click("Minimize Gamut");
         assert_eq!(run.s.after_launch, "minimize");
+        run.frame(Vec::new());
+        assert!(!run.s.stay_away);
+        run.click("Bring Gamut back when the game exits");
+        assert!(run.s.stay_away);
         let wheel = |y| Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, y), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() };
         run.frame(vec![Event::PointerMoved(run.rect().center()), wheel(-500.0)]);
         (0..5).for_each(|_| run.frame(Vec::new()));

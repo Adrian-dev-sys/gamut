@@ -428,7 +428,7 @@ pub struct GamutApp {
     seen_running: HashMap<i64, i64>,
     /// The taskbar jump list was filled this run.
     jump_list_set: bool,
-    /// The game the window stepped aside for (Settings → After a game starts); it comes back when that game exits.
+    /// The game the window stepped aside for (Settings → After a game starts); it comes back when that game exits, unless `stay_away`.
     away_for: Option<i64>,
     pad: Receiver<crate::gamepad::Pad>,
     /// Controller input left for `handle_pad` (some becomes arrow/Enter keys in `raw_input_hook`).
@@ -3951,10 +3951,10 @@ impl eframe::App for GamutApp {
         }
         if let Some(id) = self.away_for.filter(|id| !self.running().contains(id)) {
             self.away_for = None;
-            log::info!("game {id} exited: showing Gamut again");
-            self.show_window(ctx);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            if !self.cfg.read().unwrap().stay_away {
+                log::info!("game {id} exited: showing Gamut again");
+                self.show_window(ctx);
+            }
         }
         // The link Gamut was started with.
         if let Some((verb, id)) = crate::link::PENDING.lock().unwrap().take() {

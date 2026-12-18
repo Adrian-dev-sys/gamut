@@ -79,6 +79,8 @@ pub struct Config {
     pub quit_on_close: bool,
     /// When a game Gamut starts is up: "" nothing, "minimize", "tray"; the window comes back when it exits.
     pub after_launch: String,
+    /// The window stays minimized or in the tray when that game exits.
+    pub stay_away: bool,
     /// Close the store's launcher (Epic, EA App…) a minute after its game exits, if starting the game opened it.
     pub close_launchers: bool,
     /// PowerShell run before / after every game Gamut starts, around the game's own scripts.
