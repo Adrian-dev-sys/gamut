@@ -177,60 +177,6 @@ fn apply_defaults(ini: &mut Ini, s: &Settings) {
     ini.set("Render.DXGI", "UseFlipDiscard", b(s.flip_model));
 }
 
-/// Profiles whose log shows a Vulkan game get `[NVIDIA.API] EnableVulkanBridge=1`, so SK stops asking to set up
-/// NVIDIA's Vulkan/DXGI layer at each launch. An explicit `0` (turned off by hand) is kept. Returns the profiles changed.
-pub fn vulkan_bridge(sk_dir: &Path) -> Result<Vec<String>> {
-    let mut changed = Vec::new();
-    for e in std::fs::read_dir(sk_dir.join("Profiles"))?.flatten() {
-        let ini_path = e.path().join("SpecialK.ini");
-        if !ini_path.is_file() {
-            continue;
-        }
-        let mut ini = match Ini::load(&ini_path) {
-            Ok(i) => i,
-            Err(e) => {
-                log::warn!("Special K: can't read {}: {e:#}", ini_path.display());
-                continue;
-            }
-        };
-        if matches!(ini.get("NVIDIA.API", "EnableVulkanBridge").as_deref(), Some("1" | "0")) {
-            continue;
-        }
-        if vulkan_log(&e.path().join("logs").join("SpecialK.log")) {
-            ini.set("NVIDIA.API", "EnableVulkanBridge", "1");
-            if ini.save(&ini_path)? {
-                changed.push(e.file_name().to_string_lossy().into_owned());
-            }
-        }
-    }
-    Ok(changed)
-}
-
-/// SK's log names a Vulkan swapchain (it says so within seconds, so the start of the log is enough).
-/// Logs already found without one are skipped until they change (this run).
-fn vulkan_log(path: &Path) -> bool {
-    use std::io::Read;
-    static SEEN: std::sync::Mutex<Vec<(std::path::PathBuf, std::time::SystemTime)>> = std::sync::Mutex::new(Vec::new());
-    let Some(mtime) = std::fs::metadata(path).and_then(|m| m.modified()).ok() else { return false };
-    if SEEN.lock().unwrap().iter().any(|(p, t)| p == path && *t == mtime) {
-        return false;
-    }
-    let mut buf = Vec::new();
-    let Ok(f) = std::fs::File::open(path) else { return false };
-    if f.take(1 << 20).read_to_end(&mut buf).is_err() {
-        return false;
-    }
-    let text = String::from_utf8_lossy(&buf);
-    // SK_BootVulkan: SK hooked Vulkan; some games (totk recomp) never log the interop swapchain.
-    let vk = ["Vulkan/DXGI Interop SwapChain", "[Vk Interop]", "SK_BootVulkan"].iter().any(|k| text.contains(k));
-    if !vk {
-        let mut seen = SEEN.lock().unwrap();
-        seen.retain(|(p, _)| p != path);
-        seen.push((path.to_path_buf(), mtime));
-    }
-    vk
-}
-
 /// Shipped ReShade effects, used when no shaders are installed to read techniques from.
 const DEFAULT_SORTING: &str = "AdvancedCRT@CRT.fx,ASCII@ASCII.fx,at@UIMask.fx,Before@Splitscreen.fx,Border@Border.fx,CA@ChromaticAberration.fx,Cartoon@Cartoon.fx,ColorMatrix@ColorMatrix.fx,ContrastAdaptiveSharpen@CAS.fx,Curves@Curves.fx,Daltonize@Daltonize.fx,Deband@Deband.fx,DisplayDepth@DisplayDepth.fx,DPX@DPX.fx,FilmGrain@FilmGrain.fx,FXAA@FXAA.fx,HDR@FakeHDR.fx,Layer@Layer.fx,Levels@Levels.fx,LiftGammaGain@LiftGammaGain.fx,LumaSharpen@LumaSharpen.fx,LUT@LUT.fx,Monochrome@Monochrome.fx,Nostalgia@Nostalgia.fx,SMAA@SMAA.fx,Technicolor@Technicolor.fx,Technicolor2@Technicolor2.fx,Tint@Sepia.fx,Tonemap@Tonemap.fx,Vibrance@Vibrance.fx,Vignette@Vignette.fx";
 
@@ -468,51 +414,28 @@ mod tests {
     fn utf16_profiles_keep_everything() {
         let sk = std::env::temp_dir().join(format!("gamut-sk16-{}", std::process::id()));
         let d = sk.join(r"Profiles\game.exe");
-        std::fs::create_dir_all(d.join("logs")).unwrap();
+        std::fs::create_dir_all(&d).unwrap();
         let text = "[Render.FrameRate]\r\nTargetFPS=60.0\r\n\r\n[NVIDIA.API]\r\nDisableHDR=false\r\n";
         write_text(&d.join("SpecialK.ini"), text, Enc::Utf16Le).unwrap();
-        std::fs::write(d.join(r"logs\SpecialK.log"), "Detected a Vulkan/DXGI Interop SwapChain").unwrap();
-        // Not UTF-8 nor UTF-16: left alone, never rewritten.
+        // Not UTF-8 nor UTF-16: never loaded, so never rewritten.
         let bad = sk.join(r"Profiles\bad.exe");
-        std::fs::create_dir_all(bad.join("logs")).unwrap();
+        std::fs::create_dir_all(&bad).unwrap();
         std::fs::write(bad.join("SpecialK.ini"), [0x5B, 0xC3, 0x28, 0x41, 0x42]).unwrap();
-        std::fs::write(bad.join(r"logs\SpecialK.log"), "[Vk Interop]").unwrap();
-        assert_eq!(vulkan_bridge(&sk).unwrap(), ["game.exe"]);
+        assert!(Ini::load(&bad.join("SpecialK.ini")).is_err());
+        let mut ini = Ini::load(&d.join("SpecialK.ini")).unwrap();
+        ini.set("NVIDIA.API", "Disable", "false");
+        assert!(ini.save(&d.join("SpecialK.ini")).unwrap());
         let raw = std::fs::read(d.join("SpecialK.ini")).unwrap();
         assert_eq!(&raw[..2], &[0xFF, 0xFE], "still UTF-16LE");
         let (back, enc) = read_text(&d.join("SpecialK.ini")).unwrap();
         assert_eq!(enc, Enc::Utf16Le);
-        assert_eq!(back, "[Render.FrameRate]\r\nTargetFPS=60.0\r\n\r\n[NVIDIA.API]\r\nDisableHDR=false\r\nEnableVulkanBridge=1\r\n");
+        assert_eq!(back, "[Render.FrameRate]\r\nTargetFPS=60.0\r\n\r\n[NVIDIA.API]\r\nDisableHDR=false\r\nDisable=false\r\n");
         assert_eq!(std::fs::read(bad.join("SpecialK.ini")).unwrap(), [0x5B, 0xC3, 0x28, 0x41, 0x42]);
         // Lists in UTF-16 stay UTF-16 too.
         let list = sk.join(r"Global\blacklist.ini");
         write_text(&list, "Games\\\\A\r\n", Enc::Utf16Le).unwrap();
         assert!(edit_list(&list, |t| Some(format!("{t}Games\\\\B"))).unwrap());
         assert_eq!(read_text(&list).unwrap(), ("Games\\\\A\r\nGames\\\\B".to_string(), Enc::Utf16Le));
-        std::fs::remove_dir_all(&sk).unwrap();
-    }
-
-    #[test]
-    fn vulkan_profiles_get_the_bridge() {
-        let sk = std::env::temp_dir().join(format!("gamut-skvk-{}", std::process::id()));
-        let mk = |name: &str, ini: &str, log: &str| {
-            let d = sk.join("Profiles").join(name);
-            std::fs::create_dir_all(d.join("logs")).unwrap();
-            std::fs::write(d.join("SpecialK.ini"), ini).unwrap();
-            std::fs::write(d.join("logs").join("SpecialK.log"), log).unwrap();
-        };
-        mk("vk.exe", "[NVIDIA.API]\r\nDisableHDR=false\r\nEnableVulkanBridge=-1\r\n", "[   DXGI   ] Detected a Vulkan/DXGI Interop SwapChain");
-        mk("boot.exe", "[NVIDIA.API]\r\nEnableVulkanBridge=-1\r\n", "[PerfEvents]  Event:  SK_BootVulkan    6.5 ms");
-        mk("dx.exe", "[Render.DXGI]\r\nUseFlipDiscard=true\r\n", "[04] Unloaded 'vulkan-1.dll'\r\n[   DXGI   ] D3D11 swapchain");
-        mk("off.exe", "[NVIDIA.API]\r\nEnableVulkanBridge=0\r\n", "[Vk Interop]  <*> Vulkan/D3D12 SwapChain Disabled");
-        let mut on = vulkan_bridge(&sk).unwrap();
-        on.sort();
-        assert_eq!(on, ["boot.exe", "vk.exe"]);
-        let read = |name: &str| std::fs::read_to_string(sk.join("Profiles").join(name).join("SpecialK.ini")).unwrap();
-        assert!(read("vk.exe").contains("DisableHDR=false\r\nEnableVulkanBridge=1\r\n"), "{}", read("vk.exe"));
-        assert!(!read("dx.exe").contains("Vulkan"));
-        assert!(read("off.exe").contains("EnableVulkanBridge=0"));
-        assert!(vulkan_bridge(&sk).unwrap().is_empty(), "nothing left to change");
         std::fs::remove_dir_all(&sk).unwrap();
     }
 
