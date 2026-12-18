@@ -221,7 +221,8 @@ fn vulkan_log(path: &Path) -> bool {
         return false;
     }
     let text = String::from_utf8_lossy(&buf);
-    let vk = text.contains("Vulkan/DXGI Interop SwapChain") || text.contains("[Vk Interop]");
+    // SK_BootVulkan: SK hooked Vulkan; some games (totk recomp) never log the interop swapchain.
+    let vk = ["Vulkan/DXGI Interop SwapChain", "[Vk Interop]", "SK_BootVulkan"].iter().any(|k| text.contains(k));
     if !vk {
         let mut seen = SEEN.lock().unwrap();
         seen.retain(|(p, _)| p != path);
@@ -501,9 +502,12 @@ mod tests {
             std::fs::write(d.join("logs").join("SpecialK.log"), log).unwrap();
         };
         mk("vk.exe", "[NVIDIA.API]\r\nDisableHDR=false\r\nEnableVulkanBridge=-1\r\n", "[   DXGI   ] Detected a Vulkan/DXGI Interop SwapChain");
-        mk("dx.exe", "[Render.DXGI]\r\nUseFlipDiscard=true\r\n", "[   DXGI   ] D3D11 swapchain");
+        mk("boot.exe", "[NVIDIA.API]\r\nEnableVulkanBridge=-1\r\n", "[PerfEvents]  Event:  SK_BootVulkan    6.5 ms");
+        mk("dx.exe", "[Render.DXGI]\r\nUseFlipDiscard=true\r\n", "[04] Unloaded 'vulkan-1.dll'\r\n[   DXGI   ] D3D11 swapchain");
         mk("off.exe", "[NVIDIA.API]\r\nEnableVulkanBridge=0\r\n", "[Vk Interop]  <*> Vulkan/D3D12 SwapChain Disabled");
-        assert_eq!(vulkan_bridge(&sk).unwrap(), ["vk.exe"]);
+        let mut on = vulkan_bridge(&sk).unwrap();
+        on.sort();
+        assert_eq!(on, ["boot.exe", "vk.exe"]);
         let read = |name: &str| std::fs::read_to_string(sk.join("Profiles").join(name).join("SpecialK.ini")).unwrap();
         assert!(read("vk.exe").contains("DisableHDR=false\r\nEnableVulkanBridge=1\r\n"), "{}", read("vk.exe"));
         assert!(!read("dx.exe").contains("Vulkan"));
