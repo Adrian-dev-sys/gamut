@@ -2054,13 +2054,10 @@ pub fn recover_playtime(paths: &Paths, lib: &Library) {
 /// Returns (start unix, minutes played, checkpoint to clear), or None if it never seemed to start.
 /// `started` runs once the game is seen running.
 fn wait_exit(g: &Game, dir: Option<std::path::PathBuf>, started: &mut dyn FnMut()) -> Option<(i64, i64, Option<gamut_core::playing::Checkpoint>)> {
-    let running: Box<dyn Fn() -> bool> = match (g.source, g.steam_appid()) {
-        (gamut_core::Source::Steam, Some(app)) => Box::new(move || steam::running_appid() == Some(app)),
-        _ => {
-            let dirs = gamut_core::procs::game_dirs(g);
-            Box::new(move || !gamut_core::procs::under(&dirs).is_empty())
-        }
-    };
+    let dirs = gamut_core::procs::game_dirs(g);
+    let in_dirs = || !gamut_core::procs::under(&dirs).is_empty();
+    let app = g.steam_appid().filter(|_| g.source == gamut_core::Source::Steam);
+    let running = || app.map_or_else(in_dirs, |a| steam::running_appid() == Some(a));
     let start = Instant::now();
     while !running() {
         if start.elapsed() > Duration::from_secs(600) {
@@ -2072,11 +2069,17 @@ fn wait_exit(g: &Game, dir: Option<std::path::PathBuf>, started: &mut dyn FnMut(
     started();
     let (t0, start_unix) = (gamut_core::playing::Awake::now(), gamut_core::now());
     let ticker = dir.map(|d| Ticker::start(&d, g.id, TICK));
-    while running() {
+    while still_running(app, steam::running_appid, in_dirs) {
         std::thread::sleep(Duration::from_secs(3));
     }
     log::info!("{} exited", g.name);
     Some((start_unix, gamut_core::playing::minutes(t0.elapsed()), ticker.map(Ticker::stop)))
+}
+
+/// Steam names one running app, and another (DSX's achievement helper) can take the spot mid-game:
+/// a Steam game has only exited once its processes are gone too.
+fn still_running(app: Option<u32>, steam_app: impl Fn() -> Option<u32>, in_dirs: impl Fn() -> bool) -> bool {
+    app.is_some_and(|a| steam_app() == Some(a)) || in_dirs()
 }
 
 /// Deletes art whose game no longer exists, so a reused id never shows another game's cover.
@@ -2282,6 +2285,20 @@ fn scan_folders(paths: &Paths, c: &Config, tx: &Sender<Event>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_steam_app_doesnt_end_the_game() {
+        let (wilds, dsx) = (2246340, 1812620);
+        assert!(still_running(Some(wilds), || Some(wilds), || false));
+        // DSX's helper takes the spot, then Steam names nothing: the game's process is still there.
+        assert!(still_running(Some(wilds), || Some(dsx), || true));
+        assert!(still_running(Some(wilds), || None, || true));
+        assert!(!still_running(Some(wilds), || None, || false));
+        assert!(!still_running(Some(wilds), || Some(dsx), || false));
+        // Not a Steam game: only its processes count.
+        assert!(still_running(None, || None, || true));
+        assert!(!still_running(None, || Some(dsx), || false));
+    }
 
     #[test]
     fn busy_clears_after_a_panic() {

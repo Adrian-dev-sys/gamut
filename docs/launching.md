@@ -15,7 +15,8 @@
   - Tracked exes (`launch::watch`): the spawned child exiting. Within 150 s of the start, anything still running in the game's
     folders is followed until it's gone. Under 90 s the child may be a launcher, so Gamut also waits for something to appear
     there: up to 180 s, as launchers can be slow (don't shorten it). After a game that was simply quit, the Close dialog ends the wait.
-  - Steam games: `steam::running_appid` changing away from the app.
+  - Steam games: `steam::running_appid` no longer naming the app, and no process left under `procs::game_dirs`. Steam names
+    only one app, so a helper such as DSX's `DSX.Steam.exe` can take the spot mid-game (it used to end HDR and the display mode).
   - Shortcuts and URLs: no process under `procs::game_dirs` any more.
 
   `wait_exit` waits up to 10 minutes for the game to appear first.
