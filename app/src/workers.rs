@@ -2319,7 +2319,11 @@ mod tests {
         // Two games at once keep separate files.
         let ms = |d: Duration| d.as_millis() as i64;
         let (a, b) = (Ticker::start_with(&dir, 1, Duration::from_millis(10), ms), Ticker::start_with(&dir, 2, Duration::from_millis(10), |_| 7));
-        std::thread::sleep(Duration::from_millis(80));
+        // Wait for the saves instead of a fixed sleep: CI runners can be slow.
+        let t = std::time::Instant::now();
+        while t.elapsed() < Duration::from_secs(5) && gamut_core::playing::leftovers(&dir).iter().find(|x| x.0 == 1).is_none_or(|x| x.1 < 30) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let (a, b) = (a.stop(), b.stop());
         let left = gamut_core::playing::leftovers(&dir);
         assert_eq!(left.iter().map(|x| x.0).collect::<Vec<_>>(), vec![1, 2]);
