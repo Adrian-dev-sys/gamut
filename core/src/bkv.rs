@@ -104,9 +104,40 @@ fn u32_at(b: &[u8], o: usize) -> Option<u32> {
     Some(u32::from_le_bytes(b.get(o..o.checked_add(4)?)?.try_into().ok()?))
 }
 
-/// Calls `each` for every app in Steam's app info (format 28/29).
-pub fn apps(steam: &Path, each: impl FnMut(u32, Kv)) -> Result<()> {
-    read_apps(&std::fs::read(steam.join(r"appcache\appinfo.vdf"))?, each)
+/// Calls `each` for every app in Steam's app info: appinfo.vdf (format 28/29), or since Dec 2026 its shards.
+pub fn apps(steam: &Path, mut each: impl FnMut(u32, Kv)) -> Result<()> {
+    let dir = steam.join(r"appcache\appinfo");
+    if !dir.is_dir() {
+        return read_apps(&std::fs::read(steam.join(r"appcache\appinfo.vdf"))?, each);
+    }
+    let mut files: Vec<_> = std::fs::read_dir(&dir)?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "vdf")).collect();
+    files.sort();
+    for f in files {
+        read_shard(&std::fs::read(&f)?, &mut each).with_context(|| format!("{}", f.display()))?;
+    }
+    Ok(())
+}
+
+/// One `appinfo\appinfo_XX.vdf`: header, 80-byte index entries, string table, then each app's hash + KeyValues.
+fn read_shard(b: &[u8], each: &mut impl FnMut(u32, Kv)) -> Result<()> {
+    match u32_at(b, 0).context("empty appinfo shard")? {
+        0x0756442a => {}
+        m => bail!("unknown appinfo shard format {m:#x}"),
+    }
+    let h = |i: usize| u32_at(b, i * 4).map(|v| v as usize).context("short header");
+    let (n, index, count, strings) = (h(4)?, h(5)?, h(6)?, h(7)?);
+    if index != n * 80 {
+        bail!("unexpected appinfo index size");
+    }
+    let st = 0x2c + index;
+    let table: Vec<&[u8]> = b.get(st..st + strings).context("bad string table")?.split(|&c| c == 0).take(count).collect();
+    let data = st + strings;
+    for i in 0..n {
+        let e = 0x2c + i * 80;
+        let (app, off) = (u32_at(b, e).context("short index")?, u32_at(b, e + 4).context("short index")? as usize);
+        each(app, Kv { b, o: data + off + 20, strings: Some(&table) });
+    }
+    Ok(())
 }
 
 fn read_apps(b: &[u8], mut each: impl FnMut(u32, Kv)) -> Result<()> {
@@ -207,5 +238,26 @@ mod tests {
         })
         .unwrap();
         assert_eq!(got, [(20, 2, "type".into(), Some("DLC".into()), None), (20, 2, "parent".into(), None, Some(10))]);
+    }
+
+    #[test]
+    fn reads_shards() {
+        // Keys are string table indices: appinfo, common, openvrsupport.
+        let table = b"appinfo\0common\0openvrsupport\0".to_vec();
+        let kv = |v: i32| [&[0u8, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 2, 0, 0, 0][..], &v.to_le_bytes(), &[8, 8, 8]].concat();
+        let (a, c) = ([&[7u8; 20][..], &kv(1)].concat(), [&[9u8; 20][..], &kv(0)].concat());
+        let mut b: Vec<u8> = [0x0756442au32, 1, 0, 256, 2, 160, 3, table.len() as u32, (a.len() + c.len()) as u32].iter().flat_map(|v| v.to_le_bytes()).collect();
+        b.extend([0; 8]);
+        for (app, off) in [(30u32, 0u32), (31, a.len() as u32)] {
+            b.extend([&app.to_le_bytes()[..], &off.to_le_bytes(), &[0; 72]].concat());
+        }
+        b.extend([table, a, c].concat());
+        let mut got = Vec::new();
+        read_shard(&b, &mut |app, mut kv| {
+            kv.walk(&mut |path, k, v| got.push((app, path.len(), String::from_utf8_lossy(k).into_owned(), v.id()))).unwrap();
+        })
+        .unwrap();
+        assert_eq!(got, [(30, 2, "openvrsupport".into(), Some(1)), (31, 2, "openvrsupport".into(), Some(0))]);
+        assert!(read_shard(&b[..40], &mut |_, _| {}).is_err());
     }
 }

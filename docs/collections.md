@@ -34,7 +34,7 @@ Steam-style groups of games, shown as tiles on the **Collections** tab (between 
 - Synced: `favorite` (as "To play") and user collections (`uc-*`); not `hidden` or tool-made ones (`srm-*`). Empty static ones are skipped.
 - Steam's `hidden` collection isn't a collection here: its games are hidden in Gamut, once per game (`meta` key `steam_hidden:<appid>`), so one shown again in Gamut stays shown, and unhiding in Steam doesn't show it here.
 - Dynamic Steam filters understood: play state "installed" (group 1, option 1) and feature "VR supported" (group 2, option 3).
-  VR comes from `appcache\appinfo.vdf` (binary KeyValues v28/v29): `common.openvrsupport` / `onlyvrsupport` / `othervrsupport`.
+  VR comes from `appcache\appinfo.vdf` (binary KeyValues v28/v29), or since Dec 2026 its 256 shards in `appcache\appinfo\` (format 0x0756442a): `common.openvrsupport` / `onlyvrsupport` / `othervrsupport`.
   Steam's own VR filter is slightly narrower (it showed 15 where these flags give 18). Other filters: only hand-added games sync.
 - Linked by `collections.steam` (Steam's collection id). Steam decides the Steam games in a synced collection; non-Steam games added in Gamut stay.
   The name is set once, so renaming in Gamut sticks. Deleted in Steam → deleted here (or unlinked if it holds non-Steam games). A Steam file with no collections at all deletes nothing (a fresh or not yet synced Steam).
