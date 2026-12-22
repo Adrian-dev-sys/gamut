@@ -279,6 +279,7 @@ impl Tables {
                     args: s(a, "Arguments").map(vars).unwrap_or_default(),
                     work_dir: s(a, "WorkingDir").map(vars).unwrap_or_default(),
                     track: a.get("IsPlayAction").is_some_and(Value::bool),
+                    default: false,
                 })
             })
             .collect();

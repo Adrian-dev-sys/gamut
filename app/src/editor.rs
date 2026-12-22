@@ -1092,10 +1092,11 @@ impl Editor {
     fn actions_tab(&mut self, ui: &mut Ui) {
         theme::card(ui, "Other ways to start it", |ui| {
             ui.label(theme::hint(
-                "Show up next to Play (mod managers, config tools, other versions). \"Counts as playing\" tracks time and applies Special K, ReShade and HDR.",
+                "Show up next to Play (mod managers, config tools, other versions). \"Counts as playing\" tracks time and applies Special K, ReShade and HDR. \"Use for Play button\" makes Play run this action instead of the game's exe, always counted as playing (only one per game).",
             ));
             ui.add_space(4.0);
             let mut remove = None;
+            let mut make_default = None;
             // Darker than the card, so the fields' and buttons' edges stay clear.
             let fill = CARD().lerp_to_gamma(theme::well(), 0.45);
             for (i, a) in self.actions.iter_mut().enumerate() {
@@ -1120,12 +1121,25 @@ impl Editor {
                     ui.horizontal_wrapped(|ui| {
                         field(ui, &mut a.args, w.min(300.0), "Arguments");
                         field(ui, &mut a.work_dir, w.min(280.0), "Working folder (default: its folder)");
-                        ui.checkbox(&mut a.track, "Counts as playing");
+                        let mut track = a.track || a.default;
+                        if ui.add_enabled(!a.default, egui::Checkbox::new(&mut track, "Counts as playing")).changed() {
+                            a.track = track;
+                        }
+                        if ui.checkbox(&mut a.default, "Use for Play button").changed() && a.default {
+                            make_default = Some(i);
+                        }
                     });
                 });
             }
             if let Some(i) = remove {
                 self.actions.remove(i);
+            }
+            if let Some(i) = make_default {
+                for (j, o) in self.actions.iter_mut().enumerate() {
+                    if j != i {
+                        o.default = false;
+                    }
+                }
             }
             if ui.button("Add action").clicked() {
                 self.actions.push(PlayAction::default());

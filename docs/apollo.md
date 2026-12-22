@@ -11,7 +11,7 @@ Settings → General → Apollo (off by default) lists Gamut's games as apps in 
 ## Sync (`apollo::plan`, `sync`)
 - GET `/api/apps`; if `current_app` is set nothing changes: Apollo's every save/delete/reorder ends the running app (`proc::refresh` terminates). Retried later.
 - New app → POST `/api/apps`. Changed name/art/link → POST the existing object with those fields replaced (the user's own edits in Apollo, like per-app display settings, are kept). Gone → POST `/api/apps/delete`. Order differs → POST `/api/apps/reorder`.
-- App thread (`app/src/apollo.rs`): a minute after start, then every 5 minutes, only when the wanted list or the settings changed since the last good sync. Saving changed Apollo settings, Sync now and Remove (empty list) run at once and toast the result; background failures only log. The card shows the last result.
+- App thread (`app/src/apollo.rs`): a minute after start, then every 5 minutes, only when the wanted list or the settings changed since the last good sync. Saving changed Apollo settings, Sync now and Remove (empty list) run at once and toast the result. Both buttons save the Apollo card first; Remove also turns it off, and is retried while Apollo streams (until Gamut exits); background failures only log. The card shows the last result.
 
 ## Apollo's web API
 - `https://127.0.0.1:<port>` (default 47990), self-signed certificate (verification off, loopback only).

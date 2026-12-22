@@ -1019,6 +1019,10 @@ impl GamutApp {
 
     /// Starts a game, asking which disc first when it has several.
     fn start(&mut self, g: Game) -> anyhow::Result<()> {
+        // A default action replaces the normal launch (e.g. a locale-emulator wrapper).
+        if let Some(a) = g.default_action() {
+            return self.workers.play_action(g, &a);
+        }
         use gamut_core::roms::has_discs;
         if !has_discs(&g) {
             return self.workers.play(g);
@@ -1099,11 +1103,12 @@ impl GamutApp {
                 Action::RunAction(id, i) => {
                     let Some(g) = self.game(id).cloned() else { return Ok(()) };
                     let Some(a) = g.actions().get(i).cloned() else { return Ok(()) };
-                    if a.track && self.running().contains(&id) {
+                    let track = a.track || a.default;
+                    if track && self.running().contains(&id) {
                         anyhow::bail!("{} is already running", g.name);
                     }
-                    if a.track {
-                        self.workers.play(g.with_action(&a))?;
+                    if track {
+                        self.workers.play_action(g, &a)?;
                     } else {
                         gamut_core::launch::launch(&g.with_action(&a))?;
                     }
@@ -2947,7 +2952,8 @@ fn context_menu(ui: &mut Ui, g: &Game, vers: &versions::Versions, games: &[Game]
         ui.menu_button("Play another version", |ui| versions::play_items(ui, vers, games, id, actions));
     }
     for (i, a) in g.actions().iter().enumerate() {
-        item(ui, actions, &a.name, Action::RunAction(id, i));
+        let label = if a.default { format!("{} (default)", a.name) } else { a.name.clone() };
+        item(ui, actions, &label, Action::RunAction(id, i));
     }
     item(ui, actions, "Edit…", Action::Edit(id));
     item(ui, actions, if g.favorite { "Unfavorite" } else { "Favorite" }, Action::ToggleFav(id));

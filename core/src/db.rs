@@ -117,6 +117,27 @@ fn rename_origin(c: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Takes Steam's growth out of the sessions Gamut timed in the last 6 h or around Steam's last-played time,
+/// so the same play isn't there twice. Returns the start of the first one.
+fn take_timed(c: &Connection, game: i64, growth: i64, scan_at: i64, last_played: i64) -> rusqlite::Result<Option<i64>> {
+    let rows: Vec<(i64, i64, i64)> = c
+        .prepare("SELECT rowid, start, minutes FROM sessions WHERE game_id = ?1 AND kind = 0
+                  AND (start + minutes * 60 >= ?2 OR ?3 BETWEEN start - 900 AND start + minutes * 60 + 900) ORDER BY start")?
+        .query_map(params![game, scan_at - 6 * 3600, last_played], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut left = growth;
+    for (row, _, minutes) in &rows {
+        let take = left.min(*minutes);
+        if take == *minutes {
+            c.execute("DELETE FROM sessions WHERE rowid = ?1", [row])?;
+        } else if take > 0 {
+            c.execute("UPDATE sessions SET minutes = minutes - ?2 WHERE rowid = ?1", params![row, take])?;
+        }
+        left -= take;
+    }
+    Ok(rows.first().map(|r| r.1))
+}
+
 /// Whether Steam growth continues the session a scan saw running at `running_at`: within the hourly
 /// rescan while it still runs, or within 45 min after it stopped (Steam's total can lag).
 fn continues(running_at: i64, scan_at: i64, now_running: bool) -> bool {
@@ -661,6 +682,8 @@ impl Library {
                         // Play the Steam Deck already reported isn't logged again.
                         let delta = if fits { crate::deck::steam_growth(&tx, id, delta, scan_at)? } else { delta };
                         let fits = fits && delta > 0;
+                        // Timed by Gamut too (started through an action): Steam's minutes take their place.
+                        let timed = if fits { take_timed(&tx, id, delta, scan_at, e.last_played)? } else { None };
                         let going_on = if fits && continues(running_at, scan_at, now_running) {
                             last.query_row(params![id, since], |r| r.get::<_, i64>(0)).optional()?
                         } else {
@@ -671,8 +694,9 @@ impl Library {
                             extend.execute(params![row, delta])?;
                         } else if fits {
                             // Dated at Steam's last-played time when it's plausible, else back from now.
-                            let start = match e.last_played {
-                                t if t >= since && t <= scan_at => t,
+                            let start = match (timed, e.last_played) {
+                                (Some(t), _) => t,
+                                (_, t) if t >= since && t <= scan_at => t,
                                 _ => scan_at - delta * 60,
                             };
                             log.execute(params![id, start, delta])?;
@@ -1496,6 +1520,15 @@ impl Library {
 
     fn add_playtime_now(&self, id: i64, minutes: i64, when: i64) -> Result<()> {
         let tx = &self.conn;
+        // A Steam game started through an action: what a scan logged meanwhile isn't added again.
+        let logged: i64 = tx.query_row(
+            "SELECT COALESCE(SUM(s.minutes), 0) FROM sessions s JOIN games g ON g.id = s.game_id
+             WHERE s.game_id = ?1 AND g.source = 'steam' AND s.kind = 1
+             AND s.start >= ?2 - 900 AND s.start < ?2 + ?3 * 60 AND s.start + s.minutes * 60 > ?2",
+            params![id, when, minutes],
+            |r| r.get(0),
+        )?;
+        let minutes = (minutes - logged).max(0);
         let n = tx.execute(
             "UPDATE games SET playtime_min = playtime_min + ?2, last_played = MAX(last_played, ?3) WHERE id = ?1",
             params![id, minutes, when],
@@ -2700,6 +2733,37 @@ world"));
         (back(&lib, 86_400), shift(&lib, 86_400));
         lib.sync_steam_running(&[e(400)], Some(5)).unwrap();
         assert_eq!(mins(&lib), [91, 19, 33, 247]);
+        drop(lib);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_steam_game_timed_by_gamut_too_counts_once() {
+        let dir = std::env::temp_dir().join(format!("gamut-sess-act-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut lib = Library::open(&dir.join("t.db")).unwrap();
+        let e = |mins| SteamEntry { appid: 5, name: "G".into(), installed: true, install_dir: None, size: None, playtime_min: Some(mins), last_played: 0 };
+        let mins = |lib: &Library| lib.sessions_since(0).unwrap().iter().map(|x| x.2).collect::<Vec<_>>();
+        let since = |lib: &Library, t: i64| lib.conn.execute("UPDATE steam_seen SET since = ?1", [t]).unwrap();
+        (0..2).for_each(|_| _ = lib.sync_steam(&[e(10)]).unwrap());
+        let id = lib.all().unwrap()[0].id;
+        let now = crate::now();
+        // Played long before: Steam's new minutes aren't from then.
+        lib.add_playtime(id, 20, now - 5 * 86_400).unwrap();
+        // Timed for an hour, then Steam's total grows in two steps.
+        lib.add_playtime(id, 60, now - 3600).unwrap();
+        since(&lib, now - 7200);
+        lib.sync_steam(&[e(60)]).unwrap();
+        assert_eq!(mins(&lib).iter().sum::<i64>(), 80, "{:?}", mins(&lib));
+        since(&lib, now - 7200);
+        lib.sync_steam(&[e(72)]).unwrap();
+        assert_eq!(mins(&lib).iter().sum::<i64>(), 82, "Steam counted 2 more: {:?}", mins(&lib));
+        assert_eq!(lib.get(id).unwrap().unwrap().playtime_min, 72);
+        // A scan during play logged 30 min already: only the rest is added at the exit.
+        lib.conn.execute("DELETE FROM sessions", []).unwrap();
+        lib.conn.execute("INSERT INTO sessions (game_id, start, minutes, kind) VALUES (?1, ?2, 30, 1)", [id, now - 3590]).unwrap();
+        lib.add_playtime(id, 60, now - 3600).unwrap();
+        assert_eq!(mins(&lib).iter().sum::<i64>(), 60);
         drop(lib);
         let _ = std::fs::remove_dir_all(&dir);
     }

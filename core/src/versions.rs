@@ -60,7 +60,7 @@ fn is_port(g: &Game) -> bool {
 
 /// 0 = ready to play, 1 = can be installed, 2 = nothing to start.
 fn tier(g: &Game) -> u8 {
-    let start = g.source == Source::Steam || g.exe.as_deref().is_some_and(|e| !e.trim().is_empty());
+    let start = g.source == Source::Steam || g.exe.as_deref().is_some_and(|e| !e.trim().is_empty()) || g.default_action().is_some();
     // Not `installed`: entries with their own exe can start without it.
     match (start, g.needs_install()) {
         (false, _) => 2,

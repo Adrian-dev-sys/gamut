@@ -1108,6 +1108,16 @@ impl Workers {
 
     /// Starts a game on a worker thread: HDR, ReShade and Special K first, then the game.
     pub fn play(&self, g: Game) -> anyhow::Result<()> {
+        self.play_as(g, None)
+    }
+
+    /// Plays a game through one of its extra actions.
+    pub fn play_action(&self, g: Game, a: &gamut_core::model::PlayAction) -> anyhow::Result<()> {
+        self.play_as(g.with_action(a), Some(g))
+    }
+
+    /// `own`: the game itself when `g` is one of its actions.
+    fn play_as(&self, g: Game, own: Option<Game>) -> anyhow::Result<()> {
         let (sk, rs, before_all, after_all, saves) = {
             let c = self.cfg.read().unwrap();
             (c.specialk.clone(), c.reshade.clone(), c.script_before_all.clone(), c.script_after_all.clone(), c.saves.clone())
@@ -1166,7 +1176,7 @@ impl Workers {
                 let _ = t.tx.send(Event::Error(format!("{e:#}")));
             }
             crate::dlss_ui::before_launch(&g, &dlss, &dlss_cache, &dlss_state, &t.tx);
-            with_reshade(&g, &rs, &cache, &t.tx);
+            with_reshade(own.as_ref().map_or(&g, |o| gamut_core::reshade::target(o, &g)), &rs, &cache, &t.tx);
             let guard = with_specialk(&g, &sk, &t.tx);
             match launch::launch_with(&g, &specialk::game_env(&sk, &g)) {
                 Ok(l) => {
@@ -1563,7 +1573,7 @@ impl UnlockWatch {
     }
 }
 
-/// Saves unlocks of the running Steam game as Steam writes them to its stats file. Steam shows its own popup.
+/// Saves unlocks of the Steam games run since Gamut started as Steam writes them to its stats file. Steam shows its own popup.
 struct SteamUnlockWatch {
     paths: Paths,
     cfg: Arc<RwLock<Config>>,
@@ -1575,25 +1585,32 @@ struct SteamUnlockWatch {
 
 impl SteamUnlockWatch {
     fn run(self) {
-        // The app and file time last handled.
-        let mut done = None;
+        // Every app Steam named this run, with the file time last handled. Kept once it names another:
+        // a helper (DSX's) can take the spot while the game still runs.
+        let mut seen: HashMap<u32, Option<std::time::SystemTime>> = HashMap::new();
         loop {
             std::thread::sleep(Duration::from_secs(2));
             let app = self.steam.load(Ordering::Relaxed);
-            if app == 0 {
+            if app != 0 {
+                seen.entry(app).or_default();
+            }
+            if seen.is_empty() {
                 continue;
             }
             let sid = steam::steam_id(&self.cfg.read().unwrap());
-            let file = steam::steam_path().and_then(|s| gamut_core::steam_stats::user_file(&s, &sid, app));
-            let Some(at) = file.and_then(|f| std::fs::metadata(f).ok()?.modified().ok()) else { continue };
-            if done == Some((app, at)) {
-                continue;
-            }
-            // Half written or a busy library: try again.
-            let Some(times) = recent_steam_unlocks(&sid, app) else { continue };
-            match self.save(app, &times) {
-                Ok(()) => done = Some((app, at)),
-                Err(e) => log::warn!("Steam unlocks of app {app} not saved: {e:#}"),
+            let Some(dir) = steam::steam_path() else { continue };
+            for (&app, done) in &mut seen {
+                let file = gamut_core::steam_stats::user_file(&dir, &sid, app);
+                let Some(at) = file.and_then(|f| std::fs::metadata(f).ok()?.modified().ok()) else { continue };
+                if *done == Some(at) {
+                    continue;
+                }
+                // Half written or a busy library: try again.
+                let Some(times) = recent_steam_unlocks(&sid, app) else { continue };
+                match self.save(app, &times) {
+                    Ok(()) => *done = Some(at),
+                    Err(e) => log::warn!("Steam unlocks of app {app} not saved: {e:#}"),
+                }
             }
         }
     }

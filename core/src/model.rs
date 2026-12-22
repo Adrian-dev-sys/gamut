@@ -120,6 +120,8 @@ pub struct PlayAction {
     pub work_dir: String,
     /// Counts as playing (time tracked, Special K/HDR) instead of just opening it.
     pub track: bool,
+    /// The Play button runs this action instead of the game's exe (only one at a time); always tracked then.
+    pub default: bool,
 }
 
 impl Game {
@@ -223,18 +225,27 @@ impl Game {
         self.actions.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default()
     }
 
+    /// The action the Play button runs instead of the game itself.
+    pub fn default_action(&self) -> Option<PlayAction> {
+        self.actions().into_iter().find(|a| a.default && !a.path.trim().is_empty())
+    }
+
     /// This game started through one of its extra actions instead (same id, so tracking and art still apply).
     pub fn with_action(&self, a: &PlayAction) -> Game {
         let opt = |s: &str| Some(s.trim().to_string()).filter(|s| !s.is_empty());
-        Game { source: Source::Custom, exe: opt(&a.path), args: opt(&a.args), work_dir: opt(&a.work_dir), installed: true, ..self.clone() }
+        // The action may be a wrapper elsewhere: the game's own folder is still the one to watch.
+        let exe_dir = || self.exe.as_deref().map(std::path::Path::new).filter(|p| p.is_absolute()).and_then(|p| Some(p.parent()?.to_string_lossy().into_owned()));
+        let install_dir = self.install_dir.clone().filter(|d| !d.trim().is_empty()).or_else(exe_dir);
+        Game { source: Source::Custom, exe: opt(&a.path), args: opt(&a.args), work_dir: opt(&a.work_dir), installed: true, install_dir, ..self.clone() }
+    }
+
+    /// Not installed, and Play opens its store to install it (Steam, or a store link like goggalaxy://).
+    pub fn needs_install(&self) -> bool {
+        let store = self.source == Source::Steam || self.exe.as_deref().is_some_and(|e| e.contains("://"));
+        !self.installed && store && self.default_action().is_none()
     }
 
     /// The game's folder: install folder, else the ROM's, else the exe's.
-    /// Not installed, and Play opens its store to install it (Steam, or a store link like goggalaxy://).
-    pub fn needs_install(&self) -> bool {
-        !self.installed && (self.source == Source::Steam || self.exe.as_deref().is_some_and(|e| e.contains("://")))
-    }
-
     pub fn folder(&self) -> Option<std::path::PathBuf> {
         let d = self.install_dir.as_deref().filter(|d| abs(d)).map(std::path::PathBuf::from);
         d.or_else(|| {
@@ -357,6 +368,34 @@ mod rule_tests {
         assert_eq!(serde_json::from_str::<Rule>(&json).unwrap(), rule);
         let old: Rule = serde_json::from_str(r#"{"filter":"all","platform":"","tags":[],"all_tags":false,"completion":""}"#).unwrap();
         assert!(old.more.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod action_tests {
+    use super::{to_json, Game, PlayAction};
+
+    #[test]
+    fn a_default_action_is_what_play_starts() {
+        let act = |path: &str, default| PlayAction { path: path.into(), default, ..Default::default() };
+        let mut g = Game::new_custom("VN".into(), Some(r"D:\VN\game\game.exe".into()));
+        g.actions = to_json(&[act(r"C:\Tools\config.exe", false), act(" ", true)]);
+        assert_eq!(g.default_action(), None, "one without a path can't start");
+        let le = act(r"C:\LE\LEProc.exe", true);
+        g.actions = to_json(&[act(r"C:\Tools\config.exe", false), le.clone()]);
+        assert_eq!(g.default_action(), Some(le.clone()));
+        // The wrapper starts, but the game's own folder is watched.
+        let run = g.with_action(&le);
+        assert_eq!((run.exe.as_deref(), run.install_dir.as_deref()), (Some(r"C:\LE\LEProc.exe"), Some(r"D:\VN\game")));
+        // A store game that isn't installed plays through its action instead of being installed.
+        let mut store = Game { installed: false, actions: None, ..Game::new_custom("G".into(), Some("goggalaxy://openGameView/1".into())) };
+        assert!(store.needs_install());
+        store.actions = g.actions.clone();
+        assert!(!store.needs_install());
+        assert_eq!(store.with_action(&le).install_dir, None);
+        // No exe of its own: the action makes it playable.
+        store.exe = None;
+        assert!(crate::versions::ready(&store));
     }
 }
 

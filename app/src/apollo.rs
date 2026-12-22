@@ -30,6 +30,8 @@ fn run(paths: &Paths, cfg: &RwLock<Config>, status: &Mutex<String>, tx: &Sender<
     // What Apollo was last brought in line with; None after a failure or a settings change.
     let mut done: Option<(apollo::Settings, Vec<Want>)> = None;
     let mut wait = FIRST;
+    // A Remove that waits for the stream to end.
+    let mut removing = false;
     loop {
         let kick = match rx.recv_timeout(wait) {
             Ok(k) => Some(k),
@@ -38,13 +40,11 @@ fn run(paths: &Paths, cfg: &RwLock<Config>, status: &Mutex<String>, tx: &Sender<
         };
         wait = EVERY;
         let s = cfg.read().unwrap().apollo.clone();
-        if !s.enabled && kick != Some(Kick::Remove) {
+        removing = remove_now(kick, removing, s.enabled);
+        if !s.enabled && !removing {
             continue;
         }
-        let want = match kick {
-            Some(Kick::Remove) => Ok(Vec::new()),
-            _ => wanted(paths, &s),
-        };
+        let want = if removing { Ok(Vec::new()) } else { wanted(paths, &s) };
         let r = want.and_then(|want| {
             if kick.is_none() && done.as_ref().is_some_and(|d| d.0 == s && d.1 == want) {
                 return Ok(None);
@@ -62,16 +62,39 @@ fn run(paths: &Paths, cfg: &RwLock<Config>, status: &Mutex<String>, tx: &Sender<
                 format!("{e:#}")
             }
         };
+        // Still to do while Apollo streams, or when a later try failed.
+        let waited = removing && kick.is_none();
+        removing &= r.as_ref().map_or(waited, |rep| rep.as_ref().is_some_and(|rep| rep.streaming));
         *status.lock().unwrap() = text.clone();
-        if kick.is_some() {
+        if kick.is_some() || waited && !removing {
             let _ = tx.send(if r.is_ok() { Event::Info(format!("Apollo: {text}")) } else { Event::Error(format!("Apollo: {text}")) });
         }
         ctx.request_repaint();
     }
 }
 
+/// Whether this pass takes Gamut's apps out: just asked for, or still waiting and Apollo sync wasn't turned on again.
+fn remove_now(kick: Option<Kick>, waiting: bool, enabled: bool) -> bool {
+    kick == Some(Kick::Remove) || waiting && kick.is_none() && !enabled
+}
+
 fn wanted(paths: &Paths, s: &apollo::Settings) -> anyhow::Result<Vec<Want>> {
     let lib = Library::open(&paths.db)?;
     let games = lib.all()?;
     Ok(apollo::wants(paths, &apollo::games(&games, &lib.versions()?, s.favorites)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_waiting_remove_is_tried_again() {
+        assert!(remove_now(Some(Kick::Remove), false, false));
+        assert!(remove_now(None, true, false), "the stream may have ended");
+        assert!(!remove_now(None, false, false));
+        // Turned on again meanwhile.
+        assert!(!remove_now(Some(Kick::Sync), true, true));
+        assert!(!remove_now(None, true, true));
+    }
 }

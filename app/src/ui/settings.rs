@@ -460,7 +460,7 @@ fn general(ui: &mut Ui, s: &mut Config, info: &Info, asks: &mut Vec<Ask>) {
             if ui.add_enabled(s.apollo.enabled, egui::Button::new("Sync now")).clicked() {
                 asks.push(Ask::ApolloSync);
             }
-            if ui.button("Remove Gamut's games from Apollo").clicked() {
+            if ui.button("Remove Gamut's games from Apollo").on_hover_text("Turns this off too").clicked() {
                 asks.push(Ask::ApolloRemove);
             }
         });
@@ -613,8 +613,9 @@ impl GamutApp {
                 }
                 Ask::OpenLog => _ = open::that(crate::logging::path(&self.paths.root)),
                 Ask::OpenData => _ = open::that(&self.paths.root),
-                Ask::ApolloSync => _ = self.workers.apollo.send(crate::apollo::Kick::Sync),
-                Ask::ApolloRemove => _ = self.workers.apollo.send(crate::apollo::Kick::Remove),
+                Ask::ApolloSync => self.save_apollo(None),
+                // Off too, or the next background sync would add them again.
+                Ask::ApolloRemove => self.save_apollo(Some(false)),
             }
         }
         if save {
@@ -626,6 +627,23 @@ impl GamutApp {
             // Next open checks again.
             self.key_checks.reset();
         }
+    }
+
+    /// Saves the Apollo card at once (no Save needed), keeping other unsaved edits, then syncs, or removes when `on` is false.
+    fn save_apollo(&mut self, on: Option<bool>) {
+        let Some(s) = self.settings.as_mut() else { return };
+        s.apollo.enabled = on.unwrap_or(s.apollo.enabled);
+        self.settings_base.apollo = s.apollo.clone();
+        let mut cfg = self.cfg.write().unwrap();
+        if cfg.apollo != s.apollo {
+            cfg.apollo = s.apollo.clone();
+            if let Err(e) = cfg.save(&self.paths.config) {
+                self.toasts.error(format!("Saving settings failed: {e:#}"));
+            }
+        }
+        drop(cfg);
+        let kick = if on == Some(false) { crate::apollo::Kick::Remove } else { crate::apollo::Kick::Sync };
+        let _ = self.workers.apollo.send(kick);
     }
 
     /// Applies and closes the open settings.

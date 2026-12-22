@@ -206,7 +206,7 @@ pub(super) fn play_items(ui: &mut Ui, v: &Versions, games: &[Game], id: i64, act
 pub(super) const NO_PLAY: &str = "No way to start this game on this PC";
 
 pub(super) fn can_play(g: &Game) -> bool {
-    g.source == Source::Steam || g.exe.is_some()
+    g.source == Source::Steam || g.exe.is_some() || g.default_action().is_some()
 }
 
 /// "Play", or "Play PC recomp" for a game with versions.

@@ -25,7 +25,7 @@ Columns on `games` (added in `db.rs` `ADDED_COLS`): `sort_name`, `user_score`, `
 ### Tabs
 - **General**: the "Fill from" tools, Details, Progress & scores, Genres & tags, Description. Sorting name (grid "Name" sort and its tiebreaks use it; cleared when equal to the name), Your score.
 - **Launch**: install folder (custom games only; Steam keeps its own), size (Steam fills it from the manifest's `SizeOnDisk`; other installed games are measured in the background after each Steam scan, `workers::sizes`; "Recalculate" redoes one), save folder (Browse or "Find" on PCGamingWiki).
-- **Actions & scripts**: extra actions (name, path, args, working folder, "Counts as playing"); PowerShell before/after scripts.
+- **Actions & scripts**: extra actions (name, path, args, working folder, "Counts as playing", "Use for Play button"); PowerShell before/after scripts.
 - **Links & notes**: own links (shown after the automatic ones), notes (shown above the description).
 - **Media**: icon (png/ico/jpg/webp copied in on Save, or "Search online…": the art picker in Icon mode, SteamGridDB icons plus Steam's cached client icon).
 
@@ -35,6 +35,7 @@ Columns on `games` (added in `db.rs` `ADDED_COLS`): `sort_name`, `user_score`, `
 
 ## Launching
 - Extra actions appear in the More / right-click menu. "Counts as playing" goes through `Workers::play` with `Game::with_action` (time tracked, Special K/ReShade/HDR, scripts); otherwise the file is just opened. A tracked action is refused while the game runs.
+- "Use for Play button" (`PlayAction::default`, one per game; `Game::default_action`): Play, gamut:// links and Apollo start that action, always through `Workers::play_action` (tracked), without the disc question. It makes a game without an exe playable, and one that isn't installed isn't sent to its store. The action's `install_dir` falls back to the game's exe folder, so a wrapper elsewhere (Locale Emulator) still tracks the game; ReShade goes to the game, not such a wrapper (`reshade::target`).
 - `scripts::before` runs `powershell -NoProfile -ExecutionPolicy Bypass -Command`, hidden, waited for up to 2 minutes; a failure is a toast and the game still starts. `scripts::After` runs on drop, i.e. when tracking sees the game exit. Env: `GAMUT_GAME_NAME`, `GAMUT_GAME_DIR`, `GAMUT_GAME_EXE`.
 - Settings → General → "Scripts for every game" (`script_before_all`/`script_after_all` in config): every game's before-script runs first and shares the 2-minute limit with the game's (if it runs late, the game's own still starts); after the game exits its own after-script runs, then every game's, one after the other on a thread. Not for Install clicks (game not installed).
 - Manual: a web link or a document file (`Game::manual_target`: http(s), or an absolute existing file with a document extension, never a program). The "Manual" chip on the details page and More → "Open manual" check it only on click (a file on a sleeping drive mustn't stall drawing); a bad one is a toast.

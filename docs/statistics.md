@@ -23,6 +23,8 @@ Hidden games don't count.
     within 2 h of that while it still runs, or within 45 min after it stopped (Steam's total can lag), extends that
     session instead of starting a new one, so long play isn't cut at each hourly scan. Growth seen while it's not
     running ends the session (`running_at` = 0). Sessions logged before this stay split.
+    A Steam game started through an extra action is timed by Gamut too (kind 0): growth takes those minutes' place
+    (`take_timed`), and minutes a scan logged during the play aren't added at the exit (`add_playtime`).
   - kind 2: Playnite Game Activity history (`playnite::activity`, `Library::import_activity`), from Settings → Playnite → "Play history" and every full Playnite import. Matched on `playnite_id`; under a minute is skipped. Each run replaces a game's kind-2 rows, and a session overlapping a kind 0/1 one (an hour's slack around Steam's) is left out. Totals aren't touched (the import brought them).
   - kind 4: Steam Deck sessions from Gamut Recorder (`docs/steamdeck.md`): exact start and length; for Steam games they replace the scan's kind-1 minutes for that play, for custom games they add to the total.
 - Steam is the source of truth for Steam playtime: every scan overwrites the total. The Steam watcher thread

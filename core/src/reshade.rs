@@ -231,6 +231,16 @@ pub fn vulkan_clash(g: &Game, rs: &Settings, sk: &crate::specialk::Settings) -> 
         && procs::game_exe(g).and_then(|e| hook_for(&e)).is_some_and(|(_, h)| h == Hook::Vulkan)
 }
 
+/// Which one ReShade is for when `own` is started through its action `run`: an exe in the game's folder is
+/// the game (a script extender), one elsewhere only wraps it (Locale Emulator).
+pub fn target<'a>(own: &'a Game, run: &'a Game) -> &'a Game {
+    if !own.installed || procs::game_exe(own).is_none() {
+        return run;
+    }
+    let inside = procs::game_exe(run).is_some_and(|e| procs::game_dirs(own).iter().any(|d| e.starts_with(d)));
+    if inside { run } else { own }
+}
+
 /// Installs ReShade next to the game's executable, unless it already has its own.
 pub fn install(g: &Game, cache: &Path) -> Result<Outcome> {
     let Some(exe) = procs::game_exe(g) else { return Ok(Outcome::Skipped("couldn't find the game's executable".into())) };
@@ -328,6 +338,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_wrapper_elsewhere_isnt_the_game() {
+        let (game, tool) = (temp("own"), temp("wrap"));
+        let put = |d: &Path, n: &str| {
+            std::fs::write(d.join(n), "x").unwrap();
+            d.join(n).to_string_lossy().into_owned()
+        };
+        let own = Game::new_custom("T".into(), Some(put(&game, "Game.exe")));
+        let run = |path: String| own.with_action(&crate::model::PlayAction { path, ..Default::default() });
+        let (wrapper, loader) = (run(put(&tool, "LEProc.exe")), run(put(&game, "loader.exe")));
+        assert_eq!(target(&own, &wrapper).exe, own.exe);
+        assert_eq!(target(&own, &loader).exe, loader.exe);
+        // Nothing of its own to set up: the action is the game.
+        let bare = Game { exe: None, ..own.clone() };
+        assert_eq!(target(&bare, &wrapper).exe, wrapper.exe);
+        let _ = (std::fs::remove_dir_all(&game), std::fs::remove_dir_all(&tool));
     }
 
     #[test]
