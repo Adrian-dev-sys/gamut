@@ -98,7 +98,7 @@ pub fn shortcut_target(_: &Path) -> Option<(String, String, String)> {
 
 /// Games for the jump list: the one just started first, then the most recently played. (id, name)
 pub fn recent(games: &[Game], first: Option<i64>) -> Vec<(i64, String)> {
-    let mut list: Vec<&Game> = games.iter().filter(|g| !g.hidden && (g.last_played > 0 || Some(g.id) == first)).collect();
+    let mut list: Vec<&Game> = games.iter().filter(|g| !g.hidden && ((g.last_played > 0 && !g.is_helper()) || Some(g.id) == first)).collect();
     list.sort_by_key(|g| (Some(g.id) != first, std::cmp::Reverse(g.last_played)));
     list.into_iter().take(8).map(|g| (g.id, g.name.clone())).collect()
 }

@@ -198,6 +198,11 @@ impl Game {
         self.source_id.parse().ok()
     }
 
+    /// Its last-played time is a tool's own background work, not play (`steam::is_helper`).
+    pub fn is_helper(&self) -> bool {
+        self.source == Source::Steam && self.steam_appid().is_some_and(crate::steam::is_helper)
+    }
+
     pub fn links(&self) -> Vec<Link> {
         self.links.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default()
     }

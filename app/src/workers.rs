@@ -204,7 +204,8 @@ impl Workers {
         // Steam), rescan after 30 s and again after 3 min (the Web API can lag), plus hourly.
         let (mut scan_at, mut last_scan) = (Vec::<Instant>::new(), Instant::now());
         std::thread::spawn(move || loop {
-            let id = steam::running_appid().unwrap_or(0);
+            let named = steam::running_appid().unwrap_or(0);
+            let id = shown_app(named);
             let was = steam.load(Ordering::Relaxed);
             if was != 0 && id != was {
                 let now = Instant::now();
@@ -221,7 +222,7 @@ impl Workers {
             {
                 let mut st = starting.lock().unwrap();
                 let n = st.len();
-                st.retain(|&app, t| app != id && t.elapsed() < Duration::from_secs(90));
+                st.retain(|&app, t| app != named && t.elapsed() < Duration::from_secs(90));
                 if st.len() != n {
                     ctx.request_repaint();
                 }
@@ -2093,6 +2094,11 @@ fn wait_exit(g: &Game, dir: Option<std::path::PathBuf>, started: &mut dyn FnMut(
     Some((start_unix, gamut_core::playing::minutes(t0.elapsed()), ticker.map(Ticker::stop)))
 }
 
+/// The app to show as running (0: none): a helper's background work isn't a game.
+fn shown_app(named: u32) -> u32 {
+    if steam::is_helper(named) { 0 } else { named }
+}
+
 /// Steam names one running app, and another (DSX's achievement helper) can take the spot mid-game:
 /// a Steam game has only exited once its processes are gone too.
 fn still_running(app: Option<u32>, steam_app: impl Fn() -> Option<u32>, in_dirs: impl Fn() -> bool) -> bool {
@@ -2302,6 +2308,11 @@ fn scan_folders(paths: &Paths, c: &Config, tx: &Sender<Event>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dsx_alone_isnt_a_running_game() {
+        assert_eq!((shown_app(1812620), shown_app(2246340), shown_app(0)), (0, 2246340, 0));
+    }
 
     #[test]
     fn another_steam_app_doesnt_end_the_game() {

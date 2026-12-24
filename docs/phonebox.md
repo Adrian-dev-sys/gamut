@@ -6,7 +6,9 @@ only, no token needed from this PC).
 
 ## What is pushed
 - `gamut-game` while a game runs: `{value: name, sub, id, started (unix), cover}`; removed when it exits. The game is one
-  Gamut started (`Workers::running`), else the Steam game that's running (`steam_running`).
+  Gamut started (`Workers::running`), else the Steam game that's running (`steam_running`). DSX is left out
+  (`steam::is_helper`): its hourly cloud backup and its restart after an update show it in Steam as running for ~2 s, which
+  switched the phone to the Game page. The recent lists (phone, taskbar) skip it too.
 - `gamut-stats`: `{value: today as text, today, week (minutes, last 7 days incl. today), recent: [{id, name, last}],
   unlocks: [{game, name, at}]}`. Every 5 minutes, 30 s after a game exits (its playtime is recorded then) and after new
   unlocks.

@@ -19,6 +19,12 @@ pub fn running_appid() -> Option<u32> {
     None
 }
 
+/// Tools that show up in Steam as a running game for a moment by themselves:
+/// DSX does for its hourly cloud backup and after updates.
+pub fn is_helper(app: u32) -> bool {
+    app == 1812620
+}
+
 pub fn steam_path() -> Option<PathBuf> {
     #[cfg(windows)]
     {

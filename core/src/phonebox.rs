@@ -149,7 +149,7 @@ pub fn played(sessions: &[(i64, i64, i64)], now: i64, offset: i64) -> (i64, i64)
 
 /// Up to `n` visible games, most recently played first.
 pub fn recent(games: &[Game], n: usize) -> Vec<&Game> {
-    let mut list: Vec<&Game> = games.iter().filter(|g| !g.hidden && g.last_played > 0).collect();
+    let mut list: Vec<&Game> = games.iter().filter(|g| !g.hidden && g.last_played > 0 && !g.is_helper()).collect();
     list.sort_by_key(|g| std::cmp::Reverse(g.last_played));
     list.truncate(n);
     list
@@ -256,6 +256,14 @@ mod tests {
         let ids: Vec<i64> = recent(&games, 8).iter().map(|g| g.id).collect();
         assert_eq!(ids, [2, 1]);
         assert_eq!(recent(&games, 1).len(), 1);
+    }
+
+    #[test]
+    fn recent_skips_dsx() {
+        let mut dsx = game(1, "DSX", 50, false);
+        (dsx.source, dsx.source_id) = (crate::Source::Steam, "1812620".into());
+        let games = [dsx, game(2, "b", 9, false)];
+        assert_eq!(recent(&games, 8).iter().map(|g| g.id).collect::<Vec<_>>(), [2]);
     }
 
     #[test]
