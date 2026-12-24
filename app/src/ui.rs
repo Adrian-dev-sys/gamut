@@ -1676,14 +1676,13 @@ impl GamutApp {
 
     fn grid(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         self.bulk_bar(ui, actions);
-        let card_w = self.cfg.read().unwrap().card_width;
+        let gap = 16.0;
+        let avail = ui.available_width() - 8.0;
+        let (cols, card_w) = fit_row(avail, self.cfg.read().unwrap().card_width, gap);
         let card_h = (card_w * 1.5).round();
         // The title, and its badges below.
         let title_h = 46.0;
-        let gap = 16.0;
         let row_h = card_h + title_h;
-        let avail = ui.available_width() - 8.0;
-        let cols = (((avail + gap) / (card_w + gap)).floor() as usize).max(1);
         let used = cols as f32 * card_w + (cols - 1) as f32 * gap;
         let pad = ((avail - used) / 2.0).max(0.0);
         self.grid_rows = groups::rows(&self.sections, self.view.len(), cols, row_h + gap, groups::HEAD_H);
@@ -4171,8 +4170,33 @@ fn is_heading(l: &str) -> bool {
         && l.chars().next().is_some_and(|c| !c.is_lowercase())
 }
 
+/// Covers per row and their width: the size set by the slider, stretched to fill the row (25% at most,
+/// so a narrow window's one or two columns don't get huge). Whole pixels keep covers sharp.
+fn fit_row(avail: f32, set: f32, gap: f32) -> (usize, f32) {
+    let cols = (((avail + gap) / (set + gap)).floor() as usize).max(1);
+    let fill = ((avail + gap) / cols as f32 - gap).floor();
+    (cols, fill.min(set * 1.25).max(set))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn covers_stretch_to_fill_the_row() {
+        use super::fit_row;
+        // Full screen at 3440 px with the biggest covers: 11 wider ones instead of 96 px margins.
+        assert_eq!(fit_row(3412.0, 280.0, 16.0), (11, 295.0));
+        for avail in (1500..3800).step_by(7) {
+            for set in [110.0, 170.0, 230.0, 280.0] {
+                let (cols, w) = fit_row(avail as f32, set, 16.0);
+                let left = avail as f32 - (cols as f32 * (w + 16.0) - 16.0);
+                assert!(w >= set && left >= 0.0 && left < cols as f32, "{avail} {set}: {cols} x {w}, {left} left");
+            }
+        }
+        // Few columns: never blown up, nor wider than set when even one doesn't fit.
+        assert_eq!(fit_row(500.0, 280.0, 16.0), (1, 350.0));
+        assert_eq!(fit_row(200.0, 280.0, 16.0), (1, 280.0));
+    }
+
     #[test]
     fn only_programs_and_shortcuts_can_be_dropped() {
         let d = std::env::temp_dir().join(format!("gamut-drop-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
